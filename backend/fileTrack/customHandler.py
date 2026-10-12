@@ -1,116 +1,140 @@
 from _thread import LockType
 from pathlib import Path
 from threading import Lock, Timer
-from typing import TypedDict
+from typing import Any
 
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import FileCreatedEvent, FileSystemEvent, FileSystemEventHandler
 
+if not __package__:
+    import sys
 
-class FileMetadata(TypedDict):
-    name: str
-    path: str
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-
-class FileInfo(FileMetadata, total=False):
-    content: str | None
-    error: str
+from backend.fileTrack.pipeline import FilePipeline, is_supported_file
 
 
 class customHandler(FileSystemEventHandler):
-    def __init__(self, buffer_seconds: float = 2) -> None:
+
+    def __init__(self, buffer_seconds: float = 2, pipeline: FilePipeline | None = None) -> None:
         super().__init__()
+
         self.buffer_seconds: float = buffer_seconds
+        self.pipeline: FilePipeline = pipeline or FilePipeline()
         self.buffer: list[FileSystemEvent] = []
+
         self._lock: LockType = Lock()
+        self._processing_lock: LockType = Lock()
+
         self._timer: Timer | None = None
+        self._generation: int = 0
         self._closed: bool = False
 
+
     def dispatch(self, event: FileSystemEvent) -> None:
-        if event.is_directory or event.event_type not in {
-            "created", "modified", "deleted"
-        }:
+        if event.is_directory or event.event_type not in {"created", "modified", "deleted", "moved"}:
+            return
+
+        source_supported: bool = is_supported_file(Path(event.src_path), self.pipeline.excluded_folders)
+        destination_supported: bool = event.event_type == "moved" and is_supported_file(
+            Path(event.dest_path), self.pipeline.excluded_folders
+        )
+        if not source_supported and not destination_supported:
             return
 
         with self._lock:
             if self._closed:
                 return
             self.buffer.append(event)
-            if self._timer is None:
-                self._timer = Timer(self.buffer_seconds, self.flush)
-                self._timer.daemon = True
-                self._timer.start()
 
-    def flush(self) -> list[FileInfo]:
-        """Process each file/event-type pair once per fixed buffer window."""
-        with self._lock:
+            # Restart debounce after each event.
             if self._timer is not None:
                 self._timer.cancel()
-                self._timer = None
+            self._generation += 1
+            self._timer = Timer(self.buffer_seconds, self.flush, args=(self._generation,))
+            self._timer.daemon = True
+            self._timer.start()
 
-            events: list[FileSystemEvent] = self.buffer
-            self.buffer = []
-            unique_events: dict[tuple[str, str], FileSystemEvent] = {}
+
+    def flush(self, generation: int | None = None) -> list[dict[str, Any]]:
+        with self._processing_lock:
+            with self._lock:
+                # Ignore callbacks from cancelled timers.
+                if generation is not None and generation != self._generation:
+                    return []
+
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+
+                self._generation += 1
+                events: list[FileSystemEvent] = self.buffer
+                self.buffer = []
+
+
+            # Process each final path once.
+            paths: dict[str, FileSystemEvent] = {}
             for event in events:
-                key: tuple[str, str] = (
-                    event.event_type, str(Path(event.src_path).resolve())
-                )
-                unique_events[key] = event
+                paths[str(Path(event.src_path).resolve())] = event
+                if event.event_type == "moved":
+                    destination: str = str(Path(event.dest_path).resolve())
+                    paths[destination] = FileCreatedEvent(destination)
 
-            data: list[FileInfo] = []
-            for event in unique_events.values():
-                info: FileInfo | None = getattr(self, f"on_{event.event_type}")(event)
+
+            data: list[dict[str, Any]] = []
+            for path_string, event in paths.items():
+                path: Path = Path(path_string)
+                if not is_supported_file(path, self.pipeline.excluded_folders):
+                    continue
+
+                if not path.exists():
+                    info: dict[str, Any] | None = self.on_deleted(event)
+                elif event.event_type == "modified":
+                    info = self.on_modified(event)
+                else:
+                    info = self.on_created(FileCreatedEvent(path_string))
                 if info is not None:
                     data.append(info)
+
             return data
 
-    def close(self) -> list[FileInfo]:
+
+    def close(self) -> list[dict[str, Any]]:
         with self._lock:
             self._closed = True
+
         return self.flush()
 
-    def info_creation(self, event: FileSystemEvent) -> FileInfo | None:
+
+    def info_creation(self, event: FileSystemEvent) -> dict[str, Any] | None:
         if event.is_directory:
             return None
-
         path: Path = Path(event.src_path).resolve()
         return {"name": path.name, "path": str(path)}
 
-    def on_created(self, event: FileSystemEvent) -> FileInfo | None:
-        info: FileInfo | None = self.info_creation(event)
-        if info is None:
+
+    def on_created(self, event: FileSystemEvent) -> dict[str, Any] | None:
+        if self.info_creation(event) is None:
             return None
 
-        info["content"] = None
-        try:
-            info["content"] = Path(info["path"]).read_text(
-                encoding="utf-8", errors="replace"
-            )
-        except OSError as error:
-            info["error"] = str(error)
+        info: dict[str, Any] = self.pipeline.process(Path(event.src_path))
+        if info["status"] == "retry":
+            self.dispatch(FileCreatedEvent(event.src_path))
+
         print(info, flush=True)
         return info
 
-    def on_deleted(self, event: FileSystemEvent) -> FileInfo | None:
-        info: FileInfo | None = self.info_creation(event)
-        if info is None:
+
+    def on_modified(self, event: FileSystemEvent) -> dict[str, Any] | None:
+        return self.on_created(event)
+
+
+    def on_deleted(self, event: FileSystemEvent) -> dict[str, Any] | None:
+        if self.info_creation(event) is None:
             return None
 
-        # The file no longer exists, so its content cannot be read.
-        info["content"] = None
-        print(info, flush=True)
-        return info
+        info: dict[str, Any] = self.pipeline.remove(Path(event.src_path))
+        if info["status"] == "retry":
+            self.dispatch(FileCreatedEvent(event.src_path))
 
-    def on_modified(self, event: FileSystemEvent) -> FileInfo | None:
-        info: FileInfo | None = self.info_creation(event)
-        if info is None:
-            return None
-
-        info["content"] = None
-        try:
-            info["content"] = Path(info["path"]).read_text(
-                encoding="utf-8", errors="replace"
-            )
-        except OSError as error:
-            info["error"] = str(error)
         print(info, flush=True)
         return info

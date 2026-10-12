@@ -1,0 +1,7 @@
+# The existing requirements.txt also contains ROS packages.
+SQLAlchemy>=2.0,<3
+watchdog>=6,<7
+numpy>=1.26,<3
+faiss-cpu>=1.8,<2
+sentence-transformers>=6,<7
+pypdf>=6,<7

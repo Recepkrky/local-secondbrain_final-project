@@ -2,6 +2,7 @@ import sqlalchemy as alchemy
 from sqlalchemy.orm import Mapped, Session, sessionmaker, mapped_column, declarative_base
 
 engine: alchemy.Engine = alchemy.create_engine("sqlite:///my_database.db", echo=True)
+
 session: sessionmaker[Session] = sessionmaker(bind=engine)
 
 Base = declarative_base()
@@ -9,14 +10,22 @@ Base = declarative_base()
 
 class File(Base):
     __tablename__: str = "files"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id: Mapped[int] = mapped_column(primary_key=True)
     path: Mapped[str] = mapped_column(alchemy.String, unique=True)
     hash: Mapped[str] = mapped_column(alchemy.String)
 
+    index_status: Mapped[str] = mapped_column(alchemy.String, default="pending")
+    last_error: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+
 
 class Chunk(Base):
     __tablename__: str = "chunks"
+    __table_args__ = (
+        alchemy.UniqueConstraint("file_id", "chunk_index"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     file_id: Mapped[int] = mapped_column(alchemy.ForeignKey("files.id"))
@@ -53,5 +62,22 @@ class Link(Base):
     )
 
 
+def initialize_database(database_engine: alchemy.Engine = engine) -> None:
+    # Add status columns to existing files tables.
+    Base.metadata.create_all(database_engine)
+    columns: set[str] = {
+        column["name"] for column in alchemy.inspect(database_engine).get_columns("files")
+    }
+
+    additions: dict[str, str] = {
+        "index_status": "VARCHAR NOT NULL DEFAULT 'pending'", "last_error": "VARCHAR",
+    }
+
+    with database_engine.begin() as connection:
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.exec_driver_sql(f"ALTER TABLE files ADD COLUMN {name} {definition}")
+
+
 if __name__ == "__main__":
-    Base.metadata.create_all(engine)
+    initialize_database()
