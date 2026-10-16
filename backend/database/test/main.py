@@ -47,6 +47,8 @@ class FolderFile(Base):
     file_id: Mapped[int] = mapped_column(
         alchemy.ForeignKey("files.id"), primary_key=True
     )
+
+# The schema may need to change. We need to get context of the projects but tables are only creted to record the virtual directories not the real directories.
         
 
 
