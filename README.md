@@ -1,0 +1,74 @@
+# Local Second Brain
+
+Local file indexing with BGE, SQLite and FAISS, plus a Chrome extension for website
+captures. File retrieval works locally; browser captures currently print to the
+website console and are not sent to the Python backend.
+
+## Backend setup
+
+Run from the project root with Python 3.10 or newer:
+
+```bash
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
+python -m pip install -r backend/requirements.txt
+```
+
+Download the BGE model once (internet required):
+
+```bash
+python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu').save('backend/models/bge-small-en-v1.5')"
+```
+
+The model then loads locally. RapidOCR's bundled models are loaded only when an
+image or scanned PDF needs OCR. Model files, indexes, databases and watched user
+files are ignored by Git; existing local files are kept.
+
+## Index and search files
+
+```bash
+python -m backend.fileTrack.main
+```
+
+Put files in `backend/fileTrack/core/`, including subdirectories. Supported:
+TXT, Markdown, PDF, DOCX, PNG, JPG/JPEG and WEBP. The watcher waits for writes to
+settle, indexes existing/new/changed files, and handles deletions and moves.
+Ctrl+C stops it. The database is `my_database.db` in the project root; both FAISS
+indexes live in `backend/embedding/indexes/`.
+
+In another terminal, activate the same environment and search:
+
+```bash
+python -m backend.embedding.search "Docker application dependencies" -k 5
+python -m backend.embedding.search "Docker application dependencies" --mode files
+python -m backend.embedding.search
+```
+
+Default search ranks chunks; `--mode files` ranks files and shows a supporting
+passage. Results show PDF pages or document headings where available. Passages
+are reread from the original files, so keep those files accessible. Changed or
+missing sources are skipped rather than shown as current results.
+
+The watcher adds location columns to older databases and requeues old chunks
+that lack source offsets. There is no general settings-rebuild command.
+
+## Chrome extension
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and select `browser_extension/`.
+3. Open the extension options to enable adapters and grant site access.
+4. Refresh the website tabs. Open **F12 → Console** to see captured records.
+
+After code changes, reload the extension and refresh its website tabs. See the
+[extension README](browser_extension/README.md) for supported sites and details.
+
+## Tests
+
+```bash
+python -m unittest discover -s backend/tests -v
+npm test --prefix browser_extension
+```
+
+Backend integration tests use the local BGE model and temporary databases/indexes.
+[Implementation notes](md_files/PARSER_RETRIEVAL_MOVES.md) explain the integration
+with Recep's code and the metadata-only retrieval design.

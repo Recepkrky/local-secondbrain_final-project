@@ -6,14 +6,14 @@ from threading import Lock
 from time import monotonic, sleep
 from typing import Any
 
-from pypdf import PdfReader
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import Chunk, File, FolderFile, Link, initialize_database, session
-from backend.embedding.main import EmbeddingStore, chunk_text
+from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
+from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
+from backend.parser.text import parse_markdown, parse_text
 
-SUPPORTED_SUFFIXES: frozenset[str] = frozenset({".txt", ".pdf"})
 EXCLUDED_NAMES: frozenset[str] = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 
 
@@ -76,15 +76,16 @@ def hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def extract_text(path: Path) -> str:
+def read_document(path: Path) -> Document:
     if path.suffix.lower() == ".txt":
-        return path.read_text(encoding="utf-8", errors="replace")
+        return parse_text(path)
+    if path.suffix.lower() == ".md":
+        return parse_markdown(path)
+    return parse_document(path)
 
-    if path.suffix.lower() == ".pdf":
-        with path.open("rb") as stream:
-            reader: PdfReader = PdfReader(stream)
-            return "\n".join(page.extract_text() or "" for page in reader.pages)
-    raise ValueError("Unsupported file format")
+
+def extract_text(path: Path) -> str:
+    return "\n".join(section.text for section in read_document(path).sections)
 
 
 class FilePipeline:
@@ -121,6 +122,10 @@ class FilePipeline:
             wait_for_stable_file(path, self.stable_seconds)
             digest: str = hash_file(path)
 
+            moved: dict[str, Any] | None = self._adopt_missing(path, digest)
+            if moved is not None:
+                return moved
+
             with self.sessions() as database:
                 existing: File | None = database.scalar(select(File).where(File.path == str(path)))
                 indexed_id: int | None = (
@@ -144,9 +149,9 @@ class FilePipeline:
                 file_id = file.id
 
 
-            text: str = extract_text(path)
-            chunks: list[str] = chunk_text(text, self.embeddings.model)
-            vectors, file_vector = self.embeddings.embed(chunks)
+            document: Document = read_document(path)
+            chunks: list[LocatedChunk] = chunk_document(document, self.embeddings.model)
+            vectors, file_vector = self.embeddings.embed([chunk.text for chunk in chunks])
 
             if hash_file(path) != digest:
                 raise FileChanged("File changed during embedding")
@@ -155,7 +160,10 @@ class FilePipeline:
             # Persist chunk metadata only.
             with self.sessions.begin() as database:
                 database.execute(delete(Chunk).where(Chunk.file_id == file_id))
-                rows: list[Chunk] = [Chunk(file_id=file_id, chunk_index=i) for i in range(len(chunks))]
+                rows: list[Chunk] = [Chunk(
+                    file_id=file_id, chunk_index=i, page=chunk.page, heading=chunk.heading,
+                    section_index=chunk.section_index, start_char=chunk.start_char, end_char=chunk.end_char,
+                ) for i, chunk in enumerate(chunks)]
                 database.add_all(rows)
                 database.flush()
                 chunk_ids: list[int] = [row.id for row in rows]
@@ -169,7 +177,8 @@ class FilePipeline:
             # Mark indexed after both indexes are saved.
             with self.sessions.begin() as database:
                 database.get(File, file_id).index_status = "indexed"
-            return {**info, "file_id": file_id, "chunks": len(chunks), "status": "indexed"}
+            return {**info, "file_id": file_id, "chunks": len(chunks), "status": "indexed",
+                    "warnings": document.warnings}
 
         except FileNotFoundError:
             if path.exists():
@@ -191,6 +200,69 @@ class FilePipeline:
                 return {**info, "status": "retry"}
             self._invalidate(file_id, "failed", str(error))
             return {**info, "status": "failed", "error": str(error)}
+
+
+    def _adopt_missing(self, path: Path, digest: str) -> dict[str, Any] | None:
+        with self.sessions() as database:
+            if database.scalar(select(File.id).where(File.path == str(path))) is not None:
+                return None
+            candidates: list[File] = [file for file in database.scalars(select(File).where(
+                File.hash == digest, File.index_status == "indexed"
+            )) if not Path(file.path).exists() and Path(file.path).suffix.lower() == path.suffix.lower()]
+        if len(candidates) != 1:
+            return None
+        file: File = candidates[0]
+        if not self.embeddings.contains(file.id, digest):
+            return None
+        return self._relocate(file.id, Path(file.path), path, digest)
+
+
+    def _relocate(self, file_id: int, source: Path, destination: Path, digest: str) -> dict[str, Any]:
+        if source.exists() or hash_file(destination) != digest:
+            raise FileChanged("File changed while moving")
+        with self.sessions.begin() as database:
+            file: File = database.get(File, file_id)
+            file.path = str(destination)
+        try:
+            if hash_file(destination) != digest:
+                raise FileChanged("File changed after moving")
+        except (OSError, FileChanged) as error:
+            self._invalidate(file_id, "pending", str(error))
+            raise
+        return {"name": destination.name, "path": str(destination), "old_path": str(source),
+                "file_id": file_id, "status": "moved"}
+
+
+    def move(self, source: Path, destination: Path) -> dict[str, Any]:
+        with self._lock:
+            source, destination = source.resolve(), destination.resolve()
+            if not is_supported_file(destination, self.excluded_folders):
+                return self._delete(source)
+            if source.exists() or not destination.exists():
+                return self._process(destination)
+            try:
+                wait_for_stable_file(destination, self.stable_seconds)
+                digest: str = hash_file(destination)
+                with self.sessions() as database:
+                    file: File | None = database.scalar(select(File).where(File.path == str(source)))
+                    target: File | None = database.scalar(select(File).where(File.path == str(destination)))
+                if file is None:
+                    return self._process(destination)
+                if target is not None and target.id != file.id:
+                    removed: dict[str, Any] = self._delete(destination)
+                    if removed["status"] == "retry":
+                        return {**removed, "status": "retry"}
+                if (file.hash == digest and file.index_status == "indexed"
+                        and source.suffix.lower() == destination.suffix.lower()
+                        and self.embeddings.contains(file.id, digest)):
+                    return self._relocate(file.id, source, destination, digest)
+                with self.sessions.begin() as database:
+                    saved: File = database.get(File, file.id)
+                    saved.path = str(destination)
+                    saved.index_status = "pending"
+                return self._process(destination)
+            except Exception as error:
+                return {"name": destination.name, "path": str(destination), "status": "retry", "error": str(error)}
 
 
 
@@ -261,6 +333,9 @@ class FilePipeline:
                     removed = True
 
             for file in files:
+                if not Path(file.path).exists():
+                    paths.append(Path(file.path))
+                    continue
                 record: dict[str, Any] = self.embeddings.records.get(str(file.id), {})
                 if (file.index_status != "indexed" or record.get("hash") != file.hash
                         or record.get("chunk_ids") != chunk_ids[file.id]):

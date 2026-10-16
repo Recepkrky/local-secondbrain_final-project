@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeAlias
 from uuid import uuid4
@@ -11,12 +12,25 @@ import numpy as np
 from numpy.typing import NDArray
 from sentence_transformers import SentenceTransformer
 
+from backend.parser.base import Document
+
 MODEL_NAME: str = "BAAI/bge-small-en-v1.5"
 MODEL_DIR: Path = Path(__file__).resolve().parents[1] / "models" / "bge-small-en-v1.5"
 INDEX_DIR: Path = Path(__file__).resolve().parent / "indexes"
 CHUNK_TOKENS: int = 384
 CHUNK_OVERLAP: int = 64
 VectorArray: TypeAlias = NDArray[np.float32]
+QUERY_INSTRUCTION: str = "Represent this sentence for searching relevant passages: "
+
+
+@dataclass(frozen=True)
+class LocatedChunk:
+    text: str
+    section_index: int
+    start_char: int
+    end_char: int
+    page: int | None = None
+    heading: str | None = None
 
 
 def load_model() -> SentenceTransformer:
@@ -30,6 +44,13 @@ def chunk_text(
     text: str, model: SentenceTransformer,
     max_tokens: int = CHUNK_TOKENS, overlap: int = CHUNK_OVERLAP,
 ) -> list[str]:
+    return [text[start:end] for start, end in chunk_spans(text, model, max_tokens, overlap)]
+
+
+def chunk_spans(
+    text: str, model: SentenceTransformer,
+    max_tokens: int = CHUNK_TOKENS, overlap: int = CHUNK_OVERLAP,
+) -> list[tuple[int, int]]:
     # Reserve space for BGE special tokens.
     tokenizer: Any = model.tokenizer
     budget: int = min(max_tokens, model.max_seq_length - tokenizer.num_special_tokens_to_add())
@@ -43,7 +64,7 @@ def chunk_text(
         text, add_special_tokens=False, return_offsets_mapping=True,
         truncation=False, verbose=False,
     )["offset_mapping"]
-    chunks: list[str] = []
+    chunks: list[tuple[int, int]] = []
     start: int = 0
 
     while start < len(offsets):
@@ -57,11 +78,20 @@ def chunk_text(
             if end <= start:
                 raise ValueError("A token cannot fit into the chunk budget")
 
-        chunks.append(chunk)
+        chunks.append((offsets[start][0], offsets[end - 1][1]))
         if end == len(offsets):
             break
 
         start = max(start + 1, end - overlap)
+    return chunks
+
+
+def chunk_document(document: Document, model: SentenceTransformer) -> list[LocatedChunk]:
+    chunks: list[LocatedChunk] = []
+    for section_index, section in enumerate(document.sections):
+        for start, end in chunk_spans(section.text, model):
+            chunks.append(LocatedChunk(section.text[start:end], section_index, start, end,
+                                       page=section.page, heading=section.heading))
     return chunks
 
 
@@ -141,6 +171,18 @@ class EmbeddingStore:
     def contains(self, file_id: int, digest: str) -> bool:
         self.load_indexes()
         return self.records.get(str(file_id), {}).get("hash") == digest
+
+
+    def embed_query(self, query: str) -> VectorArray:
+        self.load_indexes()
+        if not query.strip():
+            raise ValueError("Search query cannot be empty")
+        vector: VectorArray = np.ascontiguousarray(self.model.encode(
+            [QUERY_INSTRUCTION + query.strip()], normalize_embeddings=True, convert_to_numpy=True,
+        ), dtype=np.float32)
+        if vector.shape != (1, self.chunk_index.d) or not np.isfinite(vector).all() or np.linalg.norm(vector) == 0:
+            raise ValueError("BGE produced an invalid query vector")
+        return vector
 
 
     def remove(self, file_id: int) -> None:

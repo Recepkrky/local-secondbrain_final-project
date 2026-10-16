@@ -29,6 +29,11 @@ class Chunk(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     file_id: Mapped[int] = mapped_column(alchemy.ForeignKey("files.id"))
     chunk_index: Mapped[int] = mapped_column(alchemy.Integer)
+    page: Mapped[int | None] = mapped_column(nullable=True)
+    heading: Mapped[str | None] = mapped_column(nullable=True)
+    section_index: Mapped[int | None] = mapped_column(nullable=True)
+    start_char: Mapped[int | None] = mapped_column(nullable=True)
+    end_char: Mapped[int | None] = mapped_column(nullable=True)
 
 
 class Folder(Base):

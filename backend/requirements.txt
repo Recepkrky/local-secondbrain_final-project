@@ -1,7 +1,11 @@
-# The existing requirements.txt also contains ROS packages.
 SQLAlchemy>=2.0,<3
 watchdog>=6,<7
 numpy>=1.26,<3
 faiss-cpu>=1.8,<2
 sentence-transformers>=6,<7
 pypdf>=6,<7
+PyMuPDF>=1.24,<2
+Pillow>=10,<13
+python-docx>=1.2,<2
+rapidocr>=3.4,<4
+onnxruntime>=1.20,<2

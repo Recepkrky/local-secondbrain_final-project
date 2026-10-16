@@ -14,11 +14,12 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
-from watchdog.events import FileCreatedEvent, FileModifiedEvent, FileMovedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 from watchdog.observers import Observer
 
 from backend.database.main import Chunk, File, Folder, FolderFile, Link, initialize_database
 from backend.embedding.main import EmbeddingStore, chunk_text, load_model
+from backend.embedding.search import SearchEngine
 from backend.fileTrack.customHandler import customHandler
 from backend.fileTrack.pipeline import FilePipeline, extract_text, hash_file, is_supported_file, wait_for_stable_file
 
@@ -59,7 +60,7 @@ class IndexingTests(unittest.TestCase):
             for table in (Folder, FolderFile, Link):
                 self.assertEqual(list(db.scalars(select(table))), [])
         self.assertEqual({c['name'] for c in inspect(self.engine).get_columns('chunks')},
-                         {'id', 'file_id', 'chunk_index'})
+                         {'id', 'file_id', 'chunk_index', 'page', 'heading', 'section_index', 'start_char', 'end_char'})
         self.assertNotIn('content', result)
         reloaded: EmbeddingStore = EmbeddingStore(self.root / 'indexes', self.model)
         self.assertTrue(reloaded.contains(result['file_id'], hash_file(path)))
@@ -78,13 +79,13 @@ class IndexingTests(unittest.TestCase):
         self.assertEqual(chunk_text(' \n ', self.model), [])
 
     def test_filter_supported_temporary_and_excluded_files(self) -> None:
-        for name in ('report.txt', 'report.PDF'):
+        for name in ('report.txt', 'report.PDF', 'notes.md', 'notes.docx', 'scan.png'):
             self.assertTrue(is_supported_file(self.root / name))
-        for name in ('report.md', '.report.txt', '~$report.pdf', 'report.tmp.txt', 'report.txt~'):
+        for name in ('report.doc', '.report.txt', '~$report.pdf', 'report.tmp.txt', 'report.txt~'):
             self.assertFalse(is_supported_file(self.root / name), name)
         excluded: Path = self.root / 'private'
         self.assertFalse(is_supported_file(excluded / 'report.txt', (excluded,)))
-        self.assertEqual(self.pipeline.process(self.root / 'unsupported.md')['status'], 'ignored')
+        self.assertEqual(self.pipeline.process(self.root / 'unsupported.doc')['status'], 'ignored')
 
     def test_pdf_extraction_and_indexing(self) -> None:
         path: Path = self.root / 'document.pdf'
@@ -250,6 +251,196 @@ class IndexingTests(unittest.TestCase):
         finally:
             observer.stop()
             observer.join()
+            handler.close()
+
+
+    def test_markdown_metadata_and_search_from_both_indexes(self) -> None:
+        path = self.document("guide.md", "# Guide\n## Containers\nDocker containers package application dependencies.\n## Plants\nPlants use sunlight and water for photosynthesis.")
+        result = self.pipeline.process(path)
+        self.assertEqual(result["status"], "indexed", result)
+        with self.sessions() as db:
+            rows = list(db.scalars(select(Chunk).where(Chunk.file_id == result["file_id"]).order_by(Chunk.chunk_index)))
+            self.assertEqual([row.heading for row in rows], ["Guide", "Containers", "Plants"])
+            self.assertTrue(all(row.section_index is not None and row.start_char is not None for row in rows))
+        searcher = SearchEngine(self.store, self.sessions)
+        chunks = searcher.search("How do Docker containers package dependencies?", k=1)
+        self.assertEqual(len(chunks), 1, searcher.warnings)
+        self.assertEqual(chunks[0].heading, "Containers")
+        self.assertIn("Docker", chunks[0].text)
+        self.assertIn("Containers", chunks[0].location)
+        files = searcher.search("Docker application containers", k=1, mode="files")
+        self.assertEqual(files[0].file_id, result["file_id"])
+        self.assertEqual(files[0].heading, "Containers")
+
+    def test_pdf_page_metadata_and_exact_retrieved_passage(self) -> None:
+        import pymupdf
+        path = self.root / "pages.pdf"
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((40, 60), "Plants need sunlight and water for photosynthesis.")
+            pdf.new_page().insert_text((40, 60), "Docker containers package application dependencies.")
+            pdf.save(path)
+        result = self.pipeline.process(path)
+        self.assertEqual(result["status"], "indexed", result)
+        hits = SearchEngine(self.store, self.sessions).search("Docker containers package dependencies", k=1)
+        self.assertEqual(hits[0].page, 2)
+        self.assertIn("Docker", hits[0].text)
+        self.assertIn("p.2", hits[0].location)
+
+    def test_search_ignores_changed_or_deleted_sources(self) -> None:
+        path = self.document()
+        self.pipeline.process(path)
+        searcher = SearchEngine(self.store, self.sessions)
+        path.write_text("Different source text")
+        self.assertEqual(searcher.search("Docker"), [])
+        self.assertTrue(searcher.warnings)
+        path.unlink()
+        self.assertEqual(searcher.search("Docker", mode="files"), [])
+
+    def test_search_preserves_file_ranking_and_returns_distinct_files(self) -> None:
+        docker = self.document("docker.txt", "Docker containers package application dependencies.")
+        plants = self.document("plants.txt", "Plants need water and sunlight for photosynthesis.")
+        docker_id = self.pipeline.process(docker)["file_id"]
+        self.pipeline.process(plants)
+        hits = SearchEngine(self.store, self.sessions).search("Docker application containers", k=2, mode="files")
+        self.assertEqual(hits[0].file_id, docker_id)
+        self.assertEqual(len({hit.file_id for hit in hits}), 2)
+
+    def test_move_preserves_ids_vectors_and_virtual_memberships(self) -> None:
+        source = self.document()
+        file_id = self.pipeline.process(source)["file_id"]
+        with self.sessions.begin() as db:
+            folder = Folder(name="Virtual")
+            db.add(folder); db.flush()
+            db.add(FolderFile(folder_id=folder.id, file_id=file_id))
+            db.add(Link(source_id=file_id, target_id=file_id))
+            old_chunk_ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
+        old_vector = self.store.file_index.reconstruct(file_id).copy()
+        pointer = (self.store.index_dir / "current.json").read_text()
+        destination = source.with_name("renamed.txt")
+        source.rename(destination)
+        with patch.object(self.store, "embed", side_effect=AssertionError("Move must not re-embed")):
+            result = self.pipeline.move(source, destination)
+        self.assertEqual(result["status"], "moved", result)
+        self.assertEqual(result["file_id"], file_id)
+        self.assertEqual((self.store.index_dir / "current.json").read_text(), pointer)
+        np.testing.assert_array_equal(old_vector, self.store.file_index.reconstruct(file_id))
+        with self.sessions() as db:
+            self.assertEqual(db.get(File, file_id).path, str(destination))
+            self.assertEqual(list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id))), old_chunk_ids)
+            self.assertEqual(len(list(db.scalars(select(FolderFile)))), 1)
+            self.assertEqual(len(list(db.scalars(select(Link)))), 1)
+        hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
+        self.assertEqual(hits[0].path, str(destination))
+
+    def test_deleted_created_move_and_buffered_move_chain(self) -> None:
+        source = self.document()
+        file_id = self.pipeline.process(source)["file_id"]
+        destination = source.with_name("destination.txt")
+        source.rename(destination)
+        handler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            handler.dispatch(FileDeletedEvent(str(source)))
+            handler.dispatch(FileCreatedEvent(str(destination)))
+            with patch.object(self.store, "embed", side_effect=AssertionError("Should adopt lost path")):
+                data = handler.flush()
+            self.assertIn("moved", [item["status"] for item in data])
+            final = destination.with_name("final.txt")
+            middle = destination.with_name("middle.txt")
+            destination.rename(middle); middle.rename(final)
+            handler.dispatch(FileMovedEvent(str(destination), str(middle)))
+            handler.dispatch(FileMovedEvent(str(middle), str(final)))
+            with patch.object(self.store, "embed", side_effect=AssertionError("Should collapse move chain")):
+                data = handler.flush()
+            self.assertEqual(len(data), 1, data)
+            self.assertEqual(data[0]["file_id"], file_id)
+            self.assertEqual(data[0]["path"], str(final))
+        finally:
+            handler.close()
+
+    def test_copy_is_not_a_move_and_extension_change_reindexes(self) -> None:
+        source = self.document()
+        file_id = self.pipeline.process(source)["file_id"]
+        copy = self.document("copy.txt", source.read_text())
+        self.assertNotEqual(self.pipeline.process(copy)["file_id"], file_id)
+        markdown = source.with_suffix(".md")
+        source.rename(markdown)
+        with patch.object(self.store, "embed", wraps=self.store.embed) as embed:
+            result = self.pipeline.move(source, markdown)
+        self.assertEqual(result["file_id"], file_id)
+        self.assertEqual(embed.call_count, 1)
+
+    def test_changed_move_and_overwritten_destination(self) -> None:
+        source = self.document("source.txt")
+        source_id = self.pipeline.process(source)["file_id"]
+        destination = self.document("destination.txt", "Old destination")
+        target_id = self.pipeline.process(destination)["file_id"]
+        source.replace(destination)
+        result = self.pipeline.move(source, destination)
+        self.assertEqual(result["status"], "moved", result)
+        with self.sessions() as db:
+            self.assertIsNone(db.get(File, target_id))
+            self.assertEqual(db.get(File, source_id).path, str(destination))
+        changed = destination.with_name("changed.txt")
+        destination.rename(changed)
+        changed.write_text("New Kubernetes deployment content")
+        result = self.pipeline.move(destination, changed)
+        self.assertEqual(result["status"], "indexed", result)
+        self.assertEqual(result["file_id"], source_id)
+
+    def test_existing_chunk_schema_gets_locations_without_storing_text(self) -> None:
+        old_engine = create_engine("sqlite:///:memory:")
+        with old_engine.begin() as db:
+            db.exec_driver_sql("CREATE TABLE files (id INTEGER PRIMARY KEY, path VARCHAR UNIQUE NOT NULL, hash VARCHAR NOT NULL, index_status VARCHAR NOT NULL)")
+            db.exec_driver_sql("CREATE TABLE chunks (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL)")
+            db.exec_driver_sql("INSERT INTO files VALUES (1, '/old.pdf', 'hash', 'indexed')")
+            db.exec_driver_sql("INSERT INTO chunks VALUES (1, 1, 0)")
+        initialize_database(old_engine)
+        self.assertIn("heading", {column["name"] for column in inspect(old_engine).get_columns("chunks")})
+        with old_engine.connect() as db:
+            self.assertEqual(db.exec_driver_sql("SELECT index_status FROM files WHERE id=1").scalar(), "pending")
+            self.assertEqual(db.exec_driver_sql("SELECT count(*) FROM chunks").scalar(), 1)
+        old_engine.dispose()
+
+
+
+    def test_move_change_after_path_update_invalidates_then_retries(self) -> None:
+        source = self.document()
+        file_id = self.pipeline.process(source)["file_id"]
+        destination = source.with_name("moved.txt")
+        source.rename(destination)
+        calls = 0
+        def change_on_final_hash(path: Path) -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                path.write_text("Changed after database path update")
+            return hash_file(path)
+        with patch("backend.fileTrack.pipeline.hash_file", side_effect=change_on_final_hash):
+            result = self.pipeline.move(source, destination)
+        self.assertEqual(result["status"], "retry", result)
+        self.assertEqual(self.store.file_index.ntotal, 0)
+        with self.sessions() as db:
+            self.assertEqual(db.get(File, file_id).index_status, "pending")
+        self.assertEqual(self.pipeline.process(destination)["file_id"], file_id)
+
+    def test_move_chain_does_not_swallow_recreated_intermediate_file(self) -> None:
+        source = self.document()
+        original_id = self.pipeline.process(source)["file_id"]
+        middle = source.with_name("middle.txt")
+        final = source.with_name("final.txt")
+        source.rename(middle); middle.rename(final)
+        middle.write_text("A separate new file")
+        handler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            handler.dispatch(FileMovedEvent(str(source), str(middle)))
+            handler.dispatch(FileMovedEvent(str(middle), str(final)))
+            handler.dispatch(FileCreatedEvent(str(middle)))
+            results = handler.flush()
+            self.assertEqual({result["status"] for result in results}, {"moved", "indexed"})
+            with self.sessions() as db:
+                self.assertEqual(db.get(File, original_id).path, str(final))
+                self.assertIsNotNone(db.scalar(select(File).where(File.path == str(middle))))
+        finally:
             handler.close()
 
 

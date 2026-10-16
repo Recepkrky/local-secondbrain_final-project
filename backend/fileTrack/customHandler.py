@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Lock, Timer
 from typing import Any
 
-from watchdog.events import FileCreatedEvent, FileSystemEvent, FileSystemEventHandler
+from watchdog.events import FileCreatedEvent, FileMovedEvent, FileSystemEvent, FileSystemEventHandler
 
 if not __package__:
     import sys
@@ -81,7 +81,30 @@ class customHandler(FileSystemEventHandler):
 
 
             data: list[dict[str, Any]] = []
-            for path_string, event in paths.items():
+            moves: dict[str, str] = {
+                str(Path(event.src_path).resolve()): str(Path(event.dest_path).resolve())
+                for event in events if event.event_type == "moved"
+            }
+            consumed: set[str] = set()
+            destinations: set[str] = set(moves.values())
+            for source, destination in moves.items():
+                if source in destinations:
+                    continue
+                chain: set[str] = {source}
+                while destination in moves and destination not in chain:
+                    chain.add(destination)
+                    destination = moves[destination]
+                if destination in chain or Path(source).exists() or not Path(destination).exists():
+                    continue
+                info = self.on_moved(FileMovedEvent(source, destination))
+                if info is not None:
+                    data.append(info)
+                consumed.update({part for part in chain if not Path(part).exists()} | {destination})
+
+            # New paths must be handled before deletions to recognize missed move events.
+            for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists()):
+                if path_string in consumed:
+                    continue
                 path: Path = Path(path_string)
                 if not is_supported_file(path, self.pipeline.excluded_folders):
                     continue
@@ -126,6 +149,16 @@ class customHandler(FileSystemEventHandler):
 
     def on_modified(self, event: FileSystemEvent) -> dict[str, Any] | None:
         return self.on_created(event)
+
+
+    def on_moved(self, event: FileSystemEvent) -> dict[str, Any] | None:
+        if self.info_creation(event) is None:
+            return None
+        info: dict[str, Any] = self.pipeline.move(Path(event.src_path), Path(event.dest_path))
+        if info["status"] == "retry":
+            self.dispatch(event)
+        print(info, flush=True)
+        return info
 
 
     def on_deleted(self, event: FileSystemEvent) -> dict[str, Any] | None:
