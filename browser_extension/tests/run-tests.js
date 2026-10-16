@@ -1,0 +1,17 @@
+import "./events.test.js";
+import "./queue.test.js";
+import "./worker.test.js";
+
+import "./youtube.test.js";
+
+import "./gmail.test.js";
+
+import "./google-docs.test.js";
+
+import "./medium.test.js";
+
+import "./arxiv.test.js";
+
+import "./trello.test.js";
+
+import "./github.test.js";

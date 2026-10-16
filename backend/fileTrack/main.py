@@ -12,7 +12,7 @@ else:
 
 
 def main() -> None:
-    dump_directory: Path = Path(__file__).resolve().parent / "dump"
+    dump_directory: Path = Path(__file__).resolve().parent / "core"
     dump_directory.mkdir(parents=True, exist_ok=True)
 
 

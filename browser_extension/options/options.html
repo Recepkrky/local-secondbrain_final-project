@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Second Brain settings</title>
+    <style>
+      :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+      body { max-width: 720px; margin: 48px auto; padding: 0 24px; }
+      h1 { margin-bottom: 8px; }
+      .description, .help { color: light-dark(#555, #bbb); }
+      fieldset, .queue { margin: 24px 0; padding: 20px; border: 1px solid light-dark(#ccc, #555); border-radius: 8px; }
+      legend { font-weight: 600; }
+      .toggle { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+      input[type="checkbox"] { width: 18px; height: 18px; }
+      input[type="url"] { box-sizing: border-box; width: 100%; padding: 10px; margin-top: 8px; font: inherit; }
+      .help { font-size: 14px; margin-bottom: 0; }
+      button { padding: 10px 18px; font: inherit; cursor: pointer; }
+      button:disabled { cursor: default; }
+      #status { min-height: 24px; }
+      #status[data-state="error"] { color: light-dark(#a51d1d, #ff9999); }
+      #status[data-state="success"] { color: light-dark(#176c30, #9de1ac); }
+      progress { width: 100%; }
+    </style>
+  </head>
+  <body>
+    <h1>Second Brain settings</h1>
+    <p class="description">Choose which websites can collect events on this device.</p>
+
+    <form id="settings-form">
+      <fieldset>
+        <legend>Website adapters</legend>
+        <div id="adapter-controls"></div>
+        <p class="help">Reload open website tabs after changing adapters. Disabling an adapter also stops new events from being accepted immediately.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Local backend</legend>
+        <label for="backend-url">Event endpoint URL</label>
+        <input id="backend-url" name="backendUrl" type="url" maxlength="2048"
+          placeholder="http://127.0.0.1:8000/events" aria-describedby="connection-help">
+        <p id="connection-help" class="help">Optional. This address is saved for future delivery; no connection is made yet. Use localhost, 127.0.0.1, or ::1.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Debugging</legend>
+        <label class="toggle"><input id="debug" name="debug" type="checkbox"> Enable debug logging</label>
+        <p class="help">Logs event IDs, types, and queue counts in the extension service worker console.</p>
+      </fieldset>
+
+      <button id="save" type="submit" disabled>Save settings</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </form>
+
+    <section class="queue" aria-labelledby="queue-title">
+      <h2 id="queue-title">Pending events</h2>
+      <p id="queue-count">Loading queue…</p>
+      <progress id="queue-usage" value="0" max="1" aria-label="Queue storage usage"></progress>
+      <p id="queue-size" class="help"></p>
+      <p class="help">Delivery is not enabled yet. Events stay in the local queue. At capacity, existing events are kept and new events are rejected.</p>
+    </section>
+
+    <script src="options.js" type="module"></script>
+  </body>
+</html>
