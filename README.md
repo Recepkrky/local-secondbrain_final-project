@@ -72,3 +72,7 @@ npm test --prefix browser_extension
 Backend integration tests use the local BGE model and temporary databases/indexes.
 [Implementation notes](md_files/PARSER_RETRIEVAL_MOVES.md) explain the integration
 with Recep's code and the metadata-only retrieval design.
+
+
+
+Note: the gemini roadmap name is now main_plan.md and the other md files that has been generated AI will remain in md_files folder.
