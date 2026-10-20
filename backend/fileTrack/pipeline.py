@@ -1,4 +1,5 @@
 
+import fcntl
 import os
 from _thread import LockType
 from hashlib import sha256
@@ -41,6 +42,30 @@ def is_supported_file(path: Path, excluded_folders: tuple[Path, ...] = ()) -> bo
     resolved: Path = path.resolve()
     return not any(resolved == folder.resolve() or folder.resolve() in resolved.parents
                    for folder in excluded_folders)
+
+
+def disk_path(path: Path) -> Path:
+    # macOS disks ignore case: "notes.md" still opens "Notes.md". F_GETPATH gives the
+    # stored spelling, so each file keeps one database path. Linux has no F_GETPATH.
+    path = path.resolve()
+    if not hasattr(fcntl, "F_GETPATH"):
+        return path
+    try:
+        descriptor: int = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return path
+    try:
+        stored: bytes = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+    except OSError:
+        return path
+    finally:
+        os.close(descriptor)
+    return Path(os.fsdecode(stored.split(b"\0", 1)[0]))
+
+
+def exists_as_spelled(path: Path) -> bool:
+    # After a rename that only changes case, the old spelling still exists() on macOS.
+    return path.exists() and disk_path(path) == path.resolve()
 
 
 def file_signature(path: Path) -> tuple[int, int, int, int]:
@@ -109,7 +134,7 @@ class FilePipeline:
 
     def process(self, path: Path) -> dict[str, Any]:
         with self._lock:
-            return self._process(path.resolve())
+            return self._process(disk_path(path))
 
 
     def _process(self, path: Path) -> dict[str, Any]:
@@ -209,7 +234,7 @@ class FilePipeline:
                 return None
             candidates: list[File] = [file for file in database.scalars(select(File).where(
                 File.hash == digest, File.index_status == "indexed"
-            )) if not Path(file.path).exists() and Path(file.path).suffix.lower() == path.suffix.lower()]
+            )) if not exists_as_spelled(Path(file.path)) and Path(file.path).suffix.lower() == path.suffix.lower()]
         if len(candidates) != 1:
             return None
         file: File = candidates[0]
@@ -219,7 +244,7 @@ class FilePipeline:
 
 
     def _relocate(self, file_id: int, source: Path, destination: Path, digest: str) -> dict[str, Any]:
-        if source.exists() or hash_file(destination) != digest:
+        if exists_as_spelled(source) or hash_file(destination) != digest:
             raise FileChanged("File changed while moving")
         with self.sessions.begin() as database:
             file: File = database.get(File, file_id)
@@ -236,10 +261,10 @@ class FilePipeline:
 
     def move(self, source: Path, destination: Path) -> dict[str, Any]:
         with self._lock:
-            source, destination = source.resolve(), destination.resolve()
+            source, destination = source.resolve(), disk_path(destination)
             if not is_supported_file(destination, self.excluded_folders):
                 return self._delete(source)
-            if source.exists() or not destination.exists():
+            if exists_as_spelled(source) or not destination.exists():
                 return self._process(destination)
             try:
                 wait_for_stable_file(destination, self.stable_seconds)

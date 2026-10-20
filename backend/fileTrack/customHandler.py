@@ -10,7 +10,7 @@ if not __package__:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from backend.fileTrack.pipeline import FilePipeline, is_supported_file
+from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_supported_file
 
 
 class customHandler(FileSystemEventHandler):
@@ -100,12 +100,12 @@ class customHandler(FileSystemEventHandler):
                 while destination in moves and destination not in chain:
                     chain.add(destination)
                     destination = moves[destination]
-                if destination in chain or Path(source).exists() or not Path(destination).exists():
+                if destination in chain or exists_as_spelled(Path(source)) or not Path(destination).exists():
                     continue
                 info = self.on_moved(FileMovedEvent(source, destination))
                 if info is not None:
                     data.append(info)
-                consumed.update({part for part in chain if not Path(part).exists()} | {destination})
+                consumed.update({part for part in chain if not exists_as_spelled(Path(part))} | {destination})
 
             # New paths must be handled before deletions to recognize missed move events.
             for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists()):

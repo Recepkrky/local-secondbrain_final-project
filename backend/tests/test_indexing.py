@@ -47,6 +47,17 @@ class IndexingTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def indexed_paths(self) -> list[str]:
+        with self.sessions() as db:
+            return list(db.scalars(select(File.path).order_by(File.id)))
+
+    def skip_unless_case_insensitive(self) -> None:
+        probe: Path = self.document('CaseProbe.txt')
+        insensitive: bool = (self.root / 'caseprobe.txt').exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest('needs a case-insensitive file system (the macOS default)')
+
     def test_txt_pipeline_ids_hashes_reload_and_no_stored_text(self) -> None:
         path: Path = self.document(text='Docker containers package applications. ' * 100)
         result: dict[str, Any] = self.pipeline.process(path)
@@ -461,8 +472,7 @@ class IndexingTests(unittest.TestCase):
         finally:
             handler.close()
         self.assertEqual([result['status'] for result in results], ['deleted', 'deleted'])
-        with self.sessions() as db:
-            self.assertEqual(list(db.scalars(select(File.path))), [str(kept)])
+        self.assertEqual(self.indexed_paths(), [str(kept)])
         self.assertEqual(self.store.file_index.ntotal, 1)
 
     def test_real_watchdog_folder_moved_out_of_watched_tree(self) -> None:
@@ -470,9 +480,6 @@ class IndexingTests(unittest.TestCase):
         folder: Path = watched / 'notes'
         folder.mkdir(parents=True)
         self.pipeline.process(self.document('watched/notes/a.txt'))
-        def indexed_paths() -> list[str]:
-            with self.sessions() as db:
-                return list(db.scalars(select(File.path)))
         handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
         observer = Observer()
         observer.schedule(handler, str(watched), recursive=True)
@@ -481,10 +488,93 @@ class IndexingTests(unittest.TestCase):
             sleep(0.5)  # FSEvents starts its stream on the observer thread
             folder.rename(self.root / 'trash')
             deadline: float = monotonic() + 5
-            while indexed_paths() and monotonic() < deadline:
+            while self.indexed_paths() and monotonic() < deadline:
                 sleep(0.05)
-            self.assertEqual(indexed_paths(), [])
+            self.assertEqual(self.indexed_paths(), [])
             self.assertEqual(self.store.file_index.ntotal, 0)
+        finally:
+            observer.stop()
+            observer.join()
+            handler.close()
+
+    def test_case_only_rename_keeps_one_record(self) -> None:
+        self.skip_unless_case_insensitive()
+        source: Path = self.document('notes.md', '# Notes\nDocker containers package applications.')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Notes.md')
+        source.rename(destination)
+        self.assertTrue(source.exists())  # the old spelling still opens the file
+        handler: customHandler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            handler.dispatch(FileMovedEvent(str(source), str(destination)))
+            with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+                results: list[dict[str, Any]] = handler.flush()
+        finally:
+            handler.close()
+        self.assertEqual([(result['status'], result['file_id']) for result in results], [('moved', file_id)])
+        self.assertEqual(self.indexed_paths(), [str(destination)])
+        hits = SearchEngine(self.store, self.sessions).search('Docker containers', k=5, mode='files')
+        self.assertEqual([hit.path for hit in hits], [str(destination)])
+
+    def test_case_only_rename_while_not_watching_is_adopted(self) -> None:
+        self.skip_unless_case_insensitive()
+        source: Path = self.document('report.txt')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Report.txt')
+        source.rename(destination)
+        with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+            result: dict[str, Any] = self.pipeline.process(destination)
+            self.assertEqual((result['status'], result['file_id']), ('moved', file_id))
+            # A late event with the old spelling reaches the same file.
+            self.assertEqual(self.pipeline.process(source)['status'], 'unchanged')
+        self.assertEqual(self.indexed_paths(), [str(destination)])
+
+    def test_real_watchdog_case_only_rename(self) -> None:
+        self.skip_unless_case_insensitive()
+        watched: Path = self.root / 'watched'
+        watched.mkdir()
+        source: Path = self.document('watched/python_environments.md', '# Python\nA virtual environment isolates packages.')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Python_environments.md')
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            source.rename(destination)
+            deadline: float = monotonic() + 5
+            while self.indexed_paths() != [str(destination)] and monotonic() < deadline:
+                sleep(0.05)
+            sleep(0.5)  # a duplicate record would show up by now
+            self.assertEqual(self.indexed_paths(), [str(destination)])
+            with self.sessions() as db:
+                self.assertEqual(db.scalar(select(File.id)), file_id)
+        finally:
+            observer.stop()
+            observer.join()
+            handler.close()
+
+    def test_real_watchdog_case_only_folder_rename(self) -> None:
+        self.skip_unless_case_insensitive()
+        watched: Path = self.root / 'watched'
+        (watched / 'neww').mkdir(parents=True)
+        for name, text in (('a.txt', 'Docker containers package applications.'), ('b.md', '# Plants\nPlants need sunlight.')):
+            self.pipeline.process(self.document(f'watched/neww/{name}', text))
+        expected: list[str] = [str(watched / 'Neww' / name) for name in ('a.txt', 'b.md')]
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+                (watched / 'neww').rename(watched / 'Neww')
+                deadline: float = monotonic() + 5
+                while self.indexed_paths() != expected and monotonic() < deadline:
+                    sleep(0.05)
+                sleep(0.5)  # a duplicate record would show up by now
+            self.assertEqual(self.indexed_paths(), expected)
         finally:
             observer.stop()
             observer.join()
