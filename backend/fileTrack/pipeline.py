@@ -5,7 +5,7 @@ from _thread import LockType
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select
@@ -76,7 +76,9 @@ def file_signature(path: Path) -> tuple[int, int, int, int]:
 def wait_for_stable_file(path: Path, quiet_seconds: float = 2, timeout: float = 30) -> None:
     deadline: float = monotonic() + timeout
     previous: tuple[int, int, int, int] = file_signature(path)
-    stable_since: float = monotonic()
+    # Count the quiet time since the last change, so files untouched for a while (e.g. at
+    # startup) are not waited for. ctime, not mtime: Finder copies keep the old mtime.
+    stable_since: float = monotonic() - max(0.0, time() - previous[3] / 1e9)
 
     while monotonic() < deadline:
         if monotonic() - stable_since >= quiet_seconds:

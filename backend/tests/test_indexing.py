@@ -214,6 +214,19 @@ class IndexingTests(unittest.TestCase):
                              ('/existing.txt', 'pending'))
         old_engine.dispose()
 
+    def test_files_not_changed_recently_are_not_waited_for(self) -> None:
+        path: Path = self.document()
+        changed: float = path.stat().st_ctime
+        pipeline: FilePipeline = FilePipeline(self.store, self.sessions, stable_seconds=2)
+        started: float = monotonic()
+        with patch('backend.fileTrack.pipeline.time', return_value=changed + 60):
+            self.assertEqual(pipeline.process(path)['status'], 'indexed')
+        self.assertLess(monotonic() - started, 1.5)
+        path.write_text('Freshly written content about Kubernetes.')
+        started = monotonic()
+        wait_for_stable_file(path, quiet_seconds=0.5)
+        self.assertGreaterEqual(monotonic() - started, 0.4)
+
     def test_crash_recovery_requeues_incomplete_chunk_metadata(self) -> None:
         path: Path = self.document()
         file_id: int = self.pipeline.process(path)['file_id']
