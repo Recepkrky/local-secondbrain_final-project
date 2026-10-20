@@ -31,7 +31,8 @@ class IndexingTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.root: Path = Path(self.temporary.name)
+        # The pipeline stores resolved paths; on macOS /var is a symlink to /private/var.
+        self.root: Path = Path(self.temporary.name).resolve()
         self.engine = create_engine(f"sqlite:///{self.root / 'test.db'}")
         self.sessions = sessionmaker(bind=self.engine)
         self.store: EmbeddingStore = EmbeddingStore(self.root / 'indexes', self.model)
