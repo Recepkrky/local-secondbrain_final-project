@@ -1,41 +1,9 @@
-from pathlib import Path
+# Run from the project root: python -m backend.script
 
 import faiss
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
-
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
-BASE_DIR = Path(__file__).resolve().parent
-MODEL_DIR = BASE_DIR / "models" / "bge-small-en-v1.5"
-
-QUERY_INSTRUCTION = (
-    "Represent this sentence for searching relevant passages: "
-)
-
-
-def load_model():
-    if MODEL_DIR.is_dir():
-        print(f"Loading local model: {MODEL_DIR}")
-
-        return SentenceTransformer(
-            str(MODEL_DIR),
-            device="cpu",
-            local_files_only=True
-        )
-
-    print(f"Downloading model: {MODEL_NAME}")
-
-    model = SentenceTransformer(
-        MODEL_NAME,
-        device="cpu"
-    )
-
-    MODEL_DIR.parent.mkdir(parents=True, exist_ok=True)
-    model.save(str(MODEL_DIR))
-
-    print(f"Model saved to: {MODEL_DIR}")
-    return model
+from backend.embedding.main import QUERY_INSTRUCTION, load_model
 
 
 def main():
@@ -51,14 +19,7 @@ def main():
     ]
 
     # Embed passages without the query instruction.
-    vectors = model.encode(
-        texts,
-        batch_size=32,
-        normalize_embeddings=True,
-        convert_to_numpy=True
-    )
-
-    vectors = np.ascontiguousarray(vectors, dtype=np.float32)
+    vectors = np.ascontiguousarray(model.encode(texts), dtype=np.float32)
     print("Vector shape:", vectors.shape)  # (6, 384)
 
     # Create a NEW index for BGE embeddings.
@@ -78,14 +39,8 @@ def main():
     # Embed the query with BGE's search instruction.
     question = "How do I package an application with its dependencies?"
 
-    query_vector = model.encode(
-        [QUERY_INSTRUCTION + question],
-        normalize_embeddings=True,
-        convert_to_numpy=True
-    )
-
     query_vector = np.ascontiguousarray(
-        query_vector,
+        model.encode([QUERY_INSTRUCTION + question]),
         dtype=np.float32
     )
 

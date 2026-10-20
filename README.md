@@ -14,13 +14,27 @@ source backend/.venv/bin/activate
 python -m pip install -r backend/requirements.txt
 ```
 
-Download the BGE model once (internet required):
+watchdog 6.0.0 has no Python 3.14 wheel. If `python3` is 3.14 (e.g. Homebrew on
+macOS), create the environment with Python 3.12 instead:
 
 ```bash
-python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu').save('backend/models/bge-small-en-v1.5')"
+uv venv --python 3.12 backend/.venv
+source backend/.venv/bin/activate
+uv pip install -r backend/requirements.txt
 ```
 
-The model then loads locally. RapidOCR's bundled models are loaded only when an
+Download the BGE model once (internet required, ~133 MB); the watcher also does
+this on first start if the files are missing:
+
+```bash
+python -c "from backend.embedding.main import load_model; load_model()"
+```
+
+BGE runs on ONNX Runtime from the model's ONNX export at a pinned revision: the
+same vectors as sentence-transformers, without PyTorch (PyTorch and faiss-cpu
+each bundle OpenMP and crash together on macOS). An existing
+`backend/models/bge-small-en-v1.5` folder and existing indexes keep working; only
+`onnx/model.onnx` is added. The model then loads locally. RapidOCR's bundled models are loaded only when an
 image or scanned PDF needs OCR. Model files, indexes, databases and watched user
 files are ignored by Git; existing local files are kept.
 
