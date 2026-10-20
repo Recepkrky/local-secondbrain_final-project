@@ -1,4 +1,5 @@
 
+import os
 from _thread import LockType
 from hashlib import sha256
 from pathlib import Path
@@ -6,7 +7,7 @@ from threading import Lock
 from time import monotonic, sleep
 from typing import Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import Chunk, File, FolderFile, Link, initialize_database, session
@@ -287,6 +288,15 @@ class FilePipeline:
     def remove(self, path: Path) -> dict[str, Any]:
         with self._lock:
             return self._delete(path.resolve())
+
+
+    def paths_under(self, directory: Path) -> list[Path]:
+        # Exact prefix: LIKE ignores case in SQLite and treats "_" as a wildcard.
+        prefix: str = str(directory.resolve()) + os.sep
+        with self.sessions() as database:
+            return [Path(path) for path in database.scalars(
+                select(File.path).where(func.substr(File.path, 1, len(prefix)) == prefix)
+            )]
 
 
     def _delete(self, path: Path) -> dict[str, Any]:

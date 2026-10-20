@@ -14,7 +14,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
-from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
+from watchdog.events import DirDeletedEvent, FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 from watchdog.observers import Observer
 
 from backend.database.main import Chunk, File, Folder, FolderFile, Link, initialize_database
@@ -442,6 +442,52 @@ class IndexingTests(unittest.TestCase):
                 self.assertEqual(db.get(File, original_id).path, str(final))
                 self.assertIsNotNone(db.scalar(select(File).where(File.path == str(middle))))
         finally:
+            handler.close()
+
+    def test_folder_moved_out_removes_only_its_files(self) -> None:
+        folder: Path = self.root / 'notes'
+        folder.mkdir()
+        (self.root / 'notes2').mkdir()
+        inside: list[Path] = [self.document('notes/a.txt'), self.document('notes/b.txt', 'Plants need sunlight and water.')]
+        kept: Path = self.document('notes2/c.txt', 'Kubernetes schedules containers.')
+        for path in (*inside, kept):
+            self.assertEqual(self.pipeline.process(path)['status'], 'indexed')
+        folder.rename(self.root / 'trash')
+        handler: customHandler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            # Only the folder reports, as when Finder moves it to the Trash.
+            handler.dispatch(DirDeletedEvent(str(folder)))
+            results: list[dict[str, Any]] = handler.flush()
+        finally:
+            handler.close()
+        self.assertEqual([result['status'] for result in results], ['deleted', 'deleted'])
+        with self.sessions() as db:
+            self.assertEqual(list(db.scalars(select(File.path))), [str(kept)])
+        self.assertEqual(self.store.file_index.ntotal, 1)
+
+    def test_real_watchdog_folder_moved_out_of_watched_tree(self) -> None:
+        watched: Path = self.root / 'watched'
+        folder: Path = watched / 'notes'
+        folder.mkdir(parents=True)
+        self.pipeline.process(self.document('watched/notes/a.txt'))
+        def indexed_paths() -> list[str]:
+            with self.sessions() as db:
+                return list(db.scalars(select(File.path)))
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            folder.rename(self.root / 'trash')
+            deadline: float = monotonic() + 5
+            while indexed_paths() and monotonic() < deadline:
+                sleep(0.05)
+            self.assertEqual(indexed_paths(), [])
+            self.assertEqual(self.store.file_index.ntotal, 0)
+        finally:
+            observer.stop()
+            observer.join()
             handler.close()
 
 

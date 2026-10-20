@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Lock, Timer
 from typing import Any
 
-from watchdog.events import FileCreatedEvent, FileMovedEvent, FileSystemEvent, FileSystemEventHandler
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent, FileSystemEvent, FileSystemEventHandler
 
 if not __package__:
     import sys
@@ -31,7 +31,13 @@ class customHandler(FileSystemEventHandler):
 
 
     def dispatch(self, event: FileSystemEvent) -> None:
-        if event.is_directory or event.event_type not in {"created", "modified", "deleted", "moved"}:
+        if event.is_directory:
+            # A folder moved out of the watched tree (e.g. to the Trash) reports only itself.
+            if event.event_type == "deleted":
+                for path in self.pipeline.paths_under(Path(event.src_path)):
+                    self.dispatch(FileDeletedEvent(str(path)))
+            return
+        if event.event_type not in {"created", "modified", "deleted", "moved"}:
             return
 
         source_supported: bool = is_supported_file(Path(event.src_path), self.pipeline.excluded_folders)
