@@ -1,9 +1,10 @@
 # Local Second Brain
 
 Local file indexing with BGE, SQLite and FAISS, a Chrome extension for website
-captures, and active-window tracking on macOS. File retrieval works locally; browser
-captures currently print to the website console and are not sent to the Python
-backend; focus spans are printed to the terminal.
+captures, active-window tracking on macOS, and a Tauri desktop app that runs the
+Python backend over stdin/stdout. File retrieval works locally; browser captures
+currently print to the website console and are not sent to the Python backend. The
+desktop UI is still the Tauri template.
 
 ## Backend setup
 
@@ -80,6 +81,21 @@ Security → Accessibility); without it only app names are recorded. Linux suppo
 comes from `backend/activity_access/linux.py` (not written yet). See the
 [activity tracking README](backend/activity_access/README.md).
 
+## Desktop app and the stdin/stdout backend
+
+The Tauri app in `desktop/` starts the Python backend as a child process and talks to
+it with JSON lines over stdin/stdout. That one process runs search, the file watcher and
+activity tracking, and records file events and focus spans in SQLite.
+
+```bash
+python -m backend.server.client     # try the backend without the app: status, search <text>, files, activity, quit
+cd desktop && npm install && npm run tauri dev
+```
+
+Run either the backend (app or client) or `backend.fileTrack.main`, not both: one
+watcher at a time. Protocol: [backend/server/README.md](backend/server/README.md);
+app setup: [desktop/README.md](desktop/README.md).
+
 ## Chrome extension
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
@@ -95,6 +111,7 @@ After code changes, reload the extension and refresh its website tabs. See the
 ```bash
 python -m unittest discover -s backend/tests -v
 npm test --prefix browser_extension
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 Backend integration tests use the local BGE model and temporary databases/indexes.

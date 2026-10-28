@@ -1,0 +1,83 @@
+// Calls to the Python backend through Rust (src-tauri/src/backend.rs).
+// Protocol and field meanings: backend/server/README.md.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+/** Rejection value of every call: a backend error, or timeout / backend_exited / backend_unavailable. */
+export interface BackendError {
+  code: string;
+  message: string;
+}
+
+export interface ComponentStatus {
+  state: string;
+  folder?: string;
+  error?: string;
+  reason?: string;
+  warnings?: string[];
+}
+
+export interface Status {
+  files: Record<string, number>;
+  chunks: number;
+  watching: ComponentStatus;
+  tracking: ComponentStatus;
+}
+
+export interface SearchResult {
+  file_id: number;
+  path: string;
+  name: string;
+  score: number;
+  chunk: { id: number; index: number; page: number | null; heading: string | null; text: string };
+}
+
+export interface FocusSpan {
+  id: number;
+  platform: string;
+  app_name: string;
+  app_id: string | null;
+  window_title: string | null;
+  document_path: string | null;
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number;
+  end_reason: string;
+}
+
+export interface FileEvent {
+  id: number;
+  occurred_at: string;
+  status: "indexed" | "moved" | "deleted" | "failed";
+  path: string;
+  old_path: string | null;
+  file_id: number | null;
+  error: string | null;
+}
+
+export type BackendEvent =
+  | { event: "ready"; data: { protocol: number; pid: number; watching: ComponentStatus; tracking: ComponentStatus } }
+  | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
+  | { event: "activity.span"; data: FocusSpan }
+  | { event: "fatal"; data: { message: string } }
+  | { event: "backend.exited"; data: Record<string, never> };
+
+export function request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  return invoke<T>("backend_request", { method, params });
+}
+
+/**
+ * Every backend event. "ready" can arrive before the page listens, so call status() on start
+ * instead of waiting for it.
+ */
+export function onBackendEvent(handler: (message: BackendEvent) => void): Promise<UnlistenFn> {
+  return listen<BackendEvent>("backend-event", (event) => handler(event.payload));
+}
+
+export const status = () => request<Status>("status");
+export const search = (query: string, k = 5) =>
+  request<{ results: SearchResult[]; warnings: string[] }>("search", { query, k });
+export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
+export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", { limit });
+export const pauseTracking = () => request<{ tracking: ComponentStatus }>("tracking.pause");
+export const resumeTracking = () => request<{ tracking: ComponentStatus }>("tracking.resume");
