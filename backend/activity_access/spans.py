@@ -1,0 +1,157 @@
+"""Turn once-a-second samples of the window in front into focus spans.
+
+A focus span is an uninterrupted stretch of time in one window: the same app with the
+same window title and document. Platform modules (macos.py, linux.py) only report what
+is in front right now; merging, idle/lock/sleep handling and the privacy filter live
+here, so every platform produces the same spans.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+IDLE_SECONDS: float = 120  # no keyboard or mouse input for this long ends the span
+MIN_SPAN_SECONDS: float = 3  # shorter spans (alt-tab, passing through a window) are dropped
+POLL_SECONDS: float = 1
+SLEEP_GAP_SECONDS: float = 15  # samples this far apart mean the computer slept
+
+# Never recorded, matched case-insensitively against the app id or the app name.
+EXCLUDED_APPS: frozenset[str] = frozenset({
+    "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password",
+    "com.agilebits.onepassword7", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+    "com.apple.loginwindow", "com.apple.ScreenSaver.Engine",
+    "keychain access", "passwords", "1password", "bitwarden", "keepassxc", "seahorse",
+})
+
+
+@dataclass(frozen=True)
+class Focus:
+    app_name: str
+    app_id: str | None = None  # bundle id on macOS
+    pid: int | None = None
+    window_title: str | None = None
+    document_path: str | None = None
+
+
+    @property
+    def app_key(self) -> str:
+        return self.app_id or self.app_name
+
+
+    def same_window(self, other: "Focus") -> bool:
+        return (self.app_key, self.window_title, self.document_path) == (
+            other.app_key, other.window_title, other.document_path
+        )
+
+
+@dataclass(frozen=True)
+class FocusSpan:
+    platform: str
+    app_name: str
+    app_id: str | None
+    window_title: str | None
+    document_path: str | None
+    started_at: datetime
+    ended_at: datetime
+    end_reason: str  # switch, title_change, idle, lock, sleep, no_focus or shutdown
+
+
+    @property
+    def duration_seconds(self) -> float:
+        return (self.ended_at - self.started_at).total_seconds()
+
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": "focus_span",
+            "platform": self.platform,
+            "app_name": self.app_name,
+            "app_id": self.app_id,
+            "window_title": self.window_title,
+            "document_path": self.document_path,
+            "started_at": self.started_at.isoformat(timespec="seconds"),
+            "ended_at": self.ended_at.isoformat(timespec="seconds"),
+            "duration_seconds": round(self.duration_seconds),
+            "end_reason": self.end_reason,
+        }
+
+
+class SpanBuilder:
+    """Feed one sample per poll; each call returns the spans that ended with it."""
+
+    def __init__(
+        self,
+        platform: str,
+        idle_seconds: float = IDLE_SECONDS,
+        min_span_seconds: float = MIN_SPAN_SECONDS,
+        sleep_gap_seconds: float = SLEEP_GAP_SECONDS,
+        excluded_apps: frozenset[str] = EXCLUDED_APPS,
+    ) -> None:
+        self.platform: str = platform
+        self.idle_seconds: float = idle_seconds
+        self.min_span_seconds: float = min_span_seconds
+        self.sleep_gap_seconds: float = sleep_gap_seconds
+        self.excluded_apps: frozenset[str] = frozenset(app.casefold() for app in excluded_apps)
+
+        self._focus: Focus | None = None
+        self._started: datetime | None = None
+        self._last_sample: datetime | None = None
+
+
+    def update(self, now: datetime, focus: Focus | None, idle: float, locked: bool) -> list[FocusSpan]:
+        ended: list[FocusSpan] = []
+        last: datetime | None = self._last_sample
+        self._last_sample = now
+        if last is not None and (now - last).total_seconds() > self.sleep_gap_seconds:
+            ended += self._end(last, "sleep")
+
+        if locked:
+            return ended + self._end(now, "lock")
+        if idle >= self.idle_seconds:
+            # The user left at their last input, not when the threshold was reached.
+            return ended + self._end(now - timedelta(seconds=idle), "idle")
+        if focus is None:
+            return ended + self._end(now, "no_focus")
+        if self.is_excluded(focus):
+            return ended + self._end(now, "switch")
+
+        if self._focus is None:
+            self._open(focus, now)
+        elif not focus.same_window(self._focus):
+            same_app: bool = focus.app_key == self._focus.app_key
+            if same_app and (now - self._started).total_seconds() < self.min_span_seconds:
+                # The title is still settling (a page loading, a file opening): keep the start.
+                self._focus = focus
+            else:
+                ended += self._end(now, "title_change" if same_app else "switch")
+                self._open(focus, now)
+        return ended
+
+
+    def close(self, now: datetime) -> list[FocusSpan]:
+        return self._end(now, "shutdown")
+
+
+    def is_excluded(self, focus: Focus) -> bool:
+        return any(name and name.casefold() in self.excluded_apps for name in (focus.app_id, focus.app_name))
+
+
+    def _open(self, focus: Focus, now: datetime) -> None:
+        self._focus = focus
+        self._started = now
+
+
+    def _end(self, at: datetime, reason: str) -> list[FocusSpan]:
+        focus: Focus | None = self._focus
+        started: datetime | None = self._started
+        self._focus = self._started = None
+        if focus is None or started is None:
+            return []
+
+        at = max(at, started)
+        if (at - started).total_seconds() < self.min_span_seconds:
+            return []
+        return [FocusSpan(
+            self.platform, focus.app_name, focus.app_id, focus.window_title, focus.document_path,
+            started, at, reason,
+        )]

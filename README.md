@@ -1,8 +1,9 @@
 # Local Second Brain
 
-Local file indexing with BGE, SQLite and FAISS, plus a Chrome extension for website
-captures. File retrieval works locally; browser captures currently print to the
-website console and are not sent to the Python backend.
+Local file indexing with BGE, SQLite and FAISS, a Chrome extension for website
+captures, and active-window tracking on macOS. File retrieval works locally; browser
+captures currently print to the website console and are not sent to the Python
+backend; focus spans are printed to the terminal.
 
 ## Backend setup
 
@@ -65,6 +66,19 @@ missing sources are skipped rather than shown as current results.
 
 The watcher adds location columns to older databases and requeues old chunks
 that lack source offsets. There is no general settings-rebuild command.
+
+## Track the active window (macOS)
+
+```bash
+python -m backend.activity_access.main
+```
+
+Prints one focus span per stretch of work in a window: app, window title, document
+path, start, end and why it ended (switch, idle, lock, sleep…). Window titles need the
+Accessibility permission for the terminal running Python (System Settings → Privacy &
+Security → Accessibility); without it only app names are recorded. Linux support
+comes from `backend/activity_access/linux.py` (not written yet). See the
+[activity tracking README](backend/activity_access/README.md).
 
 ## Chrome extension
 
