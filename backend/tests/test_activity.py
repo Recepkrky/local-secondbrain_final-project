@@ -80,10 +80,20 @@ class SpanBuilderTests(unittest.TestCase):
                          [(at(0), at(70), "idle"), (at(301), at(320), "shutdown")])
 
 
-    def test_lock_ends_the_span(self) -> None:
-        spans = self.play([(0, EDITOR), (20, EDITOR, 0, True), (30, EDITOR, 0, True)])
+    def test_lock_is_reported_after_20_seconds(self) -> None:
+        held = self.play([(0, EDITOR), (20, EDITOR, 0, True), (39, EDITOR, 0, True)])
+        spans = self.play([(40, EDITOR, 0, True)])
 
+        self.assertEqual(held, [])
         self.assertEqual([(s.ended_at, s.end_reason) for s in spans], [(at(20), "lock")])
+
+
+    def test_unlocking_reports_the_lock_before_the_next_span(self) -> None:
+        spans = self.play([(0, EDITOR), (20, EDITOR, 0, True), (25, BROWSER), (40, BROWSER)])
+        spans += self.builder.close(at(40))
+
+        self.assertEqual([(s.app_name, s.ended_at, s.end_reason) for s in spans],
+                         [("TextEdit", at(20), "lock"), ("Safari", at(40), "shutdown")])
 
 
     def test_sleep_ends_the_span_at_the_last_sample(self) -> None:
@@ -93,6 +103,46 @@ class SpanBuilderTests(unittest.TestCase):
 
         self.assertEqual([(s.started_at, s.ended_at, s.end_reason) for s in spans],
                          [(at(0), at(60), "sleep"), (at(900), at(910), "shutdown")])
+
+
+    def test_lock_just_before_sleep_is_a_sleep(self) -> None:
+        # Closing the lid: the screen locks, then the Mac sleeps a few seconds later.
+        self.builder = SpanBuilder("test")
+        spans = self.play([(s, EDITOR) for s in range(0, 61, 10)]
+                          + [(65, EDITOR, 0, True), (66, EDITOR, 0, True), (200, EDITOR, 0, True), (210, EDITOR)])
+        spans += self.builder.close(at(220))
+
+        self.assertEqual([(s.started_at, s.ended_at, s.end_reason) for s in spans],
+                         [(at(0), at(65), "sleep"), (at(210), at(220), "shutdown")])
+
+
+    def test_close_reports_a_held_lock(self) -> None:
+        spans = self.play([(0, EDITOR), (20, EDITOR, 0, True)]) + self.builder.close(at(25))
+
+        self.assertEqual([(s.ended_at, s.end_reason) for s in spans], [(at(20), "lock")])
+
+
+    def test_animated_symbols_in_the_title_do_not_split_the_span(self) -> None:
+        titles = ["bitirme — ◐ claude — 204×63", "bitirme — ◑ claude — 204×63", "bitirme — ✳ claude — 204×63"]
+        terminal = [Focus("Terminal", "com.apple.Terminal", 5, titles[s % 3]) for s in range(10)]
+        spans = self.play([(s * 3, focus) for s, focus in enumerate(terminal)])
+        spans += self.builder.close(at(30))
+
+        self.assertEqual([(s.window_title, s.started_at, s.ended_at) for s in spans],
+                         [(titles[0], at(0), at(30))])
+
+
+    def test_window_size_and_counts_still_change_the_title(self) -> None:
+        small = Focus("Terminal", "com.apple.Terminal", 5, "kisisel-bellek — 189×14")
+        large = Focus("Terminal", "com.apple.Terminal", 5, "kisisel-bellek — 189×45")
+        inbox = Focus("Safari", "com.apple.Safari", 20, "Gelen Kutusu (6.163) - Gmail")
+        newer = Focus("Safari", "com.apple.Safari", 20, "Gelen Kutusu (6.164) - Gmail")
+        spans = self.play([(0, small), (10, large), (20, inbox), (30, newer), (40, newer)])
+
+        self.assertEqual([(s.window_title, s.end_reason) for s in spans], [
+            ("kisisel-bellek — 189×14", "title_change"), ("kisisel-bellek — 189×45", "switch"),
+            ("Gelen Kutusu (6.163) - Gmail", "title_change"),
+        ])
 
 
     def test_excluded_apps_are_never_recorded(self) -> None:

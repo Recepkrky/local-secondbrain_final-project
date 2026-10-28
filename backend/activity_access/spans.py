@@ -6,7 +6,8 @@ is in front right now; merging, idle/lock/sleep handling and the privacy filter 
 here, so every platform produces the same spans.
 """
 
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,6 +15,9 @@ IDLE_SECONDS: float = 120  # no keyboard or mouse input for this long ends the s
 MIN_SPAN_SECONDS: float = 3  # shorter spans (alt-tab, passing through a window) are dropped
 POLL_SECONDS: float = 1
 SLEEP_GAP_SECONDS: float = 15  # samples this far apart mean the computer slept
+# macOS locks the screen a few seconds before it sleeps; a sleep this soon after a lock
+# makes that span end with "sleep". Lock spans are therefore reported up to this late.
+LOCK_SLEEP_SECONDS: float = 20
 
 # Never recorded, matched case-insensitively against the app id or the app name.
 EXCLUDED_APPS: frozenset[str] = frozenset({
@@ -39,9 +43,17 @@ class Focus:
 
 
     def same_window(self, other: "Focus") -> bool:
-        return (self.app_key, self.window_title, self.document_path) == (
-            other.app_key, other.window_title, other.document_path
+        return (self.app_key, title_key(self.window_title), self.document_path) == (
+            other.app_key, title_key(other.window_title), other.document_path
         )
+
+
+def title_key(title: str | None) -> str | None:
+    # Symbol characters (Unicode "So") are ignored: some apps animate them, like the
+    # spinner in a terminal's title (◐ ◑ ✳). Sizes like 189×45 use "Sm" and still count.
+    if title is None:
+        return None
+    return " ".join("".join(c for c in title if unicodedata.category(c) != "So").split())
 
 
 @dataclass(frozen=True)
@@ -85,17 +97,20 @@ class SpanBuilder:
         idle_seconds: float = IDLE_SECONDS,
         min_span_seconds: float = MIN_SPAN_SECONDS,
         sleep_gap_seconds: float = SLEEP_GAP_SECONDS,
+        lock_sleep_seconds: float = LOCK_SLEEP_SECONDS,
         excluded_apps: frozenset[str] = EXCLUDED_APPS,
     ) -> None:
         self.platform: str = platform
         self.idle_seconds: float = idle_seconds
         self.min_span_seconds: float = min_span_seconds
         self.sleep_gap_seconds: float = sleep_gap_seconds
+        self.lock_sleep_seconds: float = lock_sleep_seconds
         self.excluded_apps: frozenset[str] = frozenset(app.casefold() for app in excluded_apps)
 
         self._focus: Focus | None = None
         self._started: datetime | None = None
         self._last_sample: datetime | None = None
+        self._locked_span: FocusSpan | None = None  # ended by a lock, held to see if a sleep follows
 
 
     def update(self, now: datetime, focus: Focus | None, idle: float, locked: bool) -> list[FocusSpan]:
@@ -103,10 +118,21 @@ class SpanBuilder:
         last: datetime | None = self._last_sample
         self._last_sample = now
         if last is not None and (now - last).total_seconds() > self.sleep_gap_seconds:
+            if self._locked_span is not None:
+                ended.append(replace(self._locked_span, end_reason="sleep"))
+                self._locked_span = None
             ended += self._end(last, "sleep")
 
+        if self._locked_span is not None and (
+            not locked or (now - self._locked_span.ended_at).total_seconds() >= self.lock_sleep_seconds
+        ):
+            ended.append(self._locked_span)
+            self._locked_span = None
+
         if locked:
-            return ended + self._end(now, "lock")
+            for span in self._end(now, "lock"):
+                self._locked_span = span
+            return ended
         if idle >= self.idle_seconds:
             # The user left at their last input, not when the threshold was reached.
             return ended + self._end(now - timedelta(seconds=idle), "idle")
@@ -129,7 +155,9 @@ class SpanBuilder:
 
 
     def close(self, now: datetime) -> list[FocusSpan]:
-        return self._end(now, "shutdown")
+        held: list[FocusSpan] = [self._locked_span] if self._locked_span is not None else []
+        self._locked_span = None
+        return held + self._end(now, "shutdown")
 
 
     def is_excluded(self, focus: Focus) -> bool:

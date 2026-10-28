@@ -24,10 +24,18 @@ Each finished span is printed:
 - Another app ends the span (`switch`); another title or document in the same app
   ends it too (`title_change`). A title that changes within the first 3 seconds is
   still settling (a page loading) and replaces the title instead.
+- Symbol characters are ignored when titles are compared, because some apps animate
+  them (the spinner in Claude Code's terminal title: ◐ ◑ ✳). The first title is kept.
+  Other changes still count: a resized terminal (`189×14` → `189×45`) or a new unread
+  count (`Inbox (6.163)` → `Inbox (6.164)`) starts a new span.
 - Spans shorter than 3 seconds (`MIN_SPAN_SECONDS`) are dropped: alt-tab, passing through.
 - No keyboard or mouse input for 120 seconds (`IDLE_SECONDS`) ends the span at the last
   input (`idle`). A locked screen ends it (`lock`); samples more than 15 seconds apart
   mean the computer slept, and the span ends at the last sample (`sleep`).
+- macOS locks the screen a few seconds before it sleeps (closing the lid, Apple menu →
+  Sleep). A span ended by a lock is held for up to 20 seconds (`LOCK_SLEEP_SECONDS`):
+  if the computer sleeps in that time it ends with `sleep`, otherwise it is printed as
+  `lock` after 20 seconds or as soon as the screen is unlocked.
 - Apps in `EXCLUDED_APPS` (password managers, Keychain Access, the login window) are
   never recorded. Entries match the app id or the app name, ignoring case.
 - Ctrl+C or SIGTERM reports the span still open (`shutdown`).
