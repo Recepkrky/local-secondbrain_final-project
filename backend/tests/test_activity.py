@@ -217,6 +217,13 @@ class ActivityTrackerTests(unittest.TestCase):
         self.assertEqual([(s.started_at, s.ended_at, s.end_reason) for s in spans], [(at(0), at(15), "pause")])
 
 
+    def test_spans_use_local_time_with_its_offset(self) -> None:
+        source = SimpleNamespace(PLATFORM="test")
+        now = ActivityTracker(source, lambda span: None).clock()
+
+        self.assertEqual(now.utcoffset(), datetime.now().astimezone().utcoffset())
+
+
     def test_failed_read_skips_the_sample(self) -> None:
         def broken() -> Focus:
             raise RuntimeError("accessibility timeout")

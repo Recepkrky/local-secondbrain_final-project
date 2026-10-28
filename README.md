@@ -88,7 +88,7 @@ it with JSON lines over stdin/stdout. That one process runs search, the file wat
 activity tracking, and records file events and focus spans in SQLite.
 
 ```bash
-python -m backend.server.client     # try the backend without the app: status, search <text>, files, activity, quit
+python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, quit
 cd desktop && npm install && npm run tauri dev
 ```
 

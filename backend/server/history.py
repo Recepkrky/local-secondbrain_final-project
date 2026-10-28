@@ -1,6 +1,6 @@
 """File events and focus spans kept in SQLite; listed newest first."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -19,8 +19,9 @@ SPAN_FIELDS: tuple[str, ...] = (
 )
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def local_now() -> str:
+    # Local time with its UTC offset, like focus spans: 2026-10-28T18:12:01+03:00.
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def file_event_dict(row: FileEvent) -> dict[str, Any]:
@@ -40,7 +41,7 @@ def record_file_event(sessions: sessionmaker[Session], info: dict[str, Any]) -> 
         return None
     with sessions.begin() as database:
         row: FileEvent = FileEvent(
-            occurred_at=utc_now(), status=info["status"], path=info["path"],
+            occurred_at=local_now(), status=info["status"], path=info["path"],
             old_path=info.get("old_path"), file_id=info.get("file_id"), error=info.get("error"),
         )
         database.add(row)

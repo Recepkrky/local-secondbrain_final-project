@@ -14,7 +14,7 @@ Each finished span is printed:
 ```python
 {'type': 'focus_span', 'platform': 'macos', 'app_name': 'Preview', 'app_id': 'com.apple.Preview',
  'window_title': 'report.pdf – Page 3 of 12', 'document_path': '/Users/me/Documents/report.pdf',
- 'started_at': '2026-10-28T10:31:05+00:00', 'ended_at': '2026-10-28T10:38:17+00:00',
+ 'started_at': '2026-10-28T13:31:05+03:00', 'ended_at': '2026-10-28T13:38:17+03:00',
  'duration_seconds': 432, 'end_reason': 'switch'}
 ```
 

@@ -55,6 +55,18 @@ export interface FileEvent {
   error: string | null;
 }
 
+/** A file in files.list. Times here and elsewhere are local with their offset: "2026-10-28T18:12:01+03:00". */
+export interface IndexedFile {
+  id: number;
+  path: string;
+  name: string;
+  status: string; // indexed, pending or failed
+  chunks: number;
+  error: string | null;
+  size: number | null; // null if the file is gone
+  modified_at: string | null;
+}
+
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number; watching: ComponentStatus; tracking: ComponentStatus } }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
@@ -77,6 +89,8 @@ export function onBackendEvent(handler: (message: BackendEvent) => void): Promis
 export const status = () => request<Status>("status");
 export const search = (query: string, k = 5) =>
   request<{ results: SearchResult[]; warnings: string[] }>("search", { query, k });
+export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
+  request<{ total: number; files: IndexedFile[] }>("files.list", options);
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
 export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", { limit });
 export const pauseTracking = () => request<{ tracking: ComponentStatus }>("tracking.pause");

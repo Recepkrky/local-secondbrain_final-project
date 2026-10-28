@@ -71,7 +71,8 @@ class Link(Base):
 
 
 # History of what happened to files: the files table only holds their current state,
-# and a deleted file's row is removed. Times are UTC ISO 8601 strings.
+# and a deleted file's row is removed. Times are ISO 8601 strings in local time with
+# the UTC offset (2026-10-28T18:12:01+03:00).
 class FileEvent(Base):
     __tablename__: str = "file_events"
     __table_args__ = {"sqlite_autoincrement": True}

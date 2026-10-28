@@ -16,7 +16,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.activity_access.spans import FocusSpan
-from backend.database.main import initialize_database
+from backend.database.main import Chunk, File, initialize_database
 from backend.embedding.main import MODEL_DIR
 from backend.embedding.search import SearchResult
 from backend.server.history import record_file_event, recent_file_events
@@ -114,6 +114,9 @@ class ServerTests(unittest.TestCase):
             ({"id": 8, "method": "search", "params": {"query": "x", "k": True}}, 8, "invalid_params"),
             ({"id": 9, "method": "files.recent", "params": {"limit": 501}}, 9, "invalid_params"),
             ({"id": 10, "method": "tracking.pause"}, 10, "unavailable"),
+            ({"id": 11, "method": "files.list", "params": {"offset": -1}}, 11, "invalid_params"),
+            ({"id": 12, "method": "files.list", "params": {"limit": 1001}}, 12, "invalid_params"),
+            ({"id": 13, "method": "files.list", "params": {"status": 5}}, 13, "invalid_params"),
         ]
         for request, request_id, code in cases:
             with self.subTest(request=request):
@@ -137,6 +140,37 @@ class ServerTests(unittest.TestCase):
         events = recent_file_events(self.sessions, 10)
         self.assertEqual([e["status"] for e in events], ["failed", "deleted", "moved", "indexed"])
         self.assertEqual(events[2]["old_path"], "/old.txt")
+        # Local time with this computer's UTC offset, e.g. 2026-10-28T18:12:01+03:00.
+        self.assertEqual(datetime.fromisoformat(events[0]["occurred_at"]).utcoffset(),
+                         datetime.now().astimezone().utcoffset())
+
+
+    def test_files_list_pages_through_known_files_by_path(self) -> None:
+        on_disk = Path(self.temporary.name).resolve() / "notes.md"
+        on_disk.write_text("hello")
+        with self.sessions.begin() as database:
+            database.add_all([
+                File(id=1, path="/gone/b.txt", hash="h1", index_status="indexed"),
+                File(id=2, path=str(on_disk), hash="h2", index_status="indexed"),
+                File(id=3, path="/gone/a.pdf", hash="h3", index_status="failed", last_error="encrypted PDF"),
+            ])
+            database.add_all([Chunk(file_id=2, chunk_index=0), Chunk(file_id=2, chunk_index=1),
+                              Chunk(file_id=1, chunk_index=0)])
+
+        everything = self.call({"id": 1, "method": "files.list"})["result"]
+        second = self.call({"id": 2, "method": "files.list", "params": {"limit": 1, "offset": 1}})["result"]
+        failed = self.call({"id": 3, "method": "files.list", "params": {"status": "failed"}})["result"]
+
+        self.assertEqual(everything["total"], 3)
+        self.assertEqual([(f["name"], f["status"], f["chunks"]) for f in everything["files"]],
+                         [("a.pdf", "failed", 0), ("b.txt", "indexed", 1), ("notes.md", "indexed", 2)])
+        missing, _, present = everything["files"]
+        self.assertEqual((missing["error"], missing["size"], missing["modified_at"]), ("encrypted PDF", None, None))
+        self.assertEqual(present["size"], 5)
+        self.assertEqual(datetime.fromisoformat(present["modified_at"]).utcoffset(),
+                         datetime.now().astimezone().utcoffset())
+        self.assertEqual((second["total"], [f["name"] for f in second["files"]]), (3, ["b.txt"]))
+        self.assertEqual((failed["total"], [f["name"] for f in failed["files"]]), (1, ["a.pdf"]))
 
 
     def test_watcher_results_are_recorded_and_sent(self) -> None:

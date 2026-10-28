@@ -13,6 +13,7 @@ import sys
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread
 from typing import Any, TextIO
@@ -30,6 +31,7 @@ WORKERS: int = 2
 MAX_PENDING: int = 16  # requests waiting or running; more are answered with "busy"
 MAX_RESULTS: int = 50
 MAX_LIMIT: int = 500
+MAX_FILES: int = 1000  # per files.list page
 
 
 def log(message: str) -> None:
@@ -99,11 +101,26 @@ def parse_request(line: str) -> tuple[Any, str, dict[str, Any]]:
     return request_id, method, params
 
 
-def count_param(params: dict[str, Any], name: str, default: int, maximum: int) -> int:
+def count_param(params: dict[str, Any], name: str, default: int, maximum: int, minimum: int = 1) -> int:
     value: Any = params.get(name, default)
-    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
-        raise RequestError("invalid_params", f"{name} must be a whole number from 1 to {maximum}")
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise RequestError("invalid_params", f"{name} must be a whole number from {minimum} to {maximum}")
     return value
+
+
+def indexed_file(file: File, chunks: int) -> dict[str, Any]:
+    # Size and modification time come from the disk; both are null if the file is gone.
+    try:
+        stat: os.stat_result | None = os.stat(file.path)
+    except OSError:
+        stat = None
+    return {
+        "id": file.id, "path": file.path, "name": Path(file.path).name, "status": file.index_status,
+        "chunks": chunks, "error": file.last_error,
+        "size": stat.st_size if stat else None,
+        "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
+        if stat else None,
+    }
 
 
 class Watcher:
@@ -221,6 +238,7 @@ class Server:
             "status": self.status,
             "search": self.search,
             "activity.recent": self.recent_activity,
+            "files.list": self.list_files,
             "files.recent": self.recent_files,
             "tracking.pause": self.pause_tracking,
             "tracking.resume": self.resume_tracking,
@@ -352,6 +370,30 @@ class Server:
 
     def recent_files(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return recent_file_events(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
+
+
+    def list_files(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Files the watcher knows, by path, with their index status and chunk count."""
+        limit: int = count_param(params, "limit", 100, MAX_FILES)
+        offset: int = count_param(params, "offset", 0, 10**9, minimum=0)
+        status: Any = params.get("status")
+        if status is not None and not isinstance(status, str):
+            raise RequestError("invalid_params", "status must be a string, e.g. \"indexed\"")
+
+        query = select(File) if status is None else select(File).where(File.index_status == status)
+        with self.sessions() as database:
+            total: int = database.scalar(select(func.count()).select_from(query.subquery())) or 0
+            files: list[File] = list(database.scalars(
+                query.order_by(File.path.collate("NOCASE"), File.id).limit(limit).offset(offset)
+            ))
+            chunks: dict[int, int] = {
+                file_id: count for file_id, count in database.execute(
+                    select(Chunk.file_id, func.count())
+                    .where(Chunk.file_id.in_([file.id for file in files])).group_by(Chunk.file_id)
+                )
+            }
+            listed: list[dict[str, Any]] = [indexed_file(file, chunks.get(file.id, 0)) for file in files]
+        return {"total": total, "files": listed}
 
 
     def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:

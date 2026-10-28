@@ -11,7 +11,7 @@ import argparse
 import signal
 import sys
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime
 from threading import Event
 from types import ModuleType
 
@@ -33,8 +33,10 @@ def load_source() -> ModuleType:
     raise SystemExit(f"Activity tracking is not supported on {sys.platform}")
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+def local_now() -> datetime:
+    # The computer's local time with its UTC offset (e.g. +03:00): readable as local time,
+    # and durations stay right across daylight saving or time zone changes.
+    return datetime.now().astimezone()
 
 
 class ActivityTracker:
@@ -44,7 +46,7 @@ class ActivityTracker:
         on_span: Callable[[FocusSpan], None],
         builder: SpanBuilder | None = None,
         poll_seconds: float = POLL_SECONDS,
-        clock: Callable[[], datetime] = utc_now,
+        clock: Callable[[], datetime] = local_now,
     ) -> None:
         self.source: ModuleType = source
         self.on_span: Callable[[FocusSpan], None] = on_span

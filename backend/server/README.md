@@ -33,6 +33,10 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 - stdout carries only these messages. Logs and errors go to stderr; any stray print is
   redirected to stderr too, so every stdout line is valid JSON.
 - At most 16 requests wait or run at once; more are answered with `busy`.
+- Times are ISO 8601 in the computer's local time **with its UTC offset**, e.g.
+  `2026-10-28T18:12:01+03:00`. The offset keeps durations and comparisons right across
+  daylight saving or time zone changes; parse them as dates, not as plain strings.
+  (History saved before this change is in UTC, `+00:00`, and parses the same way.)
 
 ## Methods
 
@@ -40,8 +44,9 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 | --- | --- | --- |
 | `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `watching`, `tracking` |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
-| `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
+| `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
+| `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
 | `tracking.pause` | — | `{"tracking": {...}}`; the open span ends with `pause`, nothing is read until resume |
 | `tracking.resume` | — | `{"tracking": {...}}` |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
@@ -60,24 +65,35 @@ A search result:
 `page` is set for PDFs, `heading` for Markdown/DOCX sections. The text is read from the
 file again, so a file changed since indexing is skipped and named in `warnings`.
 
+A file in `files.list` (`{"total": 12, "files": [...]}`; use `offset` for the next page):
+
+```json
+{"id": 6, "path": "/Users/me/notes/offside_rule.txt", "name": "offside_rule.txt", "status": "indexed",
+ "chunks": 1, "error": null, "size": 812, "modified_at": "2026-10-28T13:05:41+03:00"}
+```
+
+`status` is the index status: `indexed`, `pending` (waiting or being processed) or
+`failed` (`error` says why, e.g. an encrypted PDF). `size` and `modified_at` are read from
+the disk and are `null` if the file is gone.
+
 A focus span (`activity.recent`, `activity.span`):
 
 ```json
 {"id": 12, "platform": "macos", "app_name": "Preview", "app_id": "com.apple.Preview",
  "window_title": "report.pdf – Page 3 of 12", "document_path": "/Users/me/report.pdf",
- "started_at": "2026-10-28T10:31:05+00:00", "ended_at": "2026-10-28T10:38:17+00:00",
+ "started_at": "2026-10-28T13:31:05+03:00", "ended_at": "2026-10-28T13:38:17+03:00",
  "duration_seconds": 432, "end_reason": "switch"}
 ```
 
 A file event (`files.recent`, `file.event`):
 
 ```json
-{"id": 3, "occurred_at": "2026-10-28T13:17:17+00:00", "status": "moved",
+{"id": 3, "occurred_at": "2026-10-28T16:17:17+03:00", "status": "moved",
  "path": "/Users/me/notes/new.md", "old_path": "/Users/me/notes/old.md", "file_id": 6, "error": null}
 ```
 
 `status` is `indexed` (new or changed), `moved`, `deleted` or `failed`. Unchanged files
-(checked at every start) and transient states are not stored. Times are UTC ISO 8601.
+(checked at every start) and transient states are not stored.
 
 ## Events
 

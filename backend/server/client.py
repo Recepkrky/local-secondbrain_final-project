@@ -2,9 +2,9 @@
 
 Run from the project root:  python -m backend.server.client [server options, e.g. --no-tracking]
 
-    status                     search <text> [k]          activity [limit]
-    files [limit]              pause / resume             quit
-    <method> [JSON params]     e.g. search {"query": "docker", "k": 3}
+    status                     search <text> [k]          files [limit]   (indexed files)
+    events [limit]             activity [limit]           pause / resume / quit
+    <method> [JSON params]     e.g. files.list {"status": "failed"}
 """
 
 import json
@@ -15,7 +15,7 @@ from threading import Thread
 from typing import Any
 
 SHORTCUTS: dict[str, str] = {
-    "activity": "activity.recent", "files": "files.recent",
+    "files": "files.list", "events": "files.recent", "activity": "activity.recent",
     "pause": "tracking.pause", "resume": "tracking.resume", "quit": "shutdown",
 }
 
@@ -30,7 +30,7 @@ def request(line: str) -> tuple[str, dict[str, Any]]:
         if len(words) > 1 and words[-1].isdigit():
             return "search", {"query": " ".join(words[:-1]), "k": int(words[-1])}
         return "search", {"query": rest}
-    if command in {"activity", "files"} and rest:
+    if command in {"files", "events", "activity"} and rest:
         return SHORTCUTS[command], {"limit": int(rest)}
     return SHORTCUTS.get(command, command), {}
 
