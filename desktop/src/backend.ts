@@ -43,6 +43,7 @@ export interface FocusSpan {
   ended_at: string;
   duration_seconds: number;
   end_reason: string;
+  kind: "active" | "idle"; // idle: no input for 5 minutes in this window (reading or away)
 }
 
 export interface FileEvent {

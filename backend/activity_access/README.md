@@ -6,13 +6,13 @@ changed on disk; focus spans tell what the user actually worked on or read.
 
 ```bash
 python -m backend.activity_access.main                      # Ctrl+C stops it
-python -m backend.activity_access.main --idle-seconds 20    # shorter idle limit for trying it out
+python -m backend.activity_access.main --idle-seconds 20    # shorter idle limit (default 300) for trying it out
 ```
 
 Each finished span is printed:
 
 ```python
-{'type': 'focus_span', 'platform': 'macos', 'app_name': 'Preview', 'app_id': 'com.apple.Preview',
+{'type': 'focus_span', 'kind': 'active', 'platform': 'macos', 'app_name': 'Preview', 'app_id': 'com.apple.Preview',
  'window_title': 'report.pdf – Page 3 of 12', 'document_path': '/Users/me/Documents/report.pdf',
  'started_at': '2026-10-28T13:31:05+03:00', 'ended_at': '2026-10-28T13:38:17+03:00',
  'duration_seconds': 432, 'end_reason': 'switch'}
@@ -29,9 +29,15 @@ Each finished span is printed:
   Other changes still count: a resized terminal (`189×14` → `189×45`) or a new unread
   count (`Inbox (6.163)` → `Inbox (6.164)`) starts a new span.
 - Spans shorter than 3 seconds (`MIN_SPAN_SECONDS`) are dropped: alt-tab, passing through.
-- No keyboard or mouse input for 120 seconds (`IDLE_SECONDS`) ends the span at the last
-  input (`idle`). A locked screen ends it (`lock`); samples more than 15 seconds apart
-  mean the computer slept, and the span ends at the last sample (`sleep`).
+- No keyboard, mouse or scroll input for 5 minutes (`IDLE_SECONDS` = 300) ends the
+  span at the last input (`idle`), and an **idle span** (`kind: "idle"`) starts there for
+  the same window. Without input the computer cannot tell reading from being away, so
+  this time is kept, marked, rather than dropped or counted as work. The idle span ends
+  when input resumes (`resume`) and a new active span starts at that moment, so the
+  timeline has no gaps. Every other span is `kind: "active"`.
+- A locked screen ends a span (`lock`); samples more than 15 seconds apart mean the
+  computer slept, and the span ends at the last sample (`sleep`). Both apply to idle
+  spans too.
 - macOS locks the screen a few seconds before it sleeps (closing the lid, Apple menu →
   Sleep). A span ended by a lock is held for up to 20 seconds (`LOCK_SLEEP_SECONDS`):
   if the computer sleeps in that time it ends with `sleep`, otherwise it is printed as
@@ -49,8 +55,24 @@ Needs the pyobjc packages in `backend/requirements.txt` (installed only on macOS
 | --- | --- | --- |
 | App in front, bundle id | Accessibility (`AXFocusedApplication`), else the window list | none |
 | Window title, document path | Accessibility (`AXTitle`, `AXDocument` of the focused window) | Accessibility |
-| Idle time | `CGEventSourceSecondsSinceLastEventType` | none |
+| Idle time, last scroll / key press / click | `CGEventSourceSecondsSinceLastEventType` per event type | none |
+| Window under the pointer | window list bounds + pointer position; title via `AXUIElementCopyElementAtPosition` | none (title: Accessibility) |
+| Video or call keeps the display awake | `IOPMCopyAssertionsStatus` (`PreventUserIdleDisplaySleep`, as in `pmset -g assertions`) | none |
 | Screen lock | `CGSessionCopyCurrentDictionary` | none |
+
+Two cases differ from "the focused window, idle when nothing is typed":
+
+- **Scrolling a background window.** macOS sends scrolling to the window under the
+  pointer without focusing it, so you can read a PDF by scrolling while the terminal
+  keeps the focus. When the latest input is a scroll (newer than any key press or
+  click), the window under the pointer gets the attention, and keeps it while you read
+  without input, until the next key press or click. Reading a background window without
+  touching it at all cannot be detected.
+- **Watching a video.** Video players, presentations and calls ask macOS to keep the
+  display awake. While any app does, the user counts as active; after it stops, idle
+  time counts from that moment. Music (Spotify, Music) does not keep the display awake
+  and does not count. A tool that keeps the display awake on purpose (`caffeinate -d`,
+  Amphetamine) also counts as activity.
 
 Window titles need the Accessibility permission for the app that runs Python
 (Terminal, iTerm or VS Code while developing): System Settings → Privacy & Security →

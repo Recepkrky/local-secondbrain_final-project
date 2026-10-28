@@ -4,6 +4,12 @@ A focus span is an uninterrupted stretch of time in one window: the same app wit
 same window title and document. Platform modules (macos.py, linux.py) only report what
 is in front right now; merging, idle/lock/sleep handling and the privacy filter live
 here, so every platform produces the same spans.
+
+Spans have a kind. "active" spans have keyboard, mouse or scroll input at least every
+IDLE_SECONDS. After that long without input the active span ends at the last input and
+an "idle" span starts for the same window: the user may be reading or may have left,
+which the computer cannot tell apart. It ends when input resumes ("resume"), so no time
+is lost and the decision is left to whoever reads the history.
 """
 
 import unicodedata
@@ -11,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-IDLE_SECONDS: float = 120  # no keyboard or mouse input for this long ends the span
+IDLE_SECONDS: float = 300  # no keyboard, mouse or scroll input for this long ends the active span
 MIN_SPAN_SECONDS: float = 3  # shorter spans (alt-tab, passing through a window) are dropped
 POLL_SECONDS: float = 1
 SLEEP_GAP_SECONDS: float = 15  # samples this far apart mean the computer slept
@@ -65,7 +71,9 @@ class FocusSpan:
     document_path: str | None
     started_at: datetime
     ended_at: datetime
-    end_reason: str  # switch, title_change, idle, lock, sleep, no_focus, pause or shutdown
+    # switch, title_change, idle, resume, lock, sleep, no_focus, pause or shutdown
+    end_reason: str
+    kind: str = "active"  # or "idle": no input; reading or away
 
 
     @property
@@ -76,6 +84,7 @@ class FocusSpan:
     def to_dict(self) -> dict[str, Any]:
         return {
             "type": "focus_span",
+            "kind": self.kind,
             "platform": self.platform,
             "app_name": self.app_name,
             "app_id": self.app_id,
@@ -109,6 +118,7 @@ class SpanBuilder:
 
         self._focus: Focus | None = None
         self._started: datetime | None = None
+        self._kind: str = "active"
         self._last_sample: datetime | None = None
         self._locked_span: FocusSpan | None = None  # ended by a lock, held to see if a sleep follows
 
@@ -133,15 +143,20 @@ class SpanBuilder:
             for span in self._end(now, "lock"):
                 self._locked_span = span
             return ended
+        last_input: datetime = now - timedelta(seconds=idle)
         if idle >= self.idle_seconds:
-            # The user left at their last input, not when the threshold was reached.
-            return ended + self._end(now - timedelta(seconds=idle), "idle")
+            return ended + self._idle(now, focus, last_input)
         if focus is None:
             return ended + self._end(now, "no_focus")
         if self.is_excluded(focus):
             return ended + self._end(now, "switch")
 
-        if self._focus is None:
+        if self._kind == "idle":
+            # Input again: the idle stretch ends and activity starts at that input.
+            idle_started: datetime = self._started
+            ended += self._end(last_input, "resume")
+            self._open(focus, max(last_input, idle_started))
+        elif self._focus is None:
             self._open(focus, now)
         elif not focus.same_window(self._focus):
             same_app: bool = focus.app_key == self._focus.app_key
@@ -164,15 +179,42 @@ class SpanBuilder:
         return any(name and name.casefold() in self.excluded_apps for name in (focus.app_id, focus.app_name))
 
 
-    def _open(self, focus: Focus, now: datetime) -> None:
+    def _idle(self, now: datetime, focus: Focus | None, last_input: datetime) -> list[FocusSpan]:
+        if self._kind == "active" and self._focus is not None:
+            # The user stopped at their last input, not when the threshold was reached:
+            # activity ends there and the idle stretch for the same window starts there.
+            window: Focus = self._focus
+            idle_started: datetime = max(last_input, self._started)
+            ended: list[FocusSpan] = self._end(last_input, "idle")
+            self._open(window, idle_started, "idle")
+            return ended
+        if focus is None:
+            return self._end(now, "no_focus")
+        if self.is_excluded(focus):
+            return self._end(now, "switch")
+        if self._focus is None:
+            self._open(focus, now, "idle")
+            return []
+        if not focus.same_window(self._focus):
+            # Another window came to the front without input (e.g. one was closed).
+            ended = self._end(now, "title_change" if focus.app_key == self._focus.app_key else "switch")
+            self._open(focus, now, "idle")
+            return ended
+        return []
+
+
+    def _open(self, focus: Focus, now: datetime, kind: str = "active") -> None:
         self._focus = focus
         self._started = now
+        self._kind = kind
 
 
     def _end(self, at: datetime, reason: str) -> list[FocusSpan]:
         focus: Focus | None = self._focus
         started: datetime | None = self._started
+        kind: str = self._kind
         self._focus = self._started = None
+        self._kind = "active"
         if focus is None or started is None:
             return []
 
@@ -181,5 +223,5 @@ class SpanBuilder:
             return []
         return [FocusSpan(
             self.platform, focus.app_name, focus.app_id, focus.window_title, focus.document_path,
-            started, at, reason,
+            started, at, reason, kind,
         )]

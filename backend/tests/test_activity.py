@@ -73,12 +73,37 @@ class SpanBuilderTests(unittest.TestCase):
         self.assertEqual((spans[0].window_title, spans[0].started_at), ("Docs", at(0)))
 
 
-    def test_idle_ends_the_span_at_the_last_input(self) -> None:
-        spans = self.play([(0, EDITOR), (60, EDITOR, 50), (200, EDITOR, 130), (300, EDITOR, 230), (301, EDITOR)])
-        spans += self.builder.close(at(320))
+    def test_five_minutes_without_input_become_an_idle_span_until_input_resumes(self) -> None:
+        # Last input at 10 s; nothing until 601 s (reading, or away).
+        spans = self.play([(0, EDITOR), (60, EDITOR, 50), (309, EDITOR, 299), (330, EDITOR, 320),
+                           (600, EDITOR, 590), (601, EDITOR)])
+        spans += self.builder.close(at(620))
 
-        self.assertEqual([(s.started_at, s.ended_at, s.end_reason) for s in spans],
-                         [(at(0), at(70), "idle"), (at(301), at(320), "shutdown")])
+        self.assertEqual([(s.kind, s.started_at, s.ended_at, s.end_reason) for s in spans], [
+            ("active", at(0), at(10), "idle"),
+            ("idle", at(10), at(601), "resume"),
+            ("active", at(601), at(620), "shutdown"),
+        ])
+        self.assertEqual(spans[1].window_title, "notes.md")
+
+
+    def test_a_window_change_without_input_starts_a_new_idle_span(self) -> None:
+        # A window closed by itself (or a dialog appeared) while nobody touched anything.
+        spans = self.play([(0, EDITOR), (310, EDITOR, 305), (400, BROWSER, 395), (401, BROWSER)])
+        spans += self.builder.close(at(410))
+
+        self.assertEqual([(s.app_name, s.kind, s.started_at, s.ended_at, s.end_reason) for s in spans], [
+            ("TextEdit", "active", at(0), at(5), "idle"),
+            ("TextEdit", "idle", at(5), at(400), "switch"),
+            ("Safari", "active", at(401), at(410), "shutdown"),
+        ])
+
+
+    def test_lock_ends_an_idle_span(self) -> None:
+        spans = self.play([(0, EDITOR), (310, EDITOR, 305), (320, EDITOR, 315, True), (341, EDITOR, 336, True)])
+
+        self.assertEqual([(s.kind, s.ended_at, s.end_reason) for s in spans],
+                         [("active", at(5), "idle"), ("idle", at(320), "lock")])
 
 
     def test_lock_is_reported_after_20_seconds(self) -> None:
@@ -166,7 +191,8 @@ class SpanBuilderTests(unittest.TestCase):
         span = self.play([(0, EDITOR), (5, BROWSER)])[0]
 
         self.assertEqual(span.to_dict(), {
-            "type": "focus_span", "platform": "test", "app_name": "TextEdit", "app_id": "com.apple.TextEdit",
+            "type": "focus_span", "kind": "active", "platform": "test", "app_name": "TextEdit",
+            "app_id": "com.apple.TextEdit",
             "window_title": "notes.md", "document_path": "/Users/me/notes.md",
             "started_at": "2026-10-28T09:00:00+00:00", "ended_at": "2026-10-28T09:00:05+00:00",
             "duration_seconds": 5, "end_reason": "switch",
@@ -248,11 +274,21 @@ class MacOSSourceTests(unittest.TestCase):
         cls.macos = macos
 
 
+    def setUp(self) -> None:
+        self.macos._scroll_target = None
+        self.macos._display_awake_at = None
+
+
+    def tearDown(self) -> None:
+        self.setUp()
+
+
     def test_reads_the_system_without_errors(self) -> None:
         focus = self.macos.get_focus()
 
         self.assertIsInstance(self.macos.idle_seconds(), float)
         self.assertIsInstance(self.macos.is_locked(), bool)
+        self.assertIsInstance(self.macos.display_kept_awake(), bool)
         self.assertIsInstance(self.macos.warnings(prompt=False), list)
         if focus is not None:  # None only without a logged-in desktop session
             self.assertTrue(focus.app_name)
@@ -263,11 +299,48 @@ class MacOSSourceTests(unittest.TestCase):
         # Any Accessibility call from an untrusted process makes macOS show its permission dialog.
         with patch.object(self.macos.AX, "AXIsProcessTrusted", return_value=False), \
                 patch.object(self.macos.AX, "AXUIElementCopyAttributeValue", side_effect=AssertionError), \
-                patch.object(self.macos.AX, "AXUIElementCreateApplication", side_effect=AssertionError):
+                patch.object(self.macos.AX, "AXUIElementCreateApplication", side_effect=AssertionError), \
+                patch.object(self.macos.AX, "AXUIElementCopyElementAtPosition", side_effect=AssertionError):
             focus = self.macos.get_focus()
 
         if focus is not None:
             self.assertIsNone(focus.window_title)
+
+
+    def test_scrolling_a_background_window_takes_the_attention_until_a_key_press(self) -> None:
+        terminal = Focus("Terminal", "com.apple.Terminal", 1, "zsh")
+        pdf = Focus("Preview", "com.apple.Preview", 2, "report.pdf", "/docs/report.pdf")
+        since = {"scroll": 0.5, "action": 30.0}
+
+        def seconds_since(event: int) -> float:
+            return since["scroll"] if event == self.macos.Quartz.kCGEventScrollWheel else since["action"]
+
+        with patch.object(self.macos, "focused_window", return_value=terminal), \
+                patch.object(self.macos, "window_under_pointer", return_value=pdf), \
+                patch.object(self.macos, "seconds_since", side_effect=seconds_since):
+            scrolled = self.macos.get_focus()  # scrolled the PDF; the terminal keeps the focus
+            since.update(scroll=40.0, action=70.0)
+            reading = self.macos.get_focus()  # no input since: still the PDF
+            since.update(scroll=41.0, action=0.5)
+            typed = self.macos.get_focus()  # typed in the terminal
+
+        self.assertEqual((scrolled, reading, typed), (pdf, pdf, terminal))
+
+
+    def test_a_display_kept_awake_counts_as_activity(self) -> None:
+        # A video plays for minutes without input; idle time then starts when it stopped.
+        clock = {"now": 1000.0}
+        with patch.object(self.macos, "seconds_since", return_value=400.0), \
+                patch.object(self.macos.time, "time", side_effect=lambda: clock["now"]), \
+                patch.object(self.macos, "display_kept_awake", return_value=True):
+            watching = self.macos.idle_seconds()
+        clock["now"] = 1030.0
+        with patch.object(self.macos, "seconds_since", return_value=430.0), \
+                patch.object(self.macos.time, "time", side_effect=lambda: clock["now"]), \
+                patch.object(self.macos, "display_kept_awake", return_value=False):
+            after_video = self.macos.idle_seconds()
+
+        self.assertEqual((watching, after_video), (0.0, 30.0))
 
 
     def test_document_url_to_path(self) -> None:

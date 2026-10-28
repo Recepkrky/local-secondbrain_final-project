@@ -95,6 +95,7 @@ class FocusSpanRecord(Base):
     ended_at: Mapped[str] = mapped_column(alchemy.String)
     duration_seconds: Mapped[int] = mapped_column(alchemy.Integer)
     end_reason: Mapped[str] = mapped_column(alchemy.String)
+    kind: Mapped[str] = mapped_column(alchemy.String, default="active", server_default="active")
 
 
 def visualize_database() -> None:

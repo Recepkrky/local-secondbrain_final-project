@@ -82,8 +82,13 @@ A focus span (`activity.recent`, `activity.span`):
 {"id": 12, "platform": "macos", "app_name": "Preview", "app_id": "com.apple.Preview",
  "window_title": "report.pdf – Page 3 of 12", "document_path": "/Users/me/report.pdf",
  "started_at": "2026-10-28T13:31:05+03:00", "ended_at": "2026-10-28T13:38:17+03:00",
- "duration_seconds": 432, "end_reason": "switch"}
+ "duration_seconds": 432, "end_reason": "switch", "kind": "active"}
 ```
+
+`kind` is `active` (input at least every 5 minutes) or `idle`: no input for 5 minutes,
+in the same window, so reading or away (the computer cannot tell). An idle span ends with
+`resume` when input comes back; the next active span starts at that moment. Rules:
+[backend/activity_access/README.md](../activity_access/README.md).
 
 A file event (`files.recent`, `file.event`):
 

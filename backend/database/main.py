@@ -102,6 +102,8 @@ class FocusSpanRecord(Base):
     ended_at: Mapped[str] = mapped_column(alchemy.String)
     duration_seconds: Mapped[int] = mapped_column(alchemy.Integer)
     end_reason: Mapped[str] = mapped_column(alchemy.String)
+    # "active" (input at least every 5 minutes) or "idle" (no input: reading or away).
+    kind: Mapped[str] = mapped_column(alchemy.String, default="active", server_default="active")
 
 
 def initialize_database(database_engine: alchemy.Engine = engine) -> None:
@@ -128,6 +130,12 @@ def initialize_database(database_engine: alchemy.Engine = engine) -> None:
         }.items():
             if name not in chunk_columns:
                 connection.exec_driver_sql(f"ALTER TABLE chunks ADD COLUMN {name} {definition}")
+
+        span_columns: set[str] = {
+            column["name"] for column in alchemy.inspect(connection).get_columns("focus_spans")
+        }
+        if "kind" not in span_columns:
+            connection.exec_driver_sql("ALTER TABLE focus_spans ADD COLUMN kind VARCHAR NOT NULL DEFAULT 'active'")
 
         # Old chunks need source offsets before retrieval can safely show text.
         connection.exec_driver_sql(

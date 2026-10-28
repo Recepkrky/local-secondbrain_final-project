@@ -194,11 +194,32 @@ class ServerTests(unittest.TestCase):
 
         event = self.messages()[-1]
         self.assertEqual(event["event"], "activity.span")
-        self.assertEqual({k: event["data"][k] for k in ("app_name", "document_path", "duration_seconds", "end_reason")},
-                         {"app_name": "Preview", "document_path": "/docs/report.pdf",
+        self.assertEqual({k: event["data"][k] for k in ("kind", "app_name", "document_path", "duration_seconds", "end_reason")},
+                         {"kind": "active", "app_name": "Preview", "document_path": "/docs/report.pdf",
                           "duration_seconds": 420, "end_reason": "switch"})
         recent = self.call({"id": 1, "method": "activity.recent"})["result"]
         self.assertEqual(recent, [event["data"]])
+
+
+    def test_older_databases_get_the_span_kind_column(self) -> None:
+        # focus_spans as created before idle spans existed: no "kind".
+        engine = create_engine(f"sqlite:///{Path(self.temporary.name) / 'old.db'}")
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE focus_spans (id INTEGER PRIMARY KEY AUTOINCREMENT, platform VARCHAR, app_name VARCHAR,"
+                " app_id VARCHAR, window_title VARCHAR, document_path VARCHAR, started_at VARCHAR, ended_at VARCHAR,"
+                " duration_seconds INTEGER, end_reason VARCHAR)"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO focus_spans (platform, app_name, started_at, ended_at, duration_seconds, end_reason)"
+                " VALUES ('macos', 'Preview', '2026-10-28T10:00:00+00:00', '2026-10-28T10:05:00+00:00', 300, 'switch')"
+            )
+        initialize_database(engine)
+
+        with engine.connect() as connection:
+            self.assertEqual(connection.exec_driver_sql("SELECT app_name, kind FROM focus_spans").all(),
+                             [("Preview", "active")])
+        engine.dispose()
 
 
     def test_tracking_can_be_paused_and_resumed(self) -> None:

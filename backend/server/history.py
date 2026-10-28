@@ -15,7 +15,7 @@ RECORDED_STATUSES: frozenset[str] = frozenset({"indexed", "moved", "deleted", "f
 
 SPAN_FIELDS: tuple[str, ...] = (
     "platform", "app_name", "app_id", "window_title", "document_path",
-    "started_at", "ended_at", "duration_seconds", "end_reason",
+    "started_at", "ended_at", "duration_seconds", "end_reason", "kind",
 )
 
 
