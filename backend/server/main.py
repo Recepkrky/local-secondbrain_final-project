@@ -1,0 +1,450 @@
+"""The Python backend of the desktop app: JSON lines over stdin and stdout.
+
+Run from the project root:  python -m backend.server.main
+The Tauri app (desktop/) starts this process and talks to it. The protocol is in
+backend/server/README.md; python -m backend.server.client sends requests by hand.
+"""
+
+import argparse
+import json
+import os
+import signal
+import sys
+import traceback
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
+from threading import BoundedSemaphore, Event, Lock, Thread
+from typing import Any, TextIO
+
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from backend.activity_access.main import ActivityTracker, load_source
+from backend.activity_access.spans import FocusSpan
+from backend.database.main import DATABASE_PATH, Chunk, File, initialize_database
+from backend.server.history import record_file_event, record_span, recent_file_events, recent_spans
+
+PROTOCOL_VERSION: int = 1
+WORKERS: int = 2
+MAX_PENDING: int = 16  # requests waiting or running; more are answered with "busy"
+MAX_RESULTS: int = 50
+MAX_LIMIT: int = 500
+
+
+def log(message: str) -> None:
+    print(f"server: {message}", file=sys.stderr, flush=True)
+
+
+class RequestError(Exception):
+    def __init__(self, code: str, message: str, request_id: Any = None) -> None:
+        super().__init__(message)
+        self.code: str = code
+        self.request_id: Any = request_id
+
+
+class Output:
+    """The only writer of the protocol stream: one JSON message per line."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self.stream: TextIO = stream
+        self._lock: Lock = Lock()
+        self._broken: bool = False
+
+
+    def send(self, message: dict[str, Any]) -> None:
+        line: str = json.dumps(message, ensure_ascii=False, default=str)
+        with self._lock:
+            if self._broken:
+                return
+            try:
+                self.stream.write(line + "\n")
+                self.stream.flush()
+            except (OSError, ValueError):
+                # The app is gone; stdin reaches end of file next and the server stops.
+                self._broken = True
+
+
+    def result(self, request_id: Any, result: Any) -> None:
+        self.send({"id": request_id, "result": result})
+
+
+    def error(self, request_id: Any, code: str, message: str) -> None:
+        self.send({"id": request_id, "error": {"code": code, "message": message}})
+
+
+    def event(self, name: str, data: dict[str, Any]) -> None:
+        self.send({"event": name, "data": data})
+
+
+def parse_request(line: str) -> tuple[Any, str, dict[str, Any]]:
+    try:
+        message: Any = json.loads(line)
+    except json.JSONDecodeError as error:
+        raise RequestError("parse_error", f"not valid JSON: {error}")
+    if not isinstance(message, dict):
+        raise RequestError("invalid_request", "a request is a JSON object")
+
+    request_id: Any = message.get("id")
+    if isinstance(request_id, bool) or not isinstance(request_id, (int, str)):
+        raise RequestError("invalid_request", "id must be a number or a string")
+    method: Any = message.get("method")
+    if not isinstance(method, str):
+        raise RequestError("invalid_request", "method must be a string", request_id)
+    params: Any = message.get("params", {})
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise RequestError("invalid_params", "params must be an object", request_id)
+    return request_id, method, params
+
+
+def count_param(params: dict[str, Any], name: str, default: int, maximum: int) -> int:
+    value: Any = params.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise RequestError("invalid_params", f"{name} must be a whole number from 1 to {maximum}")
+    return value
+
+
+class Watcher:
+    """The file watcher (backend/fileTrack) in this process instead of its own command."""
+
+    def __init__(self, folder: Path, pipeline: Any, on_result: Callable[[dict[str, Any]], None]) -> None:
+        from backend.fileTrack.customHandler import customHandler
+
+        self.folder: Path = folder
+        self.handler: Any = customHandler(buffer_seconds=2, pipeline=pipeline, on_result=on_result)
+        self.state: str = "starting"
+        self.error: str | None = None
+        self._observer: Any = None
+        self._thread: Thread = Thread(target=self._start, name="watcher-start", daemon=True)
+
+
+    def start(self) -> None:
+        # The first scan reads the index and queues every file; requests are served meanwhile.
+        self._thread.start()
+
+
+    def _start(self) -> None:
+        from backend.fileTrack.main import start_watching
+
+        try:
+            self._observer = start_watching(self.folder, self.handler)
+            self.state = "running"
+        except Exception as error:
+            self.state, self.error = "failed", f"{type(error).__name__}: {error}"
+            log(f"watcher failed: {self.error}")
+
+
+    def stop(self) -> None:
+        if self._thread.ident is not None:  # started
+            self._thread.join()
+        if self._observer is not None:
+            self._observer.stop()
+            self._observer.join()
+        self.handler.close()
+        self.state = "stopped"
+
+
+    def status(self) -> dict[str, Any]:
+        return {"state": self.state, "folder": str(self.folder), **({"error": self.error} if self.error else {})}
+
+
+class Tracking:
+    """Activity tracking (backend/activity_access) on its own thread."""
+
+    def __init__(self, on_span: Callable[[FocusSpan], None]) -> None:
+        self.state: str = "unavailable"
+        self.reason: str | None = None
+        self.warnings: list[str] = []
+        self.tracker: ActivityTracker | None = None
+        self._stop: Event = Event()
+        self._thread: Thread | None = None
+        try:
+            source: Any = load_source()
+        except (SystemExit, ImportError) as error:  # no source for this platform yet
+            self.reason = str(error)
+            return
+        self.warnings = source.warnings()
+        self.tracker = ActivityTracker(source, on_span)
+        self._thread = Thread(target=self.tracker.run, args=(self._stop,), name="activity", daemon=True)
+        self.state = "starting"
+
+
+    def start(self) -> None:
+        if self._thread is not None:
+            self._thread.start()
+            self.state = "running"
+
+
+    def pause(self) -> None:
+        self.require().pause()
+        self.state = "paused"
+
+
+    def resume(self) -> None:
+        self.require().resume()
+        self.state = "running"
+
+
+    def require(self) -> ActivityTracker:
+        if self.tracker is None:
+            raise RequestError("unavailable", f"activity tracking is not available: {self.reason}")
+        return self.tracker
+
+
+    def stop(self) -> None:
+        if self._thread is not None and self._thread.ident is not None:
+            self._stop.set()
+            self._thread.join()
+            self.state = "stopped"
+
+
+    def status(self) -> dict[str, Any]:
+        status: dict[str, Any] = {"state": self.state, "warnings": self.warnings}
+        return {**status, "reason": self.reason} if self.reason else status
+
+
+class Server:
+    def __init__(
+        self, output: Output, sessions: sessionmaker[Session], search_engine: Any = None,
+        workers: int = WORKERS, max_pending: int = MAX_PENDING,
+    ) -> None:
+        self.output: Output = output
+        self.sessions: sessionmaker[Session] = sessions
+        self.search_engine: Any = search_engine
+        self.watcher: Watcher | None = None
+        self.tracking: Tracking | None = None
+        self.stopped: Event = Event()
+
+        self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
+            "status": self.status,
+            "search": self.search,
+            "activity.recent": self.recent_activity,
+            "files.recent": self.recent_files,
+            "tracking.pause": self.pause_tracking,
+            "tracking.resume": self.resume_tracking,
+        }
+        self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="request")
+        self._slots: BoundedSemaphore = BoundedSemaphore(max_pending)
+        self._search_lock: Lock = Lock()
+        self._close_lock: Lock = Lock()
+        self._closed: bool = False
+
+
+    # --- lifecycle ---
+
+    def start(self) -> None:
+        if self.watcher is not None:
+            self.watcher.start()
+        if self.tracking is not None:
+            self.tracking.start()
+        self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
+
+
+    def serve(self, stdin: TextIO) -> None:
+        """Answer requests until "shutdown" or the end of stdin (the app closed it)."""
+        self.start()
+        try:
+            for line in stdin:
+                if line.strip():
+                    self.handle_line(line)
+                if self.stopped.is_set():
+                    break
+        finally:
+            self.close()
+
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        # Finish running requests, then stop the threads; the last span and file
+        # results are still recorded and sent.
+        self._executor.shutdown(wait=True)
+        if self.tracking is not None:
+            self.tracking.stop()
+        if self.watcher is not None:
+            self.watcher.stop()
+
+
+    # --- requests ---
+
+    def handle_line(self, line: str) -> Future | None:
+        try:
+            request_id, method, params = parse_request(line)
+        except RequestError as error:
+            self.output.error(error.request_id, error.code, str(error))
+            return None
+
+        if method == "shutdown":
+            self.close()
+            self.output.result(request_id, {"stopped": True})
+            self.stopped.set()
+            return None
+        handler: Callable[[dict[str, Any]], Any] | None = self.handlers.get(method)
+        if handler is None:
+            self.output.error(request_id, "unknown_method", f"unknown method: {method}")
+            return None
+        if self._closed or not self._slots.acquire(blocking=False):
+            self.output.error(request_id, "busy", "too many requests are waiting; try again")
+            return None
+        return self._executor.submit(self._run, request_id, handler, params)
+
+
+    def _run(self, request_id: Any, handler: Callable[[dict[str, Any]], Any], params: dict[str, Any]) -> None:
+        try:
+            self.output.result(request_id, handler(params))
+        except RequestError as error:
+            self.output.error(request_id, error.code, str(error))
+        except Exception as error:
+            traceback.print_exc(file=sys.stderr)
+            self.output.error(request_id, "internal_error", f"{type(error).__name__}: {error}")
+        finally:
+            self._slots.release()
+
+
+    def components(self) -> dict[str, Any]:
+        return {
+            "watching": self.watcher.status() if self.watcher is not None else {"state": "off"},
+            "tracking": self.tracking.status() if self.tracking is not None else {"state": "off"},
+        }
+
+
+    def status(self, params: dict[str, Any]) -> dict[str, Any]:
+        with self.sessions() as database:
+            files: dict[str, int] = {
+                state: count for state, count in database.execute(
+                    select(File.index_status, func.count()).group_by(File.index_status)
+                )
+            }
+            chunks: int = database.scalar(select(func.count()).select_from(Chunk)) or 0
+        return {"files": files, "chunks": chunks, **self.components()}
+
+
+    def search(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.search_engine is None:
+            raise RequestError("unavailable", "search is not available")
+        query: Any = params.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise RequestError("invalid_params", "query must be a non-empty string")
+        k: int = count_param(params, "k", 5, MAX_RESULTS)
+
+        # One search at a time: the engine reloads the index snapshot and keeps warnings.
+        with self._search_lock:
+            hits: list[Any] = self.search_engine.search(query, k, "files")
+            warnings: list[str] = list(self.search_engine.warnings)
+        return {
+            "results": [{
+                "file_id": hit.file_id, "path": hit.path, "name": Path(hit.path).name,
+                "score": round(hit.score, 4),
+                "chunk": {"id": hit.chunk_id, "index": hit.chunk_index, "page": hit.page,
+                          "heading": hit.heading, "text": hit.text},
+            } for hit in hits],
+            "warnings": warnings,
+        }
+
+
+    def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return recent_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
+
+
+    def recent_files(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return recent_file_events(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
+
+
+    def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.require_tracking().pause()
+        return {"tracking": self.tracking.status()}
+
+
+    def resume_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
+        self.require_tracking().resume()
+        return {"tracking": self.tracking.status()}
+
+
+    def require_tracking(self) -> Tracking:
+        if self.tracking is None:
+            raise RequestError("unavailable", "activity tracking is off (--no-tracking)")
+        return self.tracking
+
+
+    # --- events from the watcher and the tracker (their threads) ---
+
+    def on_file_result(self, info: dict[str, Any]) -> None:
+        try:
+            event: dict[str, Any] | None = record_file_event(self.sessions, info)
+            if event is not None:
+                self.output.event("file.event", {**event, "name": info.get("name"), "chunks": info.get("chunks")})
+        except Exception:
+            # Never break the watcher's batch over one result.
+            traceback.print_exc(file=sys.stderr)
+
+
+    def on_span(self, span: FocusSpan) -> None:
+        try:
+            self.output.event("activity.span", record_span(self.sessions, span))
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+
+
+def protocol_stream() -> TextIO:
+    """Keep stdout for protocol messages only and send everything else to stderr.
+
+    File descriptor 1 is pointed at stderr, so a stray print from Python or from a native
+    library cannot break a line; protocol messages go to a private copy of the real stdout.
+    """
+    sys.stdout.flush()
+    stream: TextIO = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    return stream
+
+
+def main() -> None:
+    from backend.embedding.main import INDEX_DIR
+    from backend.fileTrack.main import WATCH_FOLDER
+
+    parser = argparse.ArgumentParser(description="Python backend for the desktop app: JSON lines on stdin/stdout.")
+    parser.add_argument("--database", type=Path, default=DATABASE_PATH)
+    parser.add_argument("--index-dir", type=Path, default=INDEX_DIR)
+    parser.add_argument("--watch", type=Path, default=WATCH_FOLDER, help="folder the file watcher indexes")
+    parser.add_argument("--no-watch", action="store_true", help="do not start the file watcher")
+    parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking")
+    args = parser.parse_args()
+
+    output: Output = Output(protocol_stream())
+    sys.stdin.reconfigure(encoding="utf-8")
+
+    def terminate(signum: int, frame: Any) -> None:
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate)
+
+    try:
+        from backend.embedding.main import EmbeddingStore, load_model
+        from backend.embedding.search import SearchEngine
+        from backend.fileTrack.pipeline import FilePipeline
+
+        engine = create_engine(f"sqlite:///{args.database}")
+        initialize_database(engine)
+        sessions: sessionmaker[Session] = sessionmaker(bind=engine)
+        # One model in memory; search and the watcher keep separate index snapshots.
+        model: Any = load_model()
+        server: Server = Server(output, sessions, SearchEngine(EmbeddingStore(args.index_dir, model), sessions))
+        if not args.no_watch:
+            pipeline: FilePipeline = FilePipeline(EmbeddingStore(args.index_dir, model), sessions)
+            server.watcher = Watcher(args.watch.resolve(), pipeline, server.on_file_result)
+        if not args.no_tracking:
+            server.tracking = Tracking(server.on_span)
+    except Exception as error:
+        traceback.print_exc(file=sys.stderr)
+        output.event("fatal", {"message": f"{type(error).__name__}: {error}"})
+        raise SystemExit(1)
+
+    server.serve(sys.stdin)
+    log("stopped")
+
+
+if __name__ == "__main__":
+    main()

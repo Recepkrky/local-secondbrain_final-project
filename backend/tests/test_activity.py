@@ -1,6 +1,7 @@
 """Activity tracking tests: span rules with scripted samples, and the macOS source when available."""
 
 import io
+import itertools
 import sys
 import unittest
 from contextlib import redirect_stderr
@@ -189,6 +190,31 @@ class ActivityTrackerTests(unittest.TestCase):
         ActivityTracker(source, spans.append, poll_seconds=0, clock=lambda: next(times)).run(stop)
 
         self.assertEqual([(s.app_name, s.end_reason) for s in spans], [("TextEdit", "switch"), ("Safari", "shutdown")])
+
+
+    def test_pause_ends_the_span_and_stops_reading(self) -> None:
+        stop = Event()
+        reads: list[int] = []
+        spans: list[FocusSpan] = []
+        times = (at(5 * i) for i in itertools.count())
+        tracker: ActivityTracker | None = None
+
+        def get_focus() -> Focus:
+            reads.append(1)
+            if len(reads) == 3:
+                tracker.pause()
+            return EDITOR
+
+        def on_span(span: FocusSpan) -> None:
+            spans.append(span)
+            stop.set()
+
+        source = SimpleNamespace(PLATFORM="test", get_focus=get_focus, idle_seconds=lambda: 0.0, is_locked=lambda: False)
+        tracker = ActivityTracker(source, on_span, poll_seconds=0, clock=lambda: next(times))
+        tracker.run(stop)
+
+        self.assertEqual(len(reads), 3)
+        self.assertEqual([(s.started_at, s.ended_at, s.end_reason) for s in spans], [(at(0), at(15), "pause")])
 
 
     def test_failed_read_skips_the_sample(self) -> None:

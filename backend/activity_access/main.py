@@ -51,6 +51,21 @@ class ActivityTracker:
         self.builder: SpanBuilder = builder or SpanBuilder(source.PLATFORM)
         self.poll_seconds: float = poll_seconds
         self.clock: Callable[[], datetime] = clock
+        self._paused: Event = Event()
+
+
+    def pause(self) -> None:
+        """Stop sampling; the open span ends with "pause" on the tracking thread."""
+        self._paused.set()
+
+
+    def resume(self) -> None:
+        self._paused.clear()
+
+
+    @property
+    def paused(self) -> bool:
+        return self._paused.is_set()
 
 
     def sample(self) -> None:
@@ -70,7 +85,12 @@ class ActivityTracker:
         """Sample until `stop` is set, then report the span still open."""
         try:
             while not stop.is_set():
-                self.sample()
+                if self.paused:
+                    # Nothing is read while paused; closing again returns no span.
+                    for span in self.builder.close(self.clock(), "pause"):
+                        self.on_span(span)
+                else:
+                    self.sample()
                 stop.wait(self.poll_seconds)
         finally:
             for span in self.builder.close(self.clock()):

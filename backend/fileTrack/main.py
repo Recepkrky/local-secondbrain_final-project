@@ -10,24 +10,29 @@ if __package__:
 else:
     from customHandler import customHandler
 
+WATCH_FOLDER: Path = Path(__file__).resolve().parent / "core"
+
+
+def start_watching(directory: Path, handler: customHandler) -> BaseObserver:
+    # Also used by the stdin/stdout server (backend/server), which runs the watcher in a thread.
+    directory.mkdir(parents=True, exist_ok=True)
+    observer: BaseObserver = Observer()
+    observer.schedule(handler, str(directory), recursive=True)
+    observer.start()
+
+    # Files changed, added or deleted while nothing was watching.
+    for path in set(handler.pipeline.recover()) | set(directory.rglob("*")):
+        if path.is_file() or not path.exists():
+            handler.dispatch(FileCreatedEvent(str(path)))
+    return observer
+
 
 def main() -> None:
-    dump_directory: Path = Path(__file__).resolve().parent / "core"
-    dump_directory.mkdir(parents=True, exist_ok=True)
-
-
-    observer: BaseObserver = Observer()
     handler: customHandler = customHandler(buffer_seconds=2)
-    observer.schedule(handler, str(dump_directory), recursive=True)
-    observer.start()
-    print(f"Watching {dump_directory}. Press Ctrl+C to stop.", flush=True)
-
+    observer: BaseObserver = start_watching(WATCH_FOLDER, handler)
+    print(f"Watching {WATCH_FOLDER}. Press Ctrl+C to stop.", flush=True)
 
     try:
-        for path in set(handler.pipeline.recover()) | set(dump_directory.rglob("*")):
-            if path.is_file() or not path.exists():
-                handler.dispatch(FileCreatedEvent(str(path)))
-
         while True:
             sleep(1)
     except KeyboardInterrupt:

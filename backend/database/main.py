@@ -70,6 +70,39 @@ class Link(Base):
     )
 
 
+# History of what happened to files: the files table only holds their current state,
+# and a deleted file's row is removed. Times are UTC ISO 8601 strings.
+class FileEvent(Base):
+    __tablename__: str = "file_events"
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    occurred_at: Mapped[str] = mapped_column(alchemy.String, index=True)
+    status: Mapped[str] = mapped_column(alchemy.String)  # indexed, moved, deleted or failed
+    path: Mapped[str] = mapped_column(alchemy.String)
+    old_path: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    # No foreign key: the event outlives the file's row.
+    file_id: Mapped[int | None] = mapped_column(alchemy.Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+
+
+# Uninterrupted time in one window, from backend/activity_access.
+class FocusSpanRecord(Base):
+    __tablename__: str = "focus_spans"
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(alchemy.String)
+    app_name: Mapped[str] = mapped_column(alchemy.String)
+    app_id: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    window_title: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    document_path: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    started_at: Mapped[str] = mapped_column(alchemy.String, index=True)
+    ended_at: Mapped[str] = mapped_column(alchemy.String)
+    duration_seconds: Mapped[int] = mapped_column(alchemy.Integer)
+    end_reason: Mapped[str] = mapped_column(alchemy.String)
+
+
 def initialize_database(database_engine: alchemy.Engine = engine) -> None:
     Base.metadata.create_all(database_engine)
     columns: set[str] = {

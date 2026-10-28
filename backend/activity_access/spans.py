@@ -65,7 +65,7 @@ class FocusSpan:
     document_path: str | None
     started_at: datetime
     ended_at: datetime
-    end_reason: str  # switch, title_change, idle, lock, sleep, no_focus or shutdown
+    end_reason: str  # switch, title_change, idle, lock, sleep, no_focus, pause or shutdown
 
 
     @property
@@ -154,10 +154,10 @@ class SpanBuilder:
         return ended
 
 
-    def close(self, now: datetime) -> list[FocusSpan]:
+    def close(self, now: datetime, reason: str = "shutdown") -> list[FocusSpan]:
         held: list[FocusSpan] = [self._locked_span] if self._locked_span is not None else []
         self._locked_span = None
-        return held + self._end(now, "shutdown")
+        return held + self._end(now, reason)
 
 
     def is_excluded(self, focus: Focus) -> bool:

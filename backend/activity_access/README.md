@@ -38,7 +38,8 @@ Each finished span is printed:
   `lock` after 20 seconds or as soon as the screen is unlocked.
 - Apps in `EXCLUDED_APPS` (password managers, Keychain Access, the login window) are
   never recorded. Entries match the app id or the app name, ignoring case.
-- Ctrl+C or SIGTERM reports the span still open (`shutdown`).
+- Ctrl+C or SIGTERM reports the span still open (`shutdown`). Pausing from the app
+  (`tracking.pause`, see `backend/server`) ends it with `pause` and stops reading.
 
 ## macOS (`macos.py`)
 

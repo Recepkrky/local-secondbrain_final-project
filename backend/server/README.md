@@ -1,0 +1,118 @@
+# stdin/stdout backend
+
+The desktop app (`desktop/`, Tauri) starts the Python backend as a child process and
+talks to it with **JSON lines**: one JSON object per line, UTF-8, on the process's
+stdin (app → backend) and stdout (backend → app). There is no port and no HTTP. When the
+app closes the backend's stdin, the backend stops.
+
+One process runs everything: requests, the file watcher (`backend/fileTrack`) and
+activity tracking (`backend/activity_access`), each on its own thread.
+
+```bash
+python -m backend.server.main                     # what the app starts (from the project root)
+python -m backend.server.client                   # type requests by hand, see every message
+python -m backend.server.client --no-tracking     # client options are passed to the server
+```
+
+Options: `--database PATH`, `--index-dir PATH`, `--watch FOLDER` (default
+`backend/fileTrack/core/`), `--no-watch`, `--no-tracking`. Run only one watcher at a
+time: the server or `python -m backend.fileTrack.main`, not both.
+
+## Messages
+
+| Kind | Direction | Shape |
+| --- | --- | --- |
+| request | app → backend | `{"id": 1, "method": "search", "params": {"query": "docker"}}` |
+| response | backend → app | `{"id": 1, "result": {...}}` |
+| error | backend → app | `{"id": 1, "error": {"code": "invalid_params", "message": "..."}}` |
+| event | backend → app | `{"event": "file.event", "data": {...}}` (no `id`, nobody asked) |
+
+- `id` is a number or a string chosen by the app; the response carries the same `id`.
+  Responses can arrive **in a different order** than the requests (two requests run at
+  once), so match them by `id`. `params` is an object and may be left out.
+- stdout carries only these messages. Logs and errors go to stderr; any stray print is
+  redirected to stderr too, so every stdout line is valid JSON.
+- At most 16 requests wait or run at once; more are answered with `busy`.
+
+## Methods
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `watching`, `tracking` |
+| `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
+| `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
+| `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
+| `tracking.pause` | — | `{"tracking": {...}}`; the open span ends with `pause`, nothing is read until resume |
+| `tracking.resume` | — | `{"tracking": {...}}` |
+| `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
+
+`watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
+`tracking` is `{"state": "running" | "paused" | "unavailable" | "stopped" | "off", "warnings": [...]}`,
+with a `reason` when it is unavailable (e.g. no Linux source yet).
+
+A search result:
+
+```json
+{"file_id": 7, "path": "/Users/me/notes/offside.txt", "name": "offside.txt", "score": 0.8544,
+ "chunk": {"id": 70, "index": 0, "page": null, "heading": null, "text": "The offside rule: ..."}}
+```
+
+`page` is set for PDFs, `heading` for Markdown/DOCX sections. The text is read from the
+file again, so a file changed since indexing is skipped and named in `warnings`.
+
+A focus span (`activity.recent`, `activity.span`):
+
+```json
+{"id": 12, "platform": "macos", "app_name": "Preview", "app_id": "com.apple.Preview",
+ "window_title": "report.pdf – Page 3 of 12", "document_path": "/Users/me/report.pdf",
+ "started_at": "2026-10-28T10:31:05+00:00", "ended_at": "2026-10-28T10:38:17+00:00",
+ "duration_seconds": 432, "end_reason": "switch"}
+```
+
+A file event (`files.recent`, `file.event`):
+
+```json
+{"id": 3, "occurred_at": "2026-10-28T13:17:17+00:00", "status": "moved",
+ "path": "/Users/me/notes/new.md", "old_path": "/Users/me/notes/old.md", "file_id": 6, "error": null}
+```
+
+`status` is `indexed` (new or changed), `moved`, `deleted` or `failed`. Unchanged files
+(checked at every start) and transient states are not stored. Times are UTC ISO 8601.
+
+## Events
+
+| Event | When | Data |
+| --- | --- | --- |
+| `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking` |
+| `file.event` | the watcher indexed, moved or deleted a file, or failed | the stored file event, plus `name` and `chunks` |
+| `activity.span` | a focus span ended | the stored focus span |
+| `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
+
+## Errors
+
+| Code | Meaning |
+| --- | --- |
+| `parse_error` | the line is not JSON (`id` is `null`) |
+| `invalid_request` | not an object, or `id`/`method` missing or of the wrong type |
+| `invalid_params` | a parameter is missing or out of range |
+| `unknown_method` | no such method |
+| `unavailable` | the feature is off or not available here (e.g. tracking on Linux) |
+| `busy` | too many requests waiting, or the backend is shutting down |
+| `internal_error` | an unexpected failure; details are on stderr |
+
+## Lifecycle
+
+1. The app starts `python -m backend.server.main` in the project root, with stdin and
+   stdout piped and stderr shown in its own log.
+2. The backend loads the model, opens the database and sends `ready` (or `fatal`).
+   The watcher's first scan runs in the background; requests are served meanwhile.
+3. Requests and events flow until the app sends `shutdown` or closes stdin. SIGTERM
+   stops it the same way. Either way the open focus span and pending file results are
+   saved before the process exits.
+
+## Stored history
+
+The server records what it reports, in the same SQLite database as the index
+(`my_database.db`): file events in `file_events`, focus spans in `focus_spans`
+(`backend/database/main.py`). The standalone commands (`fileTrack.main`,
+`activity_access.main`) only print.

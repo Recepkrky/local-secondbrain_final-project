@@ -1,4 +1,5 @@
 from _thread import LockType
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Timer
 from typing import Any
@@ -15,11 +16,16 @@ from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_suppo
 
 class customHandler(FileSystemEventHandler):
 
-    def __init__(self, buffer_seconds: float = 2, pipeline: FilePipeline | None = None) -> None:
+    def __init__(
+        self, buffer_seconds: float = 2, pipeline: FilePipeline | None = None,
+        on_result: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         super().__init__()
 
         self.buffer_seconds: float = buffer_seconds
         self.pipeline: FilePipeline = pipeline or FilePipeline()
+        # Receives each processed file's result; the stdin/stdout server records and forwards it.
+        self.on_result: Callable[[dict[str, Any]], None] = on_result or (lambda info: print(info, flush=True))
         self.buffer: list[FileSystemEvent] = []
 
         self._lock: LockType = Lock()
@@ -149,7 +155,7 @@ class customHandler(FileSystemEventHandler):
         if info["status"] == "retry":
             self.dispatch(FileCreatedEvent(event.src_path))
 
-        print(info, flush=True)
+        self.on_result(info)
         return info
 
 
@@ -163,7 +169,7 @@ class customHandler(FileSystemEventHandler):
         info: dict[str, Any] = self.pipeline.move(Path(event.src_path), Path(event.dest_path))
         if info["status"] == "retry":
             self.dispatch(event)
-        print(info, flush=True)
+        self.on_result(info)
         return info
 
 
@@ -175,5 +181,5 @@ class customHandler(FileSystemEventHandler):
         if info["status"] == "retry":
             self.dispatch(FileCreatedEvent(event.src_path))
 
-        print(info, flush=True)
+        self.on_result(info)
         return info
