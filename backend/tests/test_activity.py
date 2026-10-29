@@ -73,6 +73,32 @@ class SpanBuilderTests(unittest.TestCase):
         self.assertEqual((spans[0].window_title, spans[0].started_at), ("Docs", at(0)))
 
 
+    def test_an_untitled_window_of_the_same_app_continues_the_span(self) -> None:
+        # A YouTube video made fullscreen: Safari's fullscreen window has no title.
+        video = Focus("Safari", "com.apple.Safari", 20, "(22) AI Writes the Code - YouTube")
+        fullscreen = Focus("Safari", "com.apple.Safari", 20, None)
+        spans = self.play([(0, video), (40, fullscreen), (670, fullscreen), (671, video), (680, video)])
+        spans += self.builder.close(at(680))
+
+        self.assertEqual([(s.window_title, s.started_at, s.ended_at) for s in spans],
+                         [(video.window_title, at(0), at(680))])
+
+
+    def test_a_titled_window_takes_over_an_untitled_span(self) -> None:
+        untitled = Focus("Safari", "com.apple.Safari", 20, None)
+        spans = self.play([(0, untitled), (10, BROWSER), (20, BROWSER)]) + self.builder.close(at(20))
+
+        self.assertEqual([(s.window_title, s.started_at, s.ended_at) for s in spans], [("Docs", at(0), at(20))])
+
+
+    def test_an_untitled_window_of_another_app_is_a_switch(self) -> None:
+        untitled = Focus("Safari", "com.apple.Safari", 20, None)
+        spans = self.play([(0, EDITOR), (10, untitled), (20, untitled)]) + self.builder.close(at(20))
+
+        self.assertEqual([(s.app_name, s.window_title, s.end_reason) for s in spans],
+                         [("TextEdit", "notes.md", "switch"), ("Safari", None, "shutdown")])
+
+
     def test_five_minutes_without_input_become_an_idle_span_until_input_resumes(self) -> None:
         # Last input at 10 s; nothing until 601 s (reading, or away).
         spans = self.play([(0, EDITOR), (60, EDITOR, 50), (309, EDITOR, 299), (330, EDITOR, 320),

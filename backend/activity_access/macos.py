@@ -101,8 +101,22 @@ def focused_window(trusted: bool) -> Focus | None:
     pid: int | None = focused_pid(trusted)
     if pid is None:
         return None
-    window: Any = attribute(application_element(pid), "AXFocusedWindow") if trusted else None
+    window: Any = None
+    if trusted:
+        application: Any = application_element(pid)
+        window = attribute(application, "AXFocusedWindow")
+        if not titled(window):
+            # A sheet or a fullscreen video may have no title of its own; the app's main
+            # window can still say what it is about. Other windows are not tried: they may
+            # be different pages. If none has a title, spans.py keeps the previous one.
+            main: Any = attribute(application, "AXMainWindow")
+            if titled(main):
+                window = main
     return describe(pid, trusted, window)
+
+
+def titled(window: Any) -> bool:
+    return window is not None and bool(text(attribute(window, "AXTitle")))
 
 
 def window_under_pointer(trusted: bool) -> Focus | None:

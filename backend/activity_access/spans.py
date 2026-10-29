@@ -48,6 +48,11 @@ class Focus:
         return self.app_id or self.app_name
 
 
+    @property
+    def untitled(self) -> bool:
+        return not title_key(self.window_title) and self.document_path is None
+
+
     def same_window(self, other: "Focus") -> bool:
         return (self.app_key, title_key(self.window_title), self.document_path) == (
             other.app_key, title_key(other.window_title), other.document_path
@@ -158,7 +163,7 @@ class SpanBuilder:
             self._open(focus, max(last_input, idle_started))
         elif self._focus is None:
             self._open(focus, now)
-        elif not focus.same_window(self._focus):
+        elif not self._same_activity(focus):
             same_app: bool = focus.app_key == self._focus.app_key
             if same_app and (now - self._started).total_seconds() < self.min_span_seconds:
                 # The title is still settling (a page loading, a file opening): keep the start.
@@ -195,12 +200,31 @@ class SpanBuilder:
         if self._focus is None:
             self._open(focus, now, "idle")
             return []
-        if not focus.same_window(self._focus):
+        if not self._same_activity(focus):
             # Another window came to the front without input (e.g. one was closed).
             ended = self._end(now, "title_change" if focus.app_key == self._focus.app_key else "switch")
             self._open(focus, now, "idle")
             return ended
         return []
+
+
+    def _same_activity(self, focus: Focus) -> bool:
+        """Whether `focus` continues the open span.
+
+        A window of the same app with neither title nor document (a fullscreen video, a
+        sheet, a popover) continues it and the span keeps its title. If the open span is
+        the untitled one, the window that has a title takes it over, keeping the start.
+        """
+        if focus.same_window(self._focus):
+            return True
+        if focus.app_key != self._focus.app_key:
+            return False
+        if focus.untitled:
+            return True
+        if self._focus.untitled:
+            self._focus = focus
+            return True
+        return False
 
 
     def _open(self, focus: Focus, now: datetime, kind: str = "active") -> None:

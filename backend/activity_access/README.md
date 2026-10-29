@@ -28,6 +28,10 @@ Each finished span is printed:
   them (the spinner in Claude Code's terminal title: ◐ ◑ ✳). The first title is kept.
   Other changes still count: a resized terminal (`189×14` → `189×45`) or a new unread
   count (`Inbox (6.163)` → `Inbox (6.164)`) starts a new span.
+- A window of the same app with neither title nor document (a fullscreen video in
+  Safari, a sheet, a popover) continues the span, which keeps its title; if the span
+  started untitled, the first window with a title gives it one. On macOS the app's main
+  window title is tried first when the focused window has none.
 - Spans shorter than 3 seconds (`MIN_SPAN_SECONDS`) are dropped: alt-tab, passing through.
 - No keyboard, mouse or scroll input for 5 minutes (`IDLE_SECONDS` = 300) ends the
   span at the last input (`idle`), and an **idle span** (`kind: "idle"`) starts there for
