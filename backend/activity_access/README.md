@@ -86,6 +86,34 @@ not called (each call would bring the dialog back). Screen Recording is not used
 
 Measured on a MacBook Air M2: 0.25% of one CPU core and 61 MB RAM while tracking.
 
+## Media (`media.py`, `media_macos.py`)
+
+What Spotify or Music plays, also when their window is in the background, as **media
+spans**: one per stretch of a track playing. They are context, separate from focus spans
+("listening to X while working on report.pdf").
+
+```bash
+python -m backend.activity_access.media    # prints each announcement and each finished media span
+```
+
+- Both players post a system-wide notification on every play, pause and track change
+  (`com.spotify.client.PlaybackStateChanged`, `com.apple.Music.playerInfo`) with the
+  title, artist, album and state. Listening needs no permission and costs nothing while
+  nothing changes. macOS delivers them only on the main thread's run loop, which is why
+  the server reads stdin on a thread and pumps the run loop on the main thread.
+- A new track ends the span (`track_change`); pause, stop and quitting the player end it
+  (`pause`, `stop`, `quit`; a quit is noticed within a second). The same track announced
+  again (seeking) continues it. Plays shorter than 3 seconds (`MIN_MEDIA_SECONDS`) are
+  skipped tracks and are dropped. Paused time is not counted.
+- A sleep ends it at the last moment before (`sleep`); after waking, a track still
+  announced as playing starts a new span, and the next announcement corrects it.
+- Pausing tracking from the app pauses media too; announcements while paused are not
+  recorded but remembered, so resuming picks up the track that is playing.
+- Not covered: players in a browser (Spotify Web Player, YouTube Music: their tab title
+  appears in focus spans) and other apps (VLC, podcasts). macOS's "Now Playing" interface
+  that covers every app (MediaRemote) is private and closed to other apps in recent macOS.
+- Linux: the same `MediaTracker` can be fed from MPRIS (D-Bus `PropertiesChanged`).
+
 ## Adding a platform (Linux)
 
 `main.py` imports `macos.py` on macOS and `linux.py` on Linux. A platform module

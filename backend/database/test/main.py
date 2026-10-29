@@ -98,6 +98,24 @@ class FocusSpanRecord(Base):
     kind: Mapped[str] = mapped_column(alchemy.String, default="active", server_default="active")
 
 
+class MediaSpanRecord(Base):
+    __tablename__: str = "media_spans"
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(alchemy.String)
+    app_name: Mapped[str] = mapped_column(alchemy.String)
+    app_id: Mapped[str] = mapped_column(alchemy.String)
+    title: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    artist: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    album: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    track_id: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
+    started_at: Mapped[str] = mapped_column(alchemy.String, index=True)
+    ended_at: Mapped[str] = mapped_column(alchemy.String)
+    duration_seconds: Mapped[int] = mapped_column(alchemy.Integer)
+    end_reason: Mapped[str] = mapped_column(alchemy.String)
+
+
 def visualize_database() -> None:
     output_path: Path = Path(__file__).resolve().with_name("visualized.png")
     render_er(Base, str(output_path))

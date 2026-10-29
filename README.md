@@ -84,11 +84,12 @@ comes from `backend/activity_access/linux.py` (not written yet). See the
 ## Desktop app and the stdin/stdout backend
 
 The Tauri app in `desktop/` starts the Python backend as a child process and talks to
-it with JSON lines over stdin/stdout. That one process runs search, the file watcher and
-activity tracking, and records file events and focus spans in SQLite.
+it with JSON lines over stdin/stdout. That one process runs search, the file watcher,
+activity tracking and media tracking (what Spotify or Music plays, also in the
+background), and records file events, focus spans and media spans in SQLite.
 
 ```bash
-python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, quit
+python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, media, quit
 cd desktop && npm install && npm run tauri dev
 ```
 

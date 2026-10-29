@@ -2,10 +2,12 @@
 
 import io
 import json
+import os
 import queue
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,12 +17,13 @@ from typing import Any
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from backend.activity_access.media import MediaSpan, Track
 from backend.activity_access.spans import FocusSpan
 from backend.database.main import Chunk, File, initialize_database
 from backend.embedding.main import MODEL_DIR
 from backend.embedding.search import SearchResult
 from backend.server.history import record_file_event, recent_file_events
-from backend.server.main import Output, Server
+from backend.server.main import Media, Output, Server
 
 ROOT: Path = Path(__file__).resolve().parents[2]
 
@@ -37,6 +40,10 @@ class FakeSearch:
 
 
 class FakeTracking:
+    """Stands in for the server's Tracking and Media parts."""
+
+    available: bool = True
+
     def __init__(self) -> None:
         self.state: str = "running"
 
@@ -87,6 +94,7 @@ class ServerTests(unittest.TestCase):
     def test_status_counts_files_and_reports_components(self) -> None:
         self.assertEqual(self.call({"id": 1, "method": "status"}), {"id": 1, "result": {
             "files": {}, "chunks": 0, "watching": {"state": "off"}, "tracking": {"state": "off"},
+            "media": {"state": "off"},
         }})
 
 
@@ -222,14 +230,30 @@ class ServerTests(unittest.TestCase):
         engine.dispose()
 
 
-    def test_tracking_can_be_paused_and_resumed(self) -> None:
+    def test_tracking_pause_and_resume_cover_windows_and_media(self) -> None:
         self.server.tracking = FakeTracking()
+        self.server.media = FakeTracking()
 
-        paused = self.call({"id": 1, "method": "tracking.pause"})
-        resumed = self.call({"id": 2, "method": "tracking.resume"})
+        paused = self.call({"id": 1, "method": "tracking.pause"})["result"]
+        resumed = self.call({"id": 2, "method": "tracking.resume"})["result"]
 
-        self.assertEqual(paused["result"]["tracking"]["state"], "paused")
-        self.assertEqual(resumed["result"]["tracking"]["state"], "running")
+        self.assertEqual((paused["tracking"]["state"], paused["media"]["state"]), ("paused", "paused"))
+        self.assertEqual((resumed["tracking"]["state"], resumed["media"]["state"]), ("running", "running"))
+
+
+    def test_media_spans_are_recorded_and_sent(self) -> None:
+        start = datetime(2026, 10, 29, 16, 0, tzinfo=timezone.utc)
+        track = Track("Song A", "Artist", "Album", "spotify:track:a")
+        self.server.on_media_span(MediaSpan("macos", "Spotify", "com.spotify.client", track,
+                                            start, start.replace(minute=3, second=35), "track_change"))
+
+        event = self.messages()[-1]
+        self.assertEqual(event["event"], "media.span")
+        self.assertEqual({k: event["data"][k] for k in ("app_name", "title", "artist", "duration_seconds", "end_reason")},
+                         {"app_name": "Spotify", "title": "Song A", "artist": "Artist",
+                          "duration_seconds": 215, "end_reason": "track_change"})
+        self.assertEqual(self.call({"id": 1, "method": "media.recent", "params": {"limit": 5}})["result"],
+                         [event["data"]])
 
 
     def test_shutdown_answers_then_refuses_new_requests(self) -> None:
@@ -245,6 +269,45 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(messages[0]["event"], "ready")
         self.assertEqual(messages[0]["data"]["protocol"], 1)
         self.assertEqual(messages[1]["id"], 1)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macOS only")
+class MediaServingTests(unittest.TestCase):
+    def test_player_announcements_reach_the_protocol_while_serving(self) -> None:
+        # serve() reads stdin on a thread and pumps the main run loop, where macOS delivers
+        # the announcements. A name of our own, so no real Spotify listener sees the test.
+        name = f"com.localsecondbrain.test.Playback.{os.getpid()}"
+        with tempfile.TemporaryDirectory() as temporary:
+            engine = create_engine(f"sqlite:///{Path(temporary) / 'test.db'}")
+            initialize_database(engine)
+            stream = io.StringIO()
+            server = Server(Output(stream), sessionmaker(bind=engine))
+            server.media = Media(server.on_media_span)
+            server.media.listener.players = {name: ("Spotify", "com.spotify.client")}
+            server.media.tracker.is_running = lambda app_id: True  # Spotify itself need not run
+            read, write = os.pipe()
+
+            def play_then_stop() -> None:
+                for state, wait in (("Playing", 4), ("Paused", 1)):
+                    post = ("from Foundation import NSDistributedNotificationCenter as C; "
+                            "C.defaultCenter().postNotificationName_object_userInfo_deliverImmediately_("
+                            f"{name!r}, None, {{'Name': 'Song A', 'Artist': 'Artist', 'Player State': {state!r}}}, True)")
+                    subprocess.run([sys.executable, "-c", post], check=True, timeout=60)
+                    time.sleep(wait)
+                os.write(write, b'{"id": 1, "method": "shutdown"}\n')
+                os.close(write)
+
+            Thread(target=play_then_stop, daemon=True).start()
+            with os.fdopen(read, "r") as stdin:
+                server.serve(stdin)
+            engine.dispose()
+
+        messages = [json.loads(line) for line in stream.getvalue().splitlines()]
+        spans = [m["data"] for m in messages if m.get("event") == "media.span"]
+        self.assertEqual(messages[0]["data"]["media"]["state"], "running")
+        self.assertEqual([(s["app_name"], s["title"], s["end_reason"]) for s in spans], [("Spotify", "Song A", "pause")])
+        self.assertGreaterEqual(spans[0]["duration_seconds"], 3)
+        self.assertEqual(messages[-1], {"id": 1, "result": {"stopped": True}})
 
 
 class ProtocolStreamTests(unittest.TestCase):

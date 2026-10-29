@@ -5,8 +5,10 @@ talks to it with **JSON lines**: one JSON object per line, UTF-8, on the process
 stdin (app → backend) and stdout (backend → app). There is no port and no HTTP. When the
 app closes the backend's stdin, the backend stops.
 
-One process runs everything: requests, the file watcher (`backend/fileTrack`) and
-activity tracking (`backend/activity_access`), each on its own thread.
+One process runs everything: requests, the file watcher (`backend/fileTrack`), activity
+tracking and media tracking (`backend/activity_access`). Requests are read and answered
+on their own threads; on macOS the main thread runs the run loop that receives what
+Spotify and Music announce.
 
 ```bash
 python -m backend.server.main                     # what the app starts (from the project root)
@@ -15,7 +17,8 @@ python -m backend.server.client --no-tracking     # client options are passed to
 ```
 
 Options: `--database PATH`, `--index-dir PATH`, `--watch FOLDER` (default
-`backend/fileTrack/core/`), `--no-watch`, `--no-tracking`. Run only one watcher at a
+`backend/fileTrack/core/`), `--no-watch`, `--no-tracking` (no window or media tracking),
+`--no-media` (windows only). Run only one watcher at a
 time: the server or `python -m backend.fileTrack.main`, not both.
 
 ## Messages
@@ -42,18 +45,20 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `watching`, `tracking` |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `watching`, `tracking`, `media` |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
-| `tracking.pause` | — | `{"tracking": {...}}`; the open span ends with `pause`, nothing is read until resume |
-| `tracking.resume` | — | `{"tracking": {...}}` |
+| `media.recent` | `limit` (1–500, default 20) | latest media spans (what Spotify or Music played), newest first |
+| `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
+| `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
 
 `watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
 `tracking` is `{"state": "running" | "paused" | "unavailable" | "stopped" | "off", "warnings": [...]}`,
-with a `reason` when it is unavailable (e.g. no Linux source yet).
+with a `reason` when it is unavailable (e.g. no Linux source yet). `media` has the same
+states (without `warnings`).
 
 A search result:
 
@@ -100,13 +105,27 @@ A file event (`files.recent`, `file.event`):
 `status` is `indexed` (new or changed), `moved`, `deleted` or `failed`. Unchanged files
 (checked at every start) and transient states are not stored.
 
+A media span (`media.recent`, `media.span`): one stretch of a track playing, in the
+background or not.
+
+```json
+{"id": 9, "platform": "macos", "app_name": "Spotify", "app_id": "com.spotify.client",
+ "title": "Song", "artist": "Artist", "album": "Album", "track_id": "spotify:track:…",
+ "started_at": "2026-10-29T16:20:05+03:00", "ended_at": "2026-10-29T16:23:41+03:00",
+ "duration_seconds": 216, "end_reason": "track_change"}
+```
+
+`end_reason` is `track_change`, `pause`, `stop`, `quit`, `sleep` or `shutdown`. Rules:
+[backend/activity_access/README.md](../activity_access/README.md).
+
 ## Events
 
 | Event | When | Data |
 | --- | --- | --- |
-| `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking` |
+| `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking`, `media` |
 | `file.event` | the watcher indexed, moved or deleted a file, or failed | the stored file event, plus `name` and `chunks` |
 | `activity.span` | a focus span ended | the stored focus span |
+| `media.span` | a media span ended | the stored media span |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
 ## Errors
@@ -134,6 +153,6 @@ A file event (`files.recent`, `file.event`):
 ## Stored history
 
 The server records what it reports, in the same SQLite database as the index
-(`my_database.db`): file events in `file_events`, focus spans in `focus_spans`
-(`backend/database/main.py`). The standalone commands (`fileTrack.main`,
-`activity_access.main`) only print.
+(`my_database.db`): file events in `file_events`, focus spans in `focus_spans`, media
+spans in `media_spans` (`backend/database/main.py`). The standalone commands
+(`fileTrack.main`, `activity_access.main`, `activity_access.media`) only print.

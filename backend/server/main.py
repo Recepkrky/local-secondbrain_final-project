@@ -22,9 +22,12 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.activity_access.main import ActivityTracker, load_source
+from backend.activity_access.media import MediaSpan, MediaTracker, parse_player_info
 from backend.activity_access.spans import FocusSpan
 from backend.database.main import DATABASE_PATH, Chunk, File, initialize_database
-from backend.server.history import record_file_event, record_span, recent_file_events, recent_spans
+from backend.server.history import (
+    record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
+)
 
 PROTOCOL_VERSION: int = 1
 WORKERS: int = 2
@@ -210,6 +213,11 @@ class Tracking:
         return self.tracker
 
 
+    @property
+    def available(self) -> bool:
+        return self.tracker is not None
+
+
     def stop(self) -> None:
         if self._thread is not None and self._thread.ident is not None:
             self._stop.set()
@@ -219,6 +227,79 @@ class Tracking:
 
     def status(self) -> dict[str, Any]:
         status: dict[str, Any] = {"state": self.state, "warnings": self.warnings}
+        return {**status, "reason": self.reason} if self.reason else status
+
+
+class Media:
+    """Media spans (backend/activity_access/media.py): what Spotify or Music plays.
+
+    macOS delivers the players' announcements only on the main thread, so the server's
+    main thread calls pump() while it waits; start() and detach() run there too.
+    """
+
+    def __init__(self, on_span: Callable[[MediaSpan], None]) -> None:
+        self.state: str = "unavailable"
+        self.reason: str | None = None
+        self.tracker: MediaTracker | None = None
+        self.listener: Any = None
+        if sys.platform != "darwin":
+            self.reason = "media tracking is only written for macOS so far"
+            return
+        try:
+            from backend.activity_access import media_macos
+        except ImportError as error:
+            self.reason = str(error)
+            return
+        self.tracker = MediaTracker("macos", on_span, media_macos.is_running)
+        self.listener = media_macos.MediaListener(self._announced)
+        self.state = "starting"
+
+
+    @property
+    def available(self) -> bool:
+        return self.listener is not None
+
+
+    def _announced(self, app_name: str, app_id: str, info: dict[str, Any]) -> None:
+        track, state = parse_player_info(info)
+        self.tracker.changed(app_name, app_id, track, state)
+
+
+    def start(self) -> None:
+        if self.listener is not None:
+            self.listener.start()
+            self.state = "running"
+
+
+    def pump(self, seconds: float) -> None:
+        self.listener.pump(seconds)
+        self.tracker.tick()
+
+
+    def pause(self) -> None:
+        self.tracker.pause()
+        self.state = "paused"
+
+
+    def resume(self) -> None:
+        self.tracker.resume()
+        self.state = "running"
+
+
+    def stop(self) -> None:
+        """Save what is playing now; safe from any thread."""
+        if self.tracker is not None and self.state not in ("stopped", "unavailable"):
+            self.tracker.close()
+            self.state = "stopped"
+
+
+    def detach(self) -> None:
+        if self.listener is not None:
+            self.listener.stop()
+
+
+    def status(self) -> dict[str, Any]:
+        status: dict[str, Any] = {"state": self.state}
         return {**status, "reason": self.reason} if self.reason else status
 
 
@@ -232,12 +313,14 @@ class Server:
         self.search_engine: Any = search_engine
         self.watcher: Watcher | None = None
         self.tracking: Tracking | None = None
+        self.media: Media | None = None
         self.stopped: Event = Event()
 
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
             "search": self.search,
             "activity.recent": self.recent_activity,
+            "media.recent": self.recent_media,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "tracking.pause": self.pause_tracking,
@@ -257,20 +340,40 @@ class Server:
             self.watcher.start()
         if self.tracking is not None:
             self.tracking.start()
+        if self.media is not None:
+            self.media.start()
         self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
 
 
     def serve(self, stdin: TextIO) -> None:
-        """Answer requests until "shutdown" or the end of stdin (the app closed it)."""
+        """Answer requests until "shutdown" or the end of stdin (the app closed it).
+
+        Requests are read on their own thread: on macOS the main thread runs the run loop
+        that delivers the media players' announcements while it waits.
+        """
         self.start()
+        Thread(target=self._read, args=(stdin,), name="stdin", daemon=True).start()
+        try:
+            while not self.stopped.is_set():
+                if self.media is not None and self.media.available:
+                    self.media.pump(0.5)
+                else:
+                    self.stopped.wait(0.5)
+        finally:
+            self.close()
+            if self.media is not None:
+                self.media.detach()
+
+
+    def _read(self, stdin: TextIO) -> None:
         try:
             for line in stdin:
                 if line.strip():
                     self.handle_line(line)
                 if self.stopped.is_set():
-                    break
+                    return
         finally:
-            self.close()
+            self.stopped.set()  # end of input stops the server
 
 
     def close(self) -> None:
@@ -278,11 +381,13 @@ class Server:
             if self._closed:
                 return
             self._closed = True
-        # Finish running requests, then stop the threads; the last span and file
+        # Finish running requests, then stop the threads; the last spans and file
         # results are still recorded and sent.
         self._executor.shutdown(wait=True)
         if self.tracking is not None:
             self.tracking.stop()
+        if self.media is not None:
+            self.media.stop()
         if self.watcher is not None:
             self.watcher.stop()
 
@@ -327,6 +432,7 @@ class Server:
         return {
             "watching": self.watcher.status() if self.watcher is not None else {"state": "off"},
             "tracking": self.tracking.status() if self.tracking is not None else {"state": "off"},
+            "media": self.media.status() if self.media is not None else {"state": "off"},
         }
 
 
@@ -368,6 +474,10 @@ class Server:
         return recent_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
 
 
+    def recent_media(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return recent_media_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
+
+
     def recent_files(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return recent_file_events(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
 
@@ -397,19 +507,23 @@ class Server:
 
 
     def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
-        self.require_tracking().pause()
-        return {"tracking": self.tracking.status()}
+        # One switch for privacy: windows and media alike.
+        for part in self.trackers():
+            part.pause()
+        return {key: value for key, value in self.components().items() if key in ("tracking", "media")}
 
 
     def resume_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
-        self.require_tracking().resume()
-        return {"tracking": self.tracking.status()}
+        for part in self.trackers():
+            part.resume()
+        return {key: value for key, value in self.components().items() if key in ("tracking", "media")}
 
 
-    def require_tracking(self) -> Tracking:
-        if self.tracking is None:
-            raise RequestError("unavailable", "activity tracking is off (--no-tracking)")
-        return self.tracking
+    def trackers(self) -> list[Any]:
+        parts: list[Any] = [part for part in (self.tracking, self.media) if part is not None and part.available]
+        if not parts:
+            raise RequestError("unavailable", "activity tracking is off (--no-tracking) or not available here")
+        return parts
 
 
     # --- events from the watcher and the tracker (their threads) ---
@@ -427,6 +541,13 @@ class Server:
     def on_span(self, span: FocusSpan) -> None:
         try:
             self.output.event("activity.span", record_span(self.sessions, span))
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+
+
+    def on_media_span(self, span: MediaSpan) -> None:
+        try:
+            self.output.event("media.span", record_media_span(self.sessions, span))
         except Exception:
             traceback.print_exc(file=sys.stderr)
 
@@ -453,7 +574,8 @@ def main() -> None:
     parser.add_argument("--index-dir", type=Path, default=INDEX_DIR)
     parser.add_argument("--watch", type=Path, default=WATCH_FOLDER, help="folder the file watcher indexes")
     parser.add_argument("--no-watch", action="store_true", help="do not start the file watcher")
-    parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking")
+    parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking (windows and media)")
+    parser.add_argument("--no-media", action="store_true", help="track windows but not what Spotify or Music plays")
     args = parser.parse_args()
 
     output: Output = Output(protocol_stream())
@@ -479,6 +601,8 @@ def main() -> None:
             server.watcher = Watcher(args.watch.resolve(), pipeline, server.on_file_result)
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)
+            if not args.no_media:
+                server.media = Media(server.on_media_span)
     except Exception as error:
         traceback.print_exc(file=sys.stderr)
         output.event("fatal", {"message": f"{type(error).__name__}: {error}"})

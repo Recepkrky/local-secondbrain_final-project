@@ -1,4 +1,4 @@
-"""File events and focus spans kept in SQLite; listed newest first."""
+"""File events, focus spans and media spans kept in SQLite; listed newest first."""
 
 from datetime import datetime
 from typing import Any
@@ -6,8 +6,9 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.activity_access.media import MediaSpan
 from backend.activity_access.spans import FocusSpan
-from backend.database.main import FileEvent, FocusSpanRecord
+from backend.database.main import FileEvent, FocusSpanRecord, MediaSpanRecord
 
 # Watcher results worth keeping. "unchanged" is reported for every file at each start,
 # and "retry" and "ignored" are transient, so they would only fill the table.
@@ -16,6 +17,10 @@ RECORDED_STATUSES: frozenset[str] = frozenset({"indexed", "moved", "deleted", "f
 SPAN_FIELDS: tuple[str, ...] = (
     "platform", "app_name", "app_id", "window_title", "document_path",
     "started_at", "ended_at", "duration_seconds", "end_reason", "kind",
+)
+MEDIA_FIELDS: tuple[str, ...] = (
+    "platform", "app_name", "app_id", "title", "artist", "album", "track_id",
+    "started_at", "ended_at", "duration_seconds", "end_reason",
 )
 
 
@@ -68,3 +73,22 @@ def recent_spans(sessions: sessionmaker[Session], limit: int) -> list[dict[str, 
     with sessions() as database:
         rows = database.scalars(select(FocusSpanRecord).order_by(FocusSpanRecord.id.desc()).limit(limit))
         return [focus_span_dict(row) for row in rows]
+
+
+def media_span_dict(row: MediaSpanRecord) -> dict[str, Any]:
+    return {"id": row.id, **{field: getattr(row, field) for field in MEDIA_FIELDS}}
+
+
+def record_media_span(sessions: sessionmaker[Session], span: MediaSpan) -> dict[str, Any]:
+    data: dict[str, Any] = span.to_dict()
+    with sessions.begin() as database:
+        row: MediaSpanRecord = MediaSpanRecord(**{field: data[field] for field in MEDIA_FIELDS})
+        database.add(row)
+        database.flush()
+        return media_span_dict(row)
+
+
+def recent_media_spans(sessions: sessionmaker[Session], limit: int) -> list[dict[str, Any]]:
+    with sessions() as database:
+        rows = database.scalars(select(MediaSpanRecord).order_by(MediaSpanRecord.id.desc()).limit(limit))
+        return [media_span_dict(row) for row in rows]

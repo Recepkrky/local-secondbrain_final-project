@@ -22,6 +22,7 @@ export interface Status {
   chunks: number;
   watching: ComponentStatus;
   tracking: ComponentStatus;
+  media: ComponentStatus;
 }
 
 export interface SearchResult {
@@ -44,6 +45,22 @@ export interface FocusSpan {
   duration_seconds: number;
   end_reason: string;
   kind: "active" | "idle"; // idle: no input for 5 minutes in this window (reading or away)
+}
+
+/** One stretch of a track playing in Spotify or Music, in the background or not. */
+export interface MediaSpan {
+  id: number;
+  platform: string;
+  app_name: string;
+  app_id: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  track_id: string | null;
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number;
+  end_reason: "track_change" | "pause" | "stop" | "quit" | "sleep" | "shutdown";
 }
 
 export interface FileEvent {
@@ -69,9 +86,10 @@ export interface IndexedFile {
 }
 
 export type BackendEvent =
-  | { event: "ready"; data: { protocol: number; pid: number; watching: ComponentStatus; tracking: ComponentStatus } }
+  | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
   | { event: "activity.span"; data: FocusSpan }
+  | { event: "media.span"; data: MediaSpan }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
 
@@ -93,6 +111,7 @@ export const search = (query: string, k = 5) =>
 export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
+export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
 export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", { limit });
-export const pauseTracking = () => request<{ tracking: ComponentStatus }>("tracking.pause");
-export const resumeTracking = () => request<{ tracking: ComponentStatus }>("tracking.resume");
+export const pauseTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.pause");
+export const resumeTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.resume");
