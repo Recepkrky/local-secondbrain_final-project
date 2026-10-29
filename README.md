@@ -89,7 +89,7 @@ activity tracking and media tracking (what Spotify or Music plays, also in the
 background), and records file events, focus spans and media spans in SQLite.
 
 ```bash
-python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, media, quit
+python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, media, now, quit
 cd desktop && npm install && npm run tauri dev
 ```
 

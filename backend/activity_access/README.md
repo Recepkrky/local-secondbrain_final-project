@@ -107,6 +107,10 @@ python -m backend.activity_access.media    # prints each announcement and each f
   skipped tracks and are dropped. Paused time is not counted.
 - A sleep ends it at the last moment before (`sleep`); after waking, a track still
   announced as playing starts a new span, and the next announcement corrects it.
+- When a track starts, the server also sends `media.playing` right away and `media.now`
+  lists what plays; the span itself is stored when the track ends.
+- Players only announce changes: a track already playing when tracking starts is unknown
+  until the next play, pause or track change.
 - Pausing tracking from the app pauses media too; announcements while paused are not
   recorded but remembered, so resuming picks up the track that is playing.
 - Not covered: players in a browser (Spotify Web Player, YouTube Music: their tab title

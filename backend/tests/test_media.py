@@ -22,8 +22,9 @@ class MediaTrackerTests(unittest.TestCase):
         self.now: datetime = START
         self.running: set[str] = {SPOTIFY[1], MUSIC[1]}
         self.spans: list[MediaSpan] = []
+        self.started: list[dict[str, Any]] = []
         self.tracker = MediaTracker("test", self.spans.append, lambda app_id: app_id in self.running,
-                                    clock=lambda: self.now)
+                                    clock=lambda: self.now, on_playing=self.started.append)
 
 
     def at(self, seconds: float) -> None:
@@ -127,6 +128,41 @@ class MediaTrackerTests(unittest.TestCase):
             "started_at": "2026-10-29T16:00:00+00:00", "ended_at": "2026-10-29T16:01:05+00:00",
             "duration_seconds": 65, "end_reason": "pause",
         })
+
+
+    def test_tracks_that_start_are_announced_live(self) -> None:
+        self.announce(0, SONG_A, "playing")
+        self.announce(30, SONG_A, "playing")  # same track again: not a new start
+        self.announce(200, SONG_B, "playing")
+        self.at(210)
+        self.tracker.pause()
+        self.at(240)
+        self.tracker.resume()  # SONG_B is still the last announcement: it starts again
+        for second in (241, 250, 900):  # asleep in between
+            self.at(second)
+            self.tracker.tick()
+
+        self.assertEqual([(p["title"], p["started_at"]) for p in self.started], [
+            ("Song A", "2026-10-29T16:00:00+00:00"), ("Song B", "2026-10-29T16:03:20+00:00"),
+            ("Song B", "2026-10-29T16:04:00+00:00"), ("Song B", "2026-10-29T16:15:00+00:00"),
+        ])
+        self.assertEqual(self.started[0], {
+            "app_name": "Spotify", "app_id": "com.spotify.client", "title": "Song A", "artist": "Artist",
+            "album": "Album", "track_id": "spotify:track:a", "started_at": "2026-10-29T16:00:00+00:00", "seconds": 0,
+        })
+
+
+    def test_now_playing_lists_each_player_with_its_elapsed_time(self) -> None:
+        self.announce(0, SONG_A, "playing", SPOTIFY)
+        self.announce(10, SONG_B, "playing", MUSIC)
+        self.at(70)
+        playing = self.tracker.now_playing()
+        self.tracker.pause()
+        paused = self.tracker.now_playing()
+
+        self.assertEqual([(p["app_name"], p["title"], p["seconds"]) for p in playing],
+                         [("Spotify", "Song A", 70), ("Music", "Song B", 60)])
+        self.assertEqual(paused, [])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS only")

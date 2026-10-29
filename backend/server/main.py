@@ -237,7 +237,9 @@ class Media:
     main thread calls pump() while it waits; start() and detach() run there too.
     """
 
-    def __init__(self, on_span: Callable[[MediaSpan], None]) -> None:
+    def __init__(
+        self, on_span: Callable[[MediaSpan], None], on_playing: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.state: str = "unavailable"
         self.reason: str | None = None
         self.tracker: MediaTracker | None = None
@@ -250,7 +252,7 @@ class Media:
         except ImportError as error:
             self.reason = str(error)
             return
-        self.tracker = MediaTracker("macos", on_span, media_macos.is_running)
+        self.tracker = MediaTracker("macos", on_span, media_macos.is_running, on_playing=on_playing)
         self.listener = media_macos.MediaListener(self._announced)
         self.state = "starting"
 
@@ -274,6 +276,10 @@ class Media:
     def pump(self, seconds: float) -> None:
         self.listener.pump(seconds)
         self.tracker.tick()
+
+
+    def now(self) -> list[dict[str, Any]]:
+        return self.tracker.now_playing()
 
 
     def pause(self) -> None:
@@ -321,6 +327,7 @@ class Server:
             "search": self.search,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
+            "media.now": self.media_now,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "tracking.pause": self.pause_tracking,
@@ -474,6 +481,14 @@ class Server:
         return recent_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
 
 
+    def media_now(self, params: dict[str, Any]) -> dict[str, Any]:
+        """What plays right now (one entry per player). A track that was already playing
+        when the backend started is only known after the player's next announcement."""
+        if self.media is None or not self.media.available:
+            raise RequestError("unavailable", "media tracking is off (--no-tracking, --no-media) or not available here")
+        return {"playing": self.media.now(), "media": self.media.status()}
+
+
     def recent_media(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return recent_media_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
 
@@ -545,6 +560,11 @@ class Server:
             traceback.print_exc(file=sys.stderr)
 
 
+    def on_media_playing(self, playing: dict[str, Any]) -> None:
+        # Live only: what is stored is the media span when the track ends.
+        self.output.event("media.playing", playing)
+
+
     def on_media_span(self, span: MediaSpan) -> None:
         try:
             self.output.event("media.span", record_media_span(self.sessions, span))
@@ -602,7 +622,7 @@ def main() -> None:
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)
             if not args.no_media:
-                server.media = Media(server.on_media_span)
+                server.media = Media(server.on_media_span, server.on_media_playing)
     except Exception as error:
         traceback.print_exc(file=sys.stderr)
         output.event("fatal", {"message": f"{type(error).__name__}: {error}"})

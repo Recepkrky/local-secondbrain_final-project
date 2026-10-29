@@ -85,10 +85,23 @@ export interface IndexedFile {
   modified_at: string | null;
 }
 
+/** A track playing right now (media.now, media.playing). */
+export interface NowPlaying {
+  app_name: string;
+  app_id: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  track_id: string | null;
+  started_at: string;
+  seconds: number; // played so far
+}
+
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
   | { event: "activity.span"; data: FocusSpan }
+  | { event: "media.playing"; data: NowPlaying }
   | { event: "media.span"; data: MediaSpan }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
@@ -112,6 +125,7 @@ export const listFiles = (options: { limit?: number; offset?: number; status?: s
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
 export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
+export const nowPlaying = () => request<{ playing: NowPlaying[]; media: ComponentStatus }>("media.now");
 export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", { limit });
 export const pauseTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.pause");
 export const resumeTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.resume");

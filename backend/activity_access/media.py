@@ -6,7 +6,8 @@ announcements into spans; it does not depend on the platform. Media spans are co
 ("listening to X while working on report.pdf"), separate from focus spans.
 
 Run from the project root:  python -m backend.activity_access.media
-prints every announcement and every finished media span (macOS; Ctrl+C stops it).
+prints every announcement, every track that starts and every finished media span
+(macOS; Ctrl+C stops it).
 """
 
 import sys
@@ -106,9 +107,12 @@ class MediaTracker:
         clock: Callable[[], datetime] = local_now,
         min_span_seconds: float = MIN_MEDIA_SECONDS,
         sleep_gap_seconds: float = SLEEP_GAP_SECONDS,
+        on_playing: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.platform: str = platform
         self.on_span: Callable[[MediaSpan], None] = on_span
+        # Called when a track starts playing (as now_playing() describes it), for live display.
+        self.on_playing: Callable[[dict[str, Any]], None] | None = on_playing
         self.is_running: Callable[[str], bool] = is_running
         self.clock: Callable[[], datetime] = clock
         self.min_span_seconds: float = min_span_seconds
@@ -116,6 +120,7 @@ class MediaTracker:
 
         self._lock: Lock = Lock()
         self._playing: dict[str, _Playing] = {}  # app id → what is playing now
+        self._started: list[dict[str, Any]] = []  # tracks started since the last report
         # Last announcement per app, kept while paused so resume can pick it up again.
         self._last: dict[str, tuple[str, Track | None, str]] = {}
         self._paused: bool = False
@@ -132,7 +137,15 @@ class MediaTracker:
             if self._paused:
                 return
             ended: list[MediaSpan] = self._apply(self.clock(), app_name, app_id, track, state)
-        self._report(ended)
+            started: list[dict[str, Any]] = self._take_started()
+        self._report(ended, started)
+
+
+    def now_playing(self) -> list[dict[str, Any]]:
+        """What plays right now, one entry per player; empty while paused."""
+        with self._lock:
+            now: datetime = self.clock()
+            return [playing_dict(app_id, playing, now) for app_id, playing in self._playing.items()]
 
 
     def tick(self) -> None:
@@ -153,7 +166,8 @@ class MediaTracker:
                 if not self.is_running(app_id):
                     ended += self._end(app_id, now, "quit")
                     self._last.pop(app_id, None)
-        self._report(ended)
+            started: list[dict[str, Any]] = self._take_started()
+        self._report(ended, started)
 
 
     def pause(self) -> None:
@@ -161,7 +175,7 @@ class MediaTracker:
             self._paused = True
             now: datetime = self.clock()
             ended: list[MediaSpan] = [span for app_id in list(self._playing) for span in self._end(app_id, now, "pause")]
-        self._report(ended)
+        self._report(ended, [])
 
 
     def resume(self) -> None:
@@ -169,6 +183,8 @@ class MediaTracker:
             self._paused = False
             if not self._closed:
                 self._reopen(self.clock())
+            started: list[dict[str, Any]] = self._take_started()
+        self._report([], started)
 
 
     def close(self, reason: str = "shutdown") -> None:
@@ -176,7 +192,7 @@ class MediaTracker:
             now: datetime = self.clock()
             ended: list[MediaSpan] = [span for app_id in list(self._playing) for span in self._end(app_id, now, reason)]
             self._closed = True
-        self._report(ended)
+        self._report(ended, [])
 
 
     def _apply(self, now: datetime, app_name: str, app_id: str, track: Track | None, state: str) -> list[MediaSpan]:
@@ -185,7 +201,7 @@ class MediaTracker:
             if current is not None and current.track.key == track.key:
                 return []  # the same track announced again (e.g. after seeking)
             ended: list[MediaSpan] = self._end(app_id, now, "track_change") if current else []
-            self._playing[app_id] = _Playing(app_name, track, now)
+            self._start(app_id, app_name, track, now)
             return ended
         if current is None:
             return []
@@ -196,7 +212,18 @@ class MediaTracker:
         """Start again what was last announced as playing (after a pause or a sleep)."""
         for app_id, (app_name, track, state) in self._last.items():
             if state == "playing" and track is not None and app_id not in self._playing and self.is_running(app_id):
-                self._playing[app_id] = _Playing(app_name, track, now)
+                self._start(app_id, app_name, track, now)
+
+
+    def _start(self, app_id: str, app_name: str, track: Track, now: datetime) -> None:
+        playing: _Playing = _Playing(app_name, track, now)
+        self._playing[app_id] = playing
+        self._started.append(playing_dict(app_id, playing, now))
+
+
+    def _take_started(self) -> list[dict[str, Any]]:
+        started, self._started = self._started, []
+        return started
 
 
     def _end(self, app_id: str, at: datetime, reason: str) -> list[MediaSpan]:
@@ -209,9 +236,26 @@ class MediaTracker:
         return [MediaSpan(self.platform, current.app_name, app_id, current.track, current.started, at, reason)]
 
 
-    def _report(self, spans: list[MediaSpan]) -> None:
+    def _report(self, spans: list[MediaSpan], started: list[dict[str, Any]]) -> None:
+        # What ended first, then what started (a track change is both).
         for span in spans:
             self.on_span(span)
+        if self.on_playing is not None:
+            for playing in started:
+                self.on_playing(playing)
+
+
+def playing_dict(app_id: str, playing: _Playing, now: datetime) -> dict[str, Any]:
+    return {
+        "app_name": playing.app_name,
+        "app_id": app_id,
+        "title": playing.track.title,
+        "artist": playing.track.artist,
+        "album": playing.track.album,
+        "track_id": playing.track.track_id,
+        "started_at": playing.started.isoformat(timespec="seconds"),
+        "seconds": round((now - playing.started).total_seconds()),
+    }
 
 
 def main() -> None:
@@ -219,7 +263,10 @@ def main() -> None:
         raise SystemExit("Media tracking is only written for macOS so far (Linux: MPRIS over D-Bus)")
     from backend.activity_access import media_macos
 
-    tracker: MediaTracker = MediaTracker("macos", lambda span: print(span.to_dict(), flush=True), media_macos.is_running)
+    tracker: MediaTracker = MediaTracker(
+        "macos", lambda span: print(span.to_dict(), flush=True), media_macos.is_running,
+        on_playing=lambda playing: print({"type": "now_playing", **playing}, flush=True),
+    )
 
     def announced(app_name: str, app_id: str, info: dict[str, Any]) -> None:
         print(f"{app_name}: {info}", flush=True)

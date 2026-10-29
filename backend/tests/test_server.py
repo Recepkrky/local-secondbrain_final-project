@@ -256,6 +256,21 @@ class ServerTests(unittest.TestCase):
                          [event["data"]])
 
 
+    def test_media_now_and_live_playing_events(self) -> None:
+        playing = {"app_name": "Spotify", "app_id": "com.spotify.client", "title": "Song A", "artist": "Artist",
+                   "album": "Album", "track_id": "spotify:track:a", "started_at": "2026-10-29T16:00:00+03:00",
+                   "seconds": 42}
+        unavailable = self.call({"id": 1, "method": "media.now"})
+        self.server.media = FakeTracking()
+        self.server.media.now = lambda: [playing]
+        now = self.call({"id": 2, "method": "media.now"})
+        self.server.on_media_playing(playing)
+
+        self.assertEqual(unavailable["error"]["code"], "unavailable")
+        self.assertEqual(now["result"], {"playing": [playing], "media": {"state": "running", "warnings": []}})
+        self.assertEqual(self.messages()[-1], {"event": "media.playing", "data": playing})
+
+
     def test_shutdown_answers_then_refuses_new_requests(self) -> None:
         self.assertEqual(self.call({"id": 1, "method": "shutdown"}), {"id": 1, "result": {"stopped": True}})
         self.assertTrue(self.server.stopped.is_set())
@@ -282,18 +297,24 @@ class MediaServingTests(unittest.TestCase):
             initialize_database(engine)
             stream = io.StringIO()
             server = Server(Output(stream), sessionmaker(bind=engine))
-            server.media = Media(server.on_media_span)
+            server.media = Media(server.on_media_span, server.on_media_playing)
             server.media.listener.players = {name: ("Spotify", "com.spotify.client")}
             server.media.tracker.is_running = lambda app_id: True  # Spotify itself need not run
             read, write = os.pipe()
 
+            def announce(state: str) -> None:
+                post = ("from Foundation import NSDistributedNotificationCenter as C; "
+                        "C.defaultCenter().postNotificationName_object_userInfo_deliverImmediately_("
+                        f"{name!r}, None, {{'Name': 'Song A', 'Artist': 'Artist', 'Player State': {state!r}}}, True)")
+                subprocess.run([sys.executable, "-c", post], check=True, timeout=60)
+
             def play_then_stop() -> None:
-                for state, wait in (("Playing", 4), ("Paused", 1)):
-                    post = ("from Foundation import NSDistributedNotificationCenter as C; "
-                            "C.defaultCenter().postNotificationName_object_userInfo_deliverImmediately_("
-                            f"{name!r}, None, {{'Name': 'Song A', 'Artist': 'Artist', 'Player State': {state!r}}}, True)")
-                    subprocess.run([sys.executable, "-c", post], check=True, timeout=60)
-                    time.sleep(wait)
+                announce("Playing")
+                time.sleep(2)
+                os.write(write, b'{"id": 2, "method": "media.now"}\n')
+                time.sleep(2)
+                announce("Paused")
+                time.sleep(1)
                 os.write(write, b'{"id": 1, "method": "shutdown"}\n')
                 os.close(write)
 
@@ -304,7 +325,10 @@ class MediaServingTests(unittest.TestCase):
 
         messages = [json.loads(line) for line in stream.getvalue().splitlines()]
         spans = [m["data"] for m in messages if m.get("event") == "media.span"]
+        now = next(m["result"] for m in messages if m.get("id") == 2)
         self.assertEqual(messages[0]["data"]["media"]["state"], "running")
+        self.assertEqual([m.get("event") or m["id"] for m in messages[1:]], ["media.playing", 2, "media.span", 1])
+        self.assertEqual([(p["app_name"], p["title"]) for p in now["playing"]], [("Spotify", "Song A")])
         self.assertEqual([(s["app_name"], s["title"], s["end_reason"]) for s in spans], [("Spotify", "Song A", "pause")])
         self.assertGreaterEqual(spans[0]["duration_seconds"], 3)
         self.assertEqual(messages[-1], {"id": 1, "result": {"stopped": True}})

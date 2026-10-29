@@ -4,7 +4,7 @@ Run from the project root:  python -m backend.server.client [server options, e.g
 
     status                     search <text> [k]          files [limit]   (indexed files)
     events [limit]             activity [limit]           media [limit]   (Spotify, Music)
-    pause / resume / quit
+    now   (playing right now)  pause / resume / quit
     <method> [JSON params]     e.g. files.list {"status": "failed"}
 """
 
@@ -16,7 +16,7 @@ from threading import Thread
 from typing import Any
 
 SHORTCUTS: dict[str, str] = {
-    "files": "files.list", "events": "files.recent", "activity": "activity.recent", "media": "media.recent",
+    "files": "files.list", "events": "files.recent", "activity": "activity.recent", "media": "media.recent", "now": "media.now",
     "pause": "tracking.pause", "resume": "tracking.resume", "quit": "shutdown",
 }
 

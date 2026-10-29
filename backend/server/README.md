@@ -51,6 +51,7 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
 | `media.recent` | `limit` (1–500, default 20) | latest media spans (what Spotify or Music played), newest first |
+| `media.now` | — | `playing`: what plays right now, one entry per player (title, artist, album, `started_at`, `seconds` so far), empty while paused; `media` |
 | `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
 | `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
@@ -118,6 +119,9 @@ background or not.
 `end_reason` is `track_change`, `pause`, `stop`, `quit`, `sleep` or `shutdown`. Rules:
 [backend/activity_access/README.md](../activity_access/README.md).
 
+Players only announce changes, so a track that was already playing when the backend
+started is unknown (no span, empty `media.now`) until the player's next announcement.
+
 ## Events
 
 | Event | When | Data |
@@ -125,6 +129,7 @@ background or not.
 | `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking`, `media` |
 | `file.event` | the watcher indexed, moved or deleted a file, or failed | the stored file event, plus `name` and `chunks` |
 | `activity.span` | a focus span ended | the stored focus span |
+| `media.playing` | a track starts playing (new track, play after pause, resume) | as in `media.now`; not stored, live display only |
 | `media.span` | a media span ended | the stored media span |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
