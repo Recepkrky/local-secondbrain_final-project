@@ -6,10 +6,11 @@ from threading import Lock
 from time import monotonic, sleep
 from typing import Any
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import Chunk, File, FolderFile, Link, initialize_database, session
+from backend.database.main import Activity, Chunk, File, VirtualFolderFile, Link, initialize_database, session
+from backend.database.projects import find_project_id
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
 from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
 from backend.parser.text import parse_markdown, parse_text
@@ -142,6 +143,7 @@ class FilePipeline:
                 if file is None:
                     file = File(path=str(path), hash=digest)
                     database.add(file)
+                file.project_id = find_project_id(database, path)
                 file.hash = digest
                 file.index_status = "processing"
                 file.last_error = None
@@ -223,6 +225,7 @@ class FilePipeline:
         with self.sessions.begin() as database:
             file: File = database.get(File, file_id)
             file.path = str(destination)
+            file.project_id = find_project_id(database, destination)
         try:
             if hash_file(destination) != digest:
                 raise FileChanged("File changed after moving")
@@ -304,8 +307,9 @@ class FilePipeline:
 
             with self.sessions.begin() as database:
                 database.execute(delete(Chunk).where(Chunk.file_id == file_id))
-                database.execute(delete(FolderFile).where(FolderFile.file_id == file_id))
+                database.execute(delete(VirtualFolderFile).where(VirtualFolderFile.file_id == file_id))
                 database.execute(delete(Link).where(or_(Link.source_id == file_id, Link.target_id == file_id)))
+                database.execute(update(Activity).where(Activity.file_id == file_id).values(file_id=None))
                 database.execute(delete(File).where(File.id == file_id))
             return {**info, "status": "deleted"}
         except Exception as error:

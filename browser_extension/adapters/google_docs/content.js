@@ -84,6 +84,7 @@
       });
       if (!stillViewing(context) || request.controller.signal.aborted) return;
       console.log("[Second Brain][Google Docs] Document viewed", record);
+      await SecondBrainEvents.sendEvent(record);
       capturedKey = context.key;
       failedKey = null;
     } catch (error) {

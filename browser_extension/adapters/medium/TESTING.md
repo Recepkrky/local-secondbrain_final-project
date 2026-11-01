@@ -1,3 +1,5 @@
+> HTTP teslimi eklendi: bu belgedeki konsol kontrollerine ek olarak kayıtlar kalıcı kuyruğa gönderilir. Sunucuyu başlatıp endpoint ayarlamak için [entegrasyon notlarına](../../../md_files/07_BROWSER_HTTP_DATABASE_AI.md) bakın. Eski “console-only / transport yok” ifadeleri önceki test aşamasına aittir.
+
 # Medium adapter'ı
 
 Görüntülenen, erişime açık yazının metni Medium sekmesinin konsoluna yazılır.
@@ -97,5 +99,5 @@ Chrome kontrolleri aynı testte geçti.
 
 
 Güncel ortak kayıt formatı ve stabil kimlik kuralları:
-[ITEM_EVENT_SCHEMA.md](../../../md_files/ITEM_EVENT_SCHEMA.md).
+[03_ITEM_EVENT_SCHEMA.md](../../../md_files/03_ITEM_EVENT_SCHEMA.md).
 Siteye özel alanlar artık ortak kaydın `data` alanındadır.

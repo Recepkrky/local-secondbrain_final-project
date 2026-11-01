@@ -1,10 +1,25 @@
 from pathlib import Path
+from datetime import datetime, timezone
+from typing import Any
 
 import sqlalchemy as alchemy
 from sqlalchemy.orm import Mapped, mapped_column, declarative_base
 from eralchemy import render_er
 
+# Independent diagram schema; keep in sync with database/main.py.
 Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Project(Base):
+    __tablename__: str = "projects"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(alchemy.String)
+    root_path: Mapped[str] = mapped_column(alchemy.String, unique=True)
 
 
 class File(Base):
@@ -14,6 +29,7 @@ class File(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     path: Mapped[str] = mapped_column(alchemy.String, unique=True)
     hash: Mapped[str] = mapped_column(alchemy.String)
+    project_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("projects.id"), nullable=True)
 
     index_status: Mapped[str] = mapped_column(alchemy.String, default="pending")
     last_error: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
@@ -36,24 +52,22 @@ class Chunk(Base):
     end_char: Mapped[int | None] = mapped_column(nullable=True)
 
 
-class Folder(Base):
-    __tablename__: str = "folders"
+class VirtualFolder(Base):
+    __tablename__: str = "virtualfolders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(alchemy.String)
 
 
-class FolderFile(Base):
-    __tablename__: str = "folder_files"
+class VirtualFolderFile(Base):
+    __tablename__: str = "virtualfolderfiles"
 
     folder_id: Mapped[int] = mapped_column(
-        alchemy.ForeignKey("folders.id"), primary_key=True
+        alchemy.ForeignKey("virtualfolders.id"), primary_key=True
     )
     file_id: Mapped[int] = mapped_column(
         alchemy.ForeignKey("files.id"), primary_key=True
     )
-
-# The schema may need to change. We need to get context of the projects but tables are only creted to record the virtual directories not the real directories.
         
 
 
@@ -68,6 +82,79 @@ class Link(Base):
     )
 
 
+class BrowserResource(Base):
+    __tablename__: str = "browser_resources"
+    __table_args__ = (alchemy.CheckConstraint("main_type IN ('item', 'event')"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    identity_key: Mapped[str] = mapped_column(unique=True)
+    event_id: Mapped[str] = mapped_column(unique=True)
+    item_id: Mapped[str | None] = mapped_column(index=True, nullable=True)
+    schema_version: Mapped[int] = mapped_column(default=1)
+    main_type: Mapped[str]
+    adapter: Mapped[str]
+    type: Mapped[str]
+    occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True))
+    url: Mapped[str]
+    title: Mapped[str]
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class BrowserReceipt(Base):
+    __tablename__: str = "browser_receipts"
+
+    # Retain delivery IDs even after an item receives a newer snapshot.
+    event_id: Mapped[str] = mapped_column(primary_key=True)
+    payload_hash: Mapped[str]
+    resource_id: Mapped[int] = mapped_column(alchemy.ForeignKey("browser_resources.id"))
+    received_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Context(Base):
+    __tablename__: str = "contexts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    description: Mapped[str] = mapped_column(default="")
+    working_summary: Mapped[str | None] = mapped_column(nullable=True)
+    status: Mapped[str] = mapped_column(default="active")
+    project_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("projects.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Segment(Base):
+    __tablename__: str = "segments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    context_id: Mapped[int] = mapped_column(alchemy.ForeignKey("contexts.id"), index=True)
+    started_at: Mapped[datetime]
+    ended_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    summary: Mapped[str | None] = mapped_column(nullable=True)
+    decisions: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+    resources: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+    unfinished_work: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+
+
+class Activity(Base):
+    __tablename__: str = "activities"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
+    type: Mapped[str]
+    application: Mapped[str | None] = mapped_column(nullable=True)
+    role: Mapped[str | None] = mapped_column(nullable=True)
+    name: Mapped[str | None] = mapped_column(nullable=True)
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
+    segment_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("segments.id"), nullable=True)
+    file_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("files.id"), nullable=True)
+    browser_resource_id: Mapped[int | None] = mapped_column(
+        alchemy.ForeignKey("browser_resources.id"), nullable=True
+    )
+
+
 def visualize_database() -> None:
     output_path: Path = Path(__file__).resolve().with_name("visualized.png")
     render_er(Base, str(output_path))
@@ -75,5 +162,3 @@ def visualize_database() -> None:
 
 if __name__ == "__main__":
     visualize_database()
-
-

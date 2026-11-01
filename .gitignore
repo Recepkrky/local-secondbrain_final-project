@@ -19,6 +19,7 @@ backend/embedding/indexes/
 backend/fileTrack/core/
 backend/fileTrack/dump/
 *.safetensors
+*.gguf
 *.faiss
 *.db
 *.db-journal

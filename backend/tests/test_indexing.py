@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 from watchdog.observers import Observer
 
-from backend.database.main import Chunk, File, Folder, FolderFile, Link, initialize_database
+from backend.database.main import Chunk, File, VirtualFolder, VirtualFolderFile, Link, initialize_database
 from backend.embedding.main import EmbeddingStore, chunk_text, load_model
 from backend.embedding.search import SearchEngine
 from backend.fileTrack.customHandler import customHandler
@@ -57,7 +57,7 @@ class IndexingTests(unittest.TestCase):
             chunks: list[Chunk] = list(db.scalars(select(Chunk).order_by(Chunk.chunk_index)))
             self.assertEqual([c.chunk_index for c in chunks], list(range(result['chunks'])))
             self.assertEqual([c.id for c in chunks], faiss.vector_to_array(self.store.chunk_index.id_map).tolist())
-            for table in (Folder, FolderFile, Link):
+            for table in (VirtualFolder, VirtualFolderFile, Link):
                 self.assertEqual(list(db.scalars(select(table))), [])
         self.assertEqual({c['name'] for c in inspect(self.engine).get_columns('chunks')},
                          {'id', 'file_id', 'chunk_index', 'page', 'heading', 'section_index', 'start_char', 'end_char'})
@@ -309,9 +309,9 @@ class IndexingTests(unittest.TestCase):
         source = self.document()
         file_id = self.pipeline.process(source)["file_id"]
         with self.sessions.begin() as db:
-            folder = Folder(name="Virtual")
+            folder = VirtualFolder(name="Virtual")
             db.add(folder); db.flush()
-            db.add(FolderFile(folder_id=folder.id, file_id=file_id))
+            db.add(VirtualFolderFile(folder_id=folder.id, file_id=file_id))
             db.add(Link(source_id=file_id, target_id=file_id))
             old_chunk_ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
         old_vector = self.store.file_index.reconstruct(file_id).copy()
@@ -327,7 +327,7 @@ class IndexingTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(File, file_id).path, str(destination))
             self.assertEqual(list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id))), old_chunk_ids)
-            self.assertEqual(len(list(db.scalars(select(FolderFile)))), 1)
+            self.assertEqual(len(list(db.scalars(select(VirtualFolderFile)))), 1)
             self.assertEqual(len(list(db.scalars(select(Link)))), 1)
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))

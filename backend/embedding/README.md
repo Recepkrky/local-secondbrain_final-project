@@ -21,4 +21,4 @@ to SQLite. There is no LLM generation step: this is retrieval for standalone sea
 or a later RAG integration.
 
 See the [root README](../../README.md) for installation/model setup and
-[implementation notes](../../md_files/PARSER_RETRIEVAL_MOVES.md) for details.
+[implementation notes](../../md_files/04_PARSER_RETRIEVAL_MOVES.md) for details.

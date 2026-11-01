@@ -1,6 +1,7 @@
 import "./events.test.js";
 import "./queue.test.js";
 import "./worker.test.js";
+import "./transport.test.js";
 
 import "./youtube.test.js";
 

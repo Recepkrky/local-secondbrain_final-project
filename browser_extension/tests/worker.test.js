@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createController } from "../background/service-worker.js";
 import { createQueue } from "../background/queue.js";
+import { DELIVERY_ALARM } from "../background/transport.js";
 import { ADAPTERS } from "../shared/adapters.js";
 import { defaultSettings, SETTINGS_KEY } from "../shared/settings.js";
 import { fakeChrome, memoryStorage, makeEvent, siteSender, optionsSender } from "./helpers.js";
@@ -15,8 +16,31 @@ test("startup registers enabled adapters and keeps queue storage out of content 
   assert.equal(api.storage.local.accessLevel, "TRUSTED_CONTEXTS");
   assert.deepEqual([...api.registered.keys()], ADAPTERS.map(({ id }) => `secondbrain-${id}`));
   assert.deepEqual(api.storage.local.data[SETTINGS_KEY], defaultSettings());
+  assert.equal(api.alarms.scheduled.get(DELIVERY_ALARM).periodInMinutes, 1);
   assert.deepEqual(api.registered.get("secondbrain-youtube").js,
     ["shared/events.js", "shared/logger.js", "adapters/youtube/selectors.js", "adapters/youtube/content.js"]);
+});
+
+
+test("configured worker delivers adapter events and reports enabled transport", async () => {
+  const api = fakeChrome();
+  const delivered = [];
+  const worker = createController(api, createQueue(api.storage.local), async (url, options) => {
+    assert.equal(url, "http://127.0.0.1:8000/events");
+    const event = JSON.parse(options.body);
+    delivered.push(event);
+    return { ok: true, json: async () => ({ ok: true, id: event.id }) };
+  });
+  await worker.handleMessage({ kind: "settings:update", settings: {
+    ...defaultSettings(), backendUrl: "http://127.0.0.1:8000/events",
+  } }, optionsSender);
+  const event = makeEvent();
+  assert.equal((await worker.handleMessage({ kind: "adapter:event", event }, siteSender)).ok, true);
+  await worker.handleAlarm({ name: DELIVERY_ALARM });
+  assert.deepEqual(delivered, [event]);
+  const status = await worker.handleMessage({ kind: "queue:status" }, optionsSender);
+  assert.equal(status.queue.count, 0);
+  assert.equal(status.queue.transportEnabled, true);
 });
 
 
@@ -105,7 +129,7 @@ test("queue capacity errors reach adapters without acknowledging the new event",
 });
 
 
-test("manifest hosts and adapter files agree; adapter scripts exist and transport stays empty", async () => {
+test("manifest hosts and adapter files agree; local delivery permissions and transport exist", async () => {
   const root = new URL("../", import.meta.url);
   const manifest = JSON.parse(await readFile(new URL("manifest.json", root), "utf8"));
   assert.equal(manifest.manifest_version, 3);
@@ -117,5 +141,7 @@ test("manifest hosts and adapter files agree; adapter scripts exist and transpor
       assert.ok(size > 0);
     }
   }
-  assert.equal((await readFile(new URL("background/transport.js", root))).length, 0);
+  assert.ok(manifest.permissions.includes("alarms"));
+  assert.ok(manifest.host_permissions.includes("http://127.0.0.1/*"));
+  assert.ok((await readFile(new URL("background/transport.js", root))).length > 0);
 });

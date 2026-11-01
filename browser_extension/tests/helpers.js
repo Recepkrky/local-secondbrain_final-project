@@ -44,8 +44,10 @@ export function memoryStorage(initial = {}) {
 
 export function fakeChrome(storage = memoryStorage()) {
   const registered = new Map();
+  const alarms = new Map();
   return {
     registered,
+    alarms: { scheduled: alarms, async create(name, options) { alarms.set(name, options); } },
     runtime: { id: "test-extension", getURL: (path) => `chrome-extension://test-extension/${path}` },
     storage: { local: storage },
     scripting: {
@@ -97,7 +99,13 @@ export function installEvents(context, settings) {
   context.URL = URL;
   context.TextEncoder = TextEncoder;
   context.chrome = { runtime: { async sendMessage(message) {
-    assert.equal(message.kind, "settings:get", "Adapters must remain console-only");
+    if (message.kind === "adapter:event") {
+      globalThis.SecondBrainEvents.validateEvent(JSON.parse(JSON.stringify(message.event)));
+      context.deliveredEvents ??= [];
+      context.deliveredEvents.push(message.event);
+      return { ok: true, id: message.event.id, queued: context.deliveredEvents.length };
+    }
+    assert.equal(message.kind, "settings:get");
     return { ok: true, settings };
   } } };
   vm.runInContext(eventsSource, context);

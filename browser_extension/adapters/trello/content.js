@@ -90,6 +90,7 @@
       const currentSettings = await SecondBrainEvents.getSettings();
       if (!currentSettings.adapters.trello || !stillViewing(context) || request.controller.signal.aborted) return;
       console.log("[Second Brain][Trello] Board viewed", record);
+      await SecondBrainEvents.sendEvent(record);
       captured = true;
     } catch (error) {
       if (stillViewing(context)) {

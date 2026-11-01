@@ -61,6 +61,7 @@
       });
       if (document.hidden || repositoryContext()?.key !== context.key || !readmeElement(context)) return;
       console.log("[Second Brain][GitHub] README viewed", record);
+      await SecondBrainEvents.sendEvent(record);
       captured = true;
     } catch (error) {
       if (repositoryContext()?.key === context.key) captured = true;
