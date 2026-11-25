@@ -145,6 +145,12 @@ class Activity(Base):
     __tablename__: str = "activities"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    capture_id: Mapped[str | None] = mapped_column(unique=True, nullable=True)
+    source: Mapped[str | None] = mapped_column(nullable=True)
+    context_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("contexts.id"), nullable=True)
+    classification_status: Mapped[str] = mapped_column(default="pending")
+    classification_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+    classification_error: Mapped[str | None] = mapped_column(nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
     type: Mapped[str]
     application: Mapped[str | None] = mapped_column(nullable=True)
@@ -187,6 +193,16 @@ def initialize_database(database_engine: alchemy.Engine = engine) -> None:
         }.items():
             if name not in chunk_columns:
                 connection.exec_driver_sql(f"ALTER TABLE chunks ADD COLUMN {name} {definition}")
+
+        activity_columns = {c["name"] for c in alchemy.inspect(connection).get_columns("activities")}
+        for name, definition in {
+            "capture_id": "VARCHAR", "source": "VARCHAR", "context_id": "INTEGER REFERENCES contexts(id)",
+            "classification_status": "VARCHAR NOT NULL DEFAULT 'pending'",
+            "classification_scores": "JSON NOT NULL DEFAULT '[]'", "classification_error": "VARCHAR",
+        }.items():
+            if name not in activity_columns:
+                connection.exec_driver_sql(f"ALTER TABLE activities ADD COLUMN {name} {definition}")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_activity_capture_id ON activities(capture_id)")
 
         # Old chunks need source offsets before retrieval can safely show text.
         connection.exec_driver_sql(

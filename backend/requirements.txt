@@ -33,3 +33,6 @@ huggingface-hub>=1.0,<3
 # Linux activity tracking: pyatspi comes from the OS, not this pip file.
 # Ubuntu/Debian: sudo apt install python3-pyatspi
 # Use a system-Python venv with --system-site-packages for that tracker.
+
+# Zero-shot activity tokenizer (ONNX Runtime is listed above)
+tokenizers>=0.21,<1

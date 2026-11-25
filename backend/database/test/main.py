@@ -142,6 +142,12 @@ class Activity(Base):
     __tablename__: str = "activities"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    capture_id: Mapped[str | None] = mapped_column(unique=True, nullable=True)
+    source: Mapped[str | None] = mapped_column(nullable=True)
+    context_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("contexts.id"), nullable=True)
+    classification_status: Mapped[str] = mapped_column(default="pending")
+    classification_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+    classification_error: Mapped[str | None] = mapped_column(nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
     type: Mapped[str]
     application: Mapped[str | None] = mapped_column(nullable=True)

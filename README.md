@@ -21,7 +21,7 @@ Diagram rendering also needs the system Graphviz executable. On Ubuntu/Debian:
 sudo apt install graphviz
 ```
 
-The Linux activity tracker (`backend/activity_access/main.py`) additionally uses
+The Linux activity tracker (`backend/activity/desktop/main.py`) additionally uses
 the system `pyatspi` package. If you want to run that tracker in your new virtual
 environment, install it and create the environment with system package access:
 
@@ -81,7 +81,7 @@ Start the receiver in a separate terminal:
 
 ```bash
 source backend/venv/bin/activate
-python -m backend.server
+python -m backend.server.http
 ```
 
 The default address is `http://127.0.0.1:8000`; set `SECOND_BRAIN_PORT` to change
@@ -102,6 +102,25 @@ capture never adds a duplicate; older item snapshots do not overwrite newer ones
 
 After code changes, reload the extension and refresh its website tabs. See the
 [extension README](browser_extension/README.md) for supported sites and details.
+
+## Desktop app (Tauri)
+
+The desktop bridge starts its own Python process and exchanges JSON lines over
+stdin/stdout. From the project root:
+
+```bash
+cd desktop
+npm ci
+npm run tauri dev
+```
+
+Click **Get backend status** to exercise React → Rust → Python → React. Rust and
+Tauri's native platform prerequisites must be installed. The interpreter defaults
+to `backend/venv/bin/python`; set `SECOND_BRAIN_PYTHON` to override it.
+
+The IPC entry point is `backend.server.desktop`. Browser HTTP delivery stays
+on `backend.server.http`, and file watching stays on `backend.fileTrack.main`; run those
+separately when collecting data. [Desktop setup and protocol](desktop/README.md).
 
 ## Local AI
 
@@ -164,3 +183,17 @@ npm test --prefix browser_extension
 Backend integration tests use the local BGE model and temporary databases/indexes.
 [Implementation notes](md_files/04_PARSER_RETRIEVAL_MOVES.md) explain the integration
 with Recep's code and the metadata-only retrieval design.
+
+## Experimental activity classification
+
+Collectors save shared observations; run the single classifier worker separately:
+
+```bash
+backend/venv/bin/python -m backend.activity.main
+backend/venv/bin/python -m backend.activity.main --test-file backend/activity/examples/classification.json
+```
+
+The experimental ModernBERT INT8 ONNX classifier uses context names/descriptions,
+not the generative LLM. Weak/ambiguous activities remain unassigned. Test mode
+prints scores and evaluation without writing user history. Setup, thresholds and
+future work: [activity classification](md_files/09_ACTIVITY_CLASSIFICATION.md).

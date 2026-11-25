@@ -9,14 +9,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
 
-from backend.browser.schema import BrowserCapture
-from backend.browser.storage import save_capture
+from backend.activity.browser.schema import BrowserCapture
+from backend.activity.browser.storage import save_capture
 from backend.database.main import (
     Activity, BrowserReceipt, BrowserResource, Context, File, Project, Segment,
     VirtualFolder, VirtualFolderFile, initialize_database,
 )
 from backend.database.projects import find_project_id, register_project
-from backend.server import create_app
+from backend.server.http import create_app
 
 
 def capture(**changes) -> dict:

@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 
 import pyatspi
 
+from backend.activity.model import Activity
+from backend.activity.intake import publish
+
 
 def handle_event(event):
     # Focus state changes include both gaining and losing focus.
@@ -25,6 +28,9 @@ def handle_event(event):
         }
 
         print(json.dumps(record, ensure_ascii=False), flush=True)
+        publish(Activity(source="desktop", timestamp=datetime.fromisoformat(record["occurredAt"]),
+                         event_type=record["type"], application=record["application"],
+                         title=record["name"], payload=record))
 
     except Exception as exc:
         # An element can disappear before we finish inspecting it.

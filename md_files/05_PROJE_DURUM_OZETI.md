@@ -257,7 +257,7 @@ kullanır; manuel adımlar ilgili adapter'ın `TESTING.md` dosyasındadır.
 | Otomatik sanal klasör ve link üretimi | İlgili dosyaları gruplamak/bağlamak | İndeksleme planının 11. adımı ve LLM öneri doğrulama/kaydetme |
 | Tam RAG ve yerel LLM | Bulunan kaynaklardan cevap yazdırmak | Context builder, LLM/Ollama bağlantısı ve cevap akışı |
 | Bilgi grafı ve hibrit sorgu | Varlık/ilişki/aktiviteyle birlikte aramak | Entity extraction, graph, query router; `links` tablosu tek başına bu sistem değil |
-| İşletim sistemi aktivitesi | Aktif pencere ve çalışma sürelerini izlemek | `backend/activity_access/main.py` boş; Focus Span ve aktivite kaydı yok |
+| İşletim sistemi aktivitesi | Aktif pencere ve çalışma sürelerini izlemek | `backend/activity/desktop/main.py` boş; Focus Span ve aktivite kaydı yok |
 | Masaüstü/UI entegrasyonu | Terminal yerine uygulama kullanmak | Bu dalda Tauri/React arayüzü ve FastAPI uygulaması yok |
 | YouTube video sayfası | Video açıkken de kaydetme izlemek | Ana sayfa dışındaki ikinci aşama ertelendi |
 | Çoklu izleme kökü | Birden fazla kullanıcı klasörü seçmek | Mevcut tek `core` kökü dışında roots kayıt/ayar sistemi yok |

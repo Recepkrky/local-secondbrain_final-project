@@ -11,7 +11,7 @@ Yedi adapter ortak kaydı konsola yazdıktan sonra `SecondBrainEvents.sendEvent(
 `transport.js` aynı kaydı değiştirmeden ayarlardaki endpoint'e JSON POST eder.
 Backend `{ok: true, id: ...}` ile aynı capture ID'sini onaylamadan kayıt silinmez.
 
-`python -m backend.server`, varsayılan `127.0.0.1:8000` üzerinde FastAPI/Uvicorn
+`python -m backend.server.http`, varsayılan `127.0.0.1:8000` üzerinde FastAPI/Uvicorn
 başlatır. Port `SECOND_BRAIN_PORT` ile değiştirilebilir. Eklenti seçeneklerinde
 `http://127.0.0.1:8000/events` kaydedilir. Endpoint boşsa kayıtlar kuyrukta bekler.
 Yeni kayıt, worker başlangıcı veya ayar değişikliği teslimi tetikler. Bir dakikalık

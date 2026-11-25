@@ -9,8 +9,8 @@ from starlette.responses import Response
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from backend.browser.schema import BrowserCapture
-from backend.browser.storage import DeliveryConflict, save_capture
+from backend.activity.browser.schema import BrowserCapture
+from backend.activity.browser.storage import DeliveryConflict, save_capture
 from backend.database.main import initialize_database, session
 
 
@@ -55,7 +55,11 @@ def create_app(sessions: sessionmaker[Session] = session) -> FastAPI:
 app = create_app()
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("SECOND_BRAIN_PORT", "8000")))
+
+
+if __name__ == "__main__":
+    main()

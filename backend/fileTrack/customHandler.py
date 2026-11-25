@@ -10,6 +10,9 @@ if not __package__:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from backend.activity.model import Activity
+from backend.activity.intake import publish
+
 from backend.fileTrack.pipeline import FilePipeline, is_supported_file
 
 
@@ -143,6 +146,10 @@ class customHandler(FileSystemEventHandler):
         if info["status"] == "retry":
             self.dispatch(FileCreatedEvent(event.src_path))
 
+        try:
+            publish(Activity(source="file", event_type=event.event_type, path=str(event.src_path), payload=info), sessions=self.pipeline.sessions)
+        except Exception as error:
+            print(f"Activity notification failed: {error}", flush=True)
         print(info, flush=True)
         return info
 
@@ -157,6 +164,10 @@ class customHandler(FileSystemEventHandler):
         info: dict[str, Any] = self.pipeline.move(Path(event.src_path), Path(event.dest_path))
         if info["status"] == "retry":
             self.dispatch(event)
+        try:
+            publish(Activity(source="file", event_type=event.event_type, path=str(event.src_path), payload=info), sessions=self.pipeline.sessions)
+        except Exception as error:
+            print(f"Activity notification failed: {error}", flush=True)
         print(info, flush=True)
         return info
 
@@ -169,5 +180,9 @@ class customHandler(FileSystemEventHandler):
         if info["status"] == "retry":
             self.dispatch(FileCreatedEvent(event.src_path))
 
+        try:
+            publish(Activity(source="file", event_type=event.event_type, path=str(event.src_path), payload=info), sessions=self.pipeline.sessions)
+        except Exception as error:
+            print(f"Activity notification failed: {error}", flush=True)
         print(info, flush=True)
         return info

@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import BrowserReceipt, BrowserResource, session, utcnow
 from .schema import BrowserCapture
+from backend.activity.model import Activity
+from backend.activity.intake import insert_activity
 
 
 class DeliveryConflict(ValueError):
@@ -51,6 +53,9 @@ def save_capture(capture: BrowserCapture, sessions: sessionmaker[Session] = sess
                     resource.data = capture.data
                     resource.updated_at = utcnow()
                 database.flush()
+                insert_activity(database, Activity(id=capture.id, timestamp=occurred_at, source="browser",
+                    event_type=capture.type, title=capture.title, url=capture.url, payload=payload),
+                    browser_resource_id=resource.id)
                 database.add(BrowserReceipt(event_id=capture.id, payload_hash=digest, resource_id=resource.id))
                 result = {"ok": True, "id": capture.id, "resourceId": resource.id,
                           "duplicate": False, "updated": updated}
