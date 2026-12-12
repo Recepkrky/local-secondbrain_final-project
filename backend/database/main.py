@@ -1,6 +1,8 @@
 from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
+import sqlite3
 
 import sqlalchemy as alchemy
 from sqlalchemy.orm import Mapped, Session, sessionmaker, mapped_column, declarative_base
@@ -9,6 +11,12 @@ DATABASE_PATH: Path = Path(__file__).resolve().parents[2] / "my_database.db"
 engine: alchemy.Engine = alchemy.create_engine(f"sqlite:///{DATABASE_PATH}")
 
 session: sessionmaker[Session] = sessionmaker(bind=engine)
+
+@alchemy.event.listens_for(alchemy.Engine, "connect")
+def enable_sqlite_foreign_keys(connection: Any, record: Any) -> None:
+    if isinstance(connection, sqlite3.Connection):
+        connection.execute("PRAGMA foreign_keys=ON")
+
 
 Base = declarative_base()
 
@@ -105,16 +113,6 @@ class BrowserResource(Base):
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
-class BrowserReceipt(Base):
-    __tablename__: str = "browser_receipts"
-
-    # Retain delivery IDs even after an item receives a newer snapshot.
-    event_id: Mapped[str] = mapped_column(primary_key=True)
-    payload_hash: Mapped[str]
-    resource_id: Mapped[int] = mapped_column(alchemy.ForeignKey("browser_resources.id"))
-    received_at: Mapped[datetime] = mapped_column(default=utcnow)
-
-
 class Context(Base):
     __tablename__: str = "contexts"
 
@@ -129,87 +127,108 @@ class Context(Base):
 
 
 class Segment(Base):
-    __tablename__: str = "segments"
+    __tablename__ = "segments"
+    __table_args__ = (
+        alchemy.UniqueConstraint("id", "context_id"),
+        alchemy.CheckConstraint("status IN ('active','suspended','closed')"),
+        alchemy.CheckConstraint("ended_at IS NULL OR ended_at >= started_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     context_id: Mapped[int] = mapped_column(alchemy.ForeignKey("contexts.id"), index=True)
-    started_at: Mapped[datetime]
-    ended_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    started_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(default="active", server_default="active")
     summary: Mapped[str | None] = mapped_column(nullable=True)
     decisions: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
-    resources: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
     unfinished_work: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
 
 
-class Activity(Base):
-    __tablename__: str = "activities"
+class AssignmentFields:
+    context_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("contexts.id"), nullable=True, index=True)
+    segment_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("segments.id", ondelete="SET NULL"), nullable=True, index=True)
+    assignment_status: Mapped[str] = mapped_column(default="pending", server_default="pending", index=True)
+    assignment_reason: Mapped[str | None] = mapped_column(nullable=True)
+    assignment_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
+    assignment_method: Mapped[str | None] = mapped_column(nullable=True)
+    assigned_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    assignment_error: Mapped[str | None] = mapped_column(nullable=True)
+    assignment_model: Mapped[str | None] = mapped_column(nullable=True)
+    assignment_revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
-    id: Mapped[int] = mapped_column(primary_key=True)
-    capture_id: Mapped[str | None] = mapped_column(unique=True, nullable=True)
-    source: Mapped[str | None] = mapped_column(nullable=True)
-    context_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("contexts.id"), nullable=True)
-    classification_status: Mapped[str] = mapped_column(default="pending")
-    classification_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
-    classification_error: Mapped[str | None] = mapped_column(nullable=True)
-    occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
-    type: Mapped[str]
-    application: Mapped[str | None] = mapped_column(nullable=True)
-    role: Mapped[str | None] = mapped_column(nullable=True)
-    name: Mapped[str | None] = mapped_column(nullable=True)
-    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
-    segment_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("segments.id"), nullable=True)
-    file_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("files.id"), nullable=True)
-    browser_resource_id: Mapped[int | None] = mapped_column(
-        alchemy.ForeignKey("browser_resources.id"), nullable=True
+
+def assignment_constraints() -> tuple[Any, ...]:
+    return (
+        alchemy.CheckConstraint("assignment_status IN ('pending','processing','assigned','unassigned','error')"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('classifier','rule','user')"),
+        alchemy.CheckConstraint("segment_id IS NULL OR context_id IS NOT NULL"),
+        alchemy.CheckConstraint("assignment_status != 'assigned' OR context_id IS NOT NULL"),
+        alchemy.CheckConstraint("assignment_status != 'unassigned' OR context_id IS NULL"),
+        alchemy.CheckConstraint("assignment_revision >= 0"),
+        alchemy.ForeignKeyConstraint(["segment_id", "context_id"], ["segments.id", "segments.context_id"]),
     )
 
 
+class DesktopActivity(AssignmentFields, Base):
+    __tablename__ = "desktop_activities"
+    __table_args__ = (*assignment_constraints(), alchemy.CheckConstraint("ended_at IS NULL OR ended_at >= started_at"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    capture_id: Mapped[str] = mapped_column(unique=True, default=lambda: str(uuid4()))
+    platform: Mapped[str] = mapped_column(default="unknown")
+    application: Mapped[str | None] = mapped_column(nullable=True)
+    window_title: Mapped[str | None] = mapped_column(nullable=True, index=True)
+    file_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("files.id", ondelete="SET NULL"), nullable=True, index=True)
+    type: Mapped[str]
+    started_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
+    ended_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
+
+
+class FileEvent(AssignmentFields, Base):
+    __tablename__ = "file_events"
+    __table_args__ = assignment_constraints()
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    capture_id: Mapped[str] = mapped_column(unique=True, default=lambda: str(uuid4()))
+    file_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("files.id", ondelete="SET NULL"), nullable=True, index=True)
+    type: Mapped[str]
+    occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
+    path: Mapped[str]
+    old_path: Mapped[str | None] = mapped_column(nullable=True)
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
+
+
+class BrowserCaptureRecord(AssignmentFields, Base):
+    __tablename__ = "browser_captures"
+    __table_args__ = assignment_constraints()
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    resource_id: Mapped[int] = mapped_column(alchemy.ForeignKey("browser_resources.id"), index=True)
+    occurred_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
+    received_at: Mapped[datetime] = mapped_column(default=utcnow)
+    payload_hash: Mapped[str]
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
+
+
+class MediaSpanRecord(Base):
+    __tablename__ = "media_spans"
+    __table_args__ = (alchemy.CheckConstraint("ended_at >= started_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    segment_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("segments.id", ondelete="SET NULL"), nullable=True, index=True)
+    platform: Mapped[str]
+    application: Mapped[str]
+    title: Mapped[str | None] = mapped_column(nullable=True)
+    artist: Mapped[str | None] = mapped_column(nullable=True)
+    started_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
+    ended_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True))
+    data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
+
+
 def initialize_database(database_engine: alchemy.Engine = engine) -> None:
-    with database_engine.begin() as connection:
-        # The HTTP receiver and watcher may start together.
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
-        tables = set(alchemy.inspect(connection).get_table_names())
-        renames = (("folders", "virtualfolders"), ("folder_files", "virtualfolderfiles"))
-        for old, new in renames:
-            if old in tables and new in tables:
-                raise RuntimeError(f"Both {old} and {new} exist; refusing an ambiguous migration")
-        for old, new in renames:
-            if old in tables:
-                connection.exec_driver_sql(f'ALTER TABLE "{old}" RENAME TO "{new}"')
-
-        Base.metadata.create_all(connection)
-        columns = {column["name"] for column in alchemy.inspect(connection).get_columns("files")}
-        for name, definition in {
-            "index_status": "VARCHAR NOT NULL DEFAULT 'pending'", "last_error": "VARCHAR",
-            "project_id": "INTEGER REFERENCES projects(id)",
-        }.items():
-            if name not in columns:
-                connection.exec_driver_sql(f"ALTER TABLE files ADD COLUMN {name} {definition}")
-
-        chunk_columns = {column["name"] for column in alchemy.inspect(connection).get_columns("chunks")}
-        for name, definition in {
-            "page": "INTEGER", "heading": "VARCHAR", "section_index": "INTEGER",
-            "start_char": "INTEGER", "end_char": "INTEGER",
-        }.items():
-            if name not in chunk_columns:
-                connection.exec_driver_sql(f"ALTER TABLE chunks ADD COLUMN {name} {definition}")
-
-        activity_columns = {c["name"] for c in alchemy.inspect(connection).get_columns("activities")}
-        for name, definition in {
-            "capture_id": "VARCHAR", "source": "VARCHAR", "context_id": "INTEGER REFERENCES contexts(id)",
-            "classification_status": "VARCHAR NOT NULL DEFAULT 'pending'",
-            "classification_scores": "JSON NOT NULL DEFAULT '[]'", "classification_error": "VARCHAR",
-        }.items():
-            if name not in activity_columns:
-                connection.exec_driver_sql(f"ALTER TABLE activities ADD COLUMN {name} {definition}")
-        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_activity_capture_id ON activities(capture_id)")
-
-        # Old chunks need source offsets before retrieval can safely show text.
-        connection.exec_driver_sql(
-            "UPDATE files SET index_status = 'pending' WHERE index_status = 'indexed' "
-            "AND id IN (SELECT file_id FROM chunks WHERE section_index IS NULL "
-            "OR start_char IS NULL OR end_char IS NULL)"
-        )
+    from .migrations import migrate
+    migrate(database_engine)
 
 
 if __name__ == "__main__":
