@@ -86,7 +86,10 @@
         mainType: "event", adapter: "gmail", type: "email_send_clicked", data: payload,
       });
       const settings = await SecondBrainEvents.getSettings();
-      if (settings.adapters.gmail) console.log("[Second Brain][Gmail] Send clicked", record);
+      if (settings.adapters.gmail) {
+        console.log("[Second Brain][Gmail] Send clicked", record);
+        await SecondBrainEvents.sendEvent(record);
+      }
     } catch (error) {
       SecondBrainLogger.warn("[Gmail] Cannot read settings. Reload the extension and this tab.", error.message);
     }
@@ -149,6 +152,7 @@
         });
         if (document.hidden || location.hash.split("?")[0] !== currentRoute) return;
         console.log("[Second Brain][Gmail] Email viewed", record);
+        await SecondBrainEvents.sendEvent(record);
         viewed.add(payload.messageId);
       }
     } catch (error) {

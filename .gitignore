@@ -19,6 +19,7 @@ backend/embedding/indexes/
 backend/fileTrack/core/
 backend/fileTrack/dump/
 *.safetensors
+*.gguf
 *.faiss
 *.db
 *.db-journal
@@ -39,3 +40,12 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# Personal AI-assistant setup (skills, hooks, worktrees); each developer keeps their own
+.agent/
+.agents/
+.gemini/
+.codex/
+.claude/
+
+.activity-classifier.lock

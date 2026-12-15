@@ -11,6 +11,7 @@ if not __package__:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from backend.activity.intake import record_file_event
 from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_supported_file
 
 
@@ -24,8 +25,9 @@ class customHandler(FileSystemEventHandler):
 
         self.buffer_seconds: float = buffer_seconds
         self.pipeline: FilePipeline = pipeline or FilePipeline()
-        # Receives each processed file's result; the stdin/stdout server records and forwards it.
-        self.on_result: Callable[[dict[str, Any]], None] = on_result or (lambda info: print(info, flush=True))
+        # Receives each processed file's result. The stdin/stdout server records and forwards
+        # it; on its own (python -m backend.fileTrack.main) the watcher records and prints it.
+        self.on_result: Callable[[dict[str, Any]], None] = on_result or self.record_and_print
         self.buffer: list[FileSystemEvent] = []
 
         self._lock: LockType = Lock()
@@ -34,6 +36,14 @@ class customHandler(FileSystemEventHandler):
         self._timer: Timer | None = None
         self._generation: int = 0
         self._closed: bool = False
+
+
+    def record_and_print(self, info: dict[str, Any]) -> None:
+        try:
+            record_file_event(self.pipeline.sessions, info)
+        except Exception as error:
+            print(f"Could not record the file event: {error}", flush=True)
+        print(info, flush=True)
 
 
     def dispatch(self, event: FileSystemEvent) -> None:

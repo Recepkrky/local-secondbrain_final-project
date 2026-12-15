@@ -63,6 +63,7 @@
       if (!settings.adapters.youtube) return;
 
       console.log("[Second Brain][YouTube] Video saved", record);
+      await SecondBrainEvents.sendEvent(record);
     } catch (error) {
       SecondBrainLogger.warn("YouTube settings could not be read. Reload the tab after reloading the extension.", error.message);
     }

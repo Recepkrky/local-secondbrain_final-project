@@ -1,3 +1,5 @@
+> HTTP teslimi eklendi: bu belgedeki konsol kontrollerine ek olarak kayıtlar kalıcı kuyruğa gönderilir. Sunucuyu başlatıp endpoint ayarlamak için [entegrasyon notlarına](../../../md_files/07_BROWSER_HTTP_DATABASE_AI.md) bakın. Eski “console-only / transport yok” ifadeleri önceki test aşamasına aittir.
+
 # Trello board adapter'ı
 
 Görüntülenen board, JSON export üzerinden **tek item** olarak alınır ve Trello
@@ -111,4 +113,4 @@ Açık gerçek board'un export'u HTTP 200 döndürdü; aynı normalizer ile dör
 ve dokuz kart doğrulandı. Gerçek board'a hiçbir yazma işlemi yapılmadı.
 
 Kaynak: [Trello JSON export](https://support.atlassian.com/trello/docs/exporting-data-from-trello).
-Ortak kimlik kuralları: [ITEM_EVENT_SCHEMA.md](../../../md_files/ITEM_EVENT_SCHEMA.md).
+Ortak kimlik kuralları: [03_ITEM_EVENT_SCHEMA.md](../../../md_files/03_ITEM_EVENT_SCHEMA.md).

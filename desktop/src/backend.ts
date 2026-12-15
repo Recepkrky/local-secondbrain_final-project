@@ -20,6 +20,7 @@ export interface ComponentStatus {
 export interface Status {
   files: Record<string, number>;
   chunks: number;
+  browserResources: number; // pages and items captured by the browser extension
   watching: ComponentStatus;
   tracking: ComponentStatus;
   media: ComponentStatus;
@@ -40,6 +41,7 @@ export interface FocusSpan {
   app_id: string | null;
   window_title: string | null;
   document_path: string | null;
+  file_id: number | null; // the indexed file the window showed, if any
   started_at: string;
   ended_at: string;
   duration_seconds: number;
@@ -79,6 +81,7 @@ export interface IndexedFile {
   path: string;
   name: string;
   status: string; // indexed, pending or failed
+  project_id: number | null;
   chunks: number;
   error: string | null;
   size: number | null; // null if the file is gone
@@ -95,6 +98,21 @@ export interface NowPlaying {
   track_id: string | null;
   started_at: string;
   seconds: number; // played so far
+}
+
+/** A page or item captured by the browser extension (browser.recent). Times are UTC with "Z". */
+export interface BrowserResource {
+  resourceId: number;
+  schemaVersion: number;
+  id: string;
+  itemId: string | null;
+  mainType: "item" | "event";
+  adapter: string;
+  type: string;
+  occurredAt: string;
+  url: string;
+  title: string;
+  data: Record<string, unknown>;
 }
 
 export type BackendEvent =
@@ -127,5 +145,6 @@ export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.rec
 export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
 export const nowPlaying = () => request<{ playing: NowPlaying[]; media: ComponentStatus }>("media.now");
 export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", { limit });
+export const recentBrowser = (limit = 20) => request<BrowserResource[]>("browser.recent", { limit });
 export const pauseTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.pause");
 export const resumeTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.resume");

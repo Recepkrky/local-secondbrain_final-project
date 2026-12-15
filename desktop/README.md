@@ -1,42 +1,50 @@
 # Desktop app (Tauri + React + TypeScript)
 
-The UI is still the create-tauri-app template. What is wired up is the connection to the
-Python backend: Rust starts `python -m backend.server.main` as a child process and talks
-to it with JSON lines over stdin/stdout (protocol: [backend/server/README.md](../backend/server/README.md)).
+Rust starts `python -m backend.server.main` as a child process and talks to it with
+JSON lines over stdin/stdout (protocol: [backend/server/README.md](../backend/server/README.md)).
+The page is still a simple status screen; the backend runs the file watcher, activity
+tracking and media tracking itself, so no separate terminal is needed.
 
 ```
 React (src/)  ──invoke("backend_request")──▶  Rust (src-tauri/src/backend.rs)  ──stdin──▶  Python
               ◀──"backend-event" events────                                  ◀─stdout──
 ```
 
+The browser extension's HTTP receiver is separate: start `python -m backend.server` when
+you want to capture pages.
+
 ## Run
 
-Needs Rust (rustup), Node.js and the backend's environment (`backend/.venv`, see the
-root README).
+Needs Rust (rustup), Node.js, Tauri's platform prerequisites and the backend's environment
+(see the root README). On Ubuntu, the native build uses the GTK 3 and WebKitGTK 4.1
+development libraries.
 
 ```bash
 cd desktop
-npm install
+npm ci
 npm run tauri dev
 ```
 
-The backend's log (stderr) appears in this terminal. Closing the window closes the
-backend's stdin; it saves the open focus span and pending file results, and is killed if
-it is still running after 10 seconds.
+Click **Get backend status**: the page shows the counts returned by the Python process, or
+the protocol error code. The backend's log (stderr) appears in this terminal. Closing the
+window closes the backend's stdin; it finishes accepted requests, saves the open focus span
+and pending file results, and is killed if it is still running after 10 seconds.
 
 Environment variables for development:
 
 | Variable | Default |
 | --- | --- |
 | `SECOND_BRAIN_ROOT` | the repository root (two folders above `src-tauri`) |
-| `SECOND_BRAIN_PYTHON` | `backend/.venv/bin/python` (`Scripts\python.exe` on Windows) |
-| `SECOND_BRAIN_SERVER_ARGS` | extra server options, e.g. `--no-tracking` |
+| `SECOND_BRAIN_PYTHON` | `backend/.venv/bin/python`, else `backend/venv/bin/python` (`Scripts\python.exe` on Windows) |
+| `SECOND_BRAIN_SERVER_ARGS` | extra server options, e.g. `--no-tracking` or `--database /tmp/test.db` |
 
-A packaged build will need its own Python; that is not set up yet.
+A packaged build will need its own Python and models; that is not set up yet.
 
 ## Calling the backend from the UI
 
-`src/backend.ts` wraps the calls with types:
+`src/backend.ts` wraps the calls with types: `status()`, `search()`, `listFiles()`,
+`recentFiles()`, `recentActivity()`, `recentMedia()`, `nowPlaying()`, `recentBrowser()`,
+`pauseTracking()`, `resumeTracking()` and the generic `request<T>()`.
 
 ```ts
 import { onBackendEvent, search, status } from "./backend";
@@ -55,6 +63,10 @@ Every call rejects with `{code, message}`: the backend's error codes, or `timeou
 ## Tests
 
 ```bash
-cd desktop/src-tauri
-cargo test    # response matching, process exit, and a real index + search run
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml --test backend --locked
 ```
+
+The Rust tests cover response matching, errors, process exit, timeout recovery, a status
+and shutdown run of the real backend, and a real index + search run (needs the local BGE
+model).

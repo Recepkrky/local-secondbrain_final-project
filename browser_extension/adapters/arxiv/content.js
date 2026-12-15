@@ -52,6 +52,7 @@
       });
       if (document.hidden || paperContext()?.url !== context.url) return;
       console.log("[Second Brain][arXiv] Paper viewed", record);
+      await SecondBrainEvents.sendEvent(record);
       captured = true;
     } catch (error) {
       if (paperContext()?.url === context.url) captured = true;

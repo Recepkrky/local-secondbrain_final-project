@@ -1,3 +1,5 @@
+> HTTP teslimi eklendi: bu belgedeki konsol kontrollerine ek olarak kayıtlar kalıcı kuyruğa gönderilir. Sunucuyu başlatıp endpoint ayarlamak için [entegrasyon notlarına](../../../md_files/07_BROWSER_HTTP_DATABASE_AI.md) bakın. Eski “console-only / transport yok” ifadeleri önceki test aşamasına aittir.
+
 # Google Docs adapter'ı
 
 Doküman görüntülenirken başlık ve **kaydedilmiş düz metin** Google Docs sekmesinin
@@ -110,5 +112,5 @@ Gmail ve YouTube Chrome kontrolleri de aynı testte geçmiştir.
 
 
 Güncel ortak kayıt formatı ve stabil kimlik kuralları:
-[ITEM_EVENT_SCHEMA.md](../../../md_files/ITEM_EVENT_SCHEMA.md).
+[03_ITEM_EVENT_SCHEMA.md](../../../md_files/03_ITEM_EVENT_SCHEMA.md).
 Siteye özel alanlar artık ortak kaydın `data` alanındadır.

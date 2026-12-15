@@ -93,6 +93,7 @@
       });
       if (document.hidden || articleContext()?.key !== context.key || isBlocked()) return;
       console.log("[Second Brain][Medium] Article viewed", record);
+      await SecondBrainEvents.sendEvent(record);
       captured = true;
     } catch (error) {
       captured = true;

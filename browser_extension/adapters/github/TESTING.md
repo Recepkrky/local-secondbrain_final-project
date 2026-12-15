@@ -1,3 +1,5 @@
+> HTTP teslimi eklendi: bu belgedeki konsol kontrollerine ek olarak kayıtlar kalıcı kuyruğa gönderilir. Sunucuyu başlatıp endpoint ayarlamak için [entegrasyon notlarına](../../../md_files/07_BROWSER_HTTP_DATABASE_AI.md) bakın. Eski “console-only / transport yok” ifadeleri önceki test aşamasına aittir.
+
 # GitHub README adapter'ı
 
 Repository ana sayfasındaki GitHub tarafından render edilen README, tek
@@ -97,4 +99,4 @@ Açık `Alishahryar1/free-claude-code` sayfasında aynı helper ile repository I
 `1144520675` ve 8.241 karakter README metni doğrulandı. Bu doğrulama sayfaya
 veya repository'ye yazma işlemi yapmaz.
 
-Ortak kimlik kuralları: [ITEM_EVENT_SCHEMA.md](../../../md_files/ITEM_EVENT_SCHEMA.md).
+Ortak kimlik kuralları: [03_ITEM_EVENT_SCHEMA.md](../../../md_files/03_ITEM_EVENT_SCHEMA.md).

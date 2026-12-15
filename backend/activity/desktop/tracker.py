@@ -1,6 +1,6 @@
 """Track the window in front and print one focus span per stretch of work.
 
-Run from the project root:  python -m backend.activity_access.main
+Run from the project root:  python -m backend.activity.desktop.tracker
 
 A platform module provides PLATFORM and four functions, called about once a second:
 get_focus() -> Focus | None, idle_seconds() -> float, is_locked() -> bool and
@@ -15,20 +15,23 @@ from datetime import datetime
 from threading import Event
 from types import ModuleType
 
-from backend.activity_access.spans import (
+from backend.activity.desktop.spans import (
     IDLE_SECONDS, MIN_SPAN_SECONDS, POLL_SECONDS, Focus, FocusSpan, SpanBuilder,
 )
 
 
 def load_source() -> ModuleType:
     if sys.platform == "darwin":
-        from backend.activity_access import macos
+        from backend.activity.desktop import macos
         return macos
     if sys.platform.startswith("linux"):
         try:
-            from backend.activity_access import linux
+            from backend.activity.desktop import linux
         except ImportError as error:
-            raise SystemExit(f"Linux activity tracking is not available yet (backend/activity_access/linux.py): {error}")
+            raise SystemExit(
+                "Focus spans are not available on Linux yet (backend/activity/desktop/linux.py); "
+                f"the AT-SPI collector records window events: python -m backend.activity.desktop.main ({error})"
+            )
         return linux
     raise SystemExit(f"Activity tracking is not supported on {sys.platform}")
 

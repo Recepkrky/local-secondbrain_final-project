@@ -13,7 +13,7 @@ import sys
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread
 from typing import Any, TextIO
@@ -21,10 +21,10 @@ from typing import Any, TextIO
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.activity_access.main import ActivityTracker, load_source
-from backend.activity_access.media import MediaSpan, MediaTracker, parse_player_info
-from backend.activity_access.spans import FocusSpan
-from backend.database.main import DATABASE_PATH, Chunk, File, initialize_database
+from backend.activity.desktop.tracker import ActivityTracker, load_source
+from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player_info
+from backend.activity.desktop.spans import FocusSpan
+from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
 from backend.server.history import (
     record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
 )
@@ -119,7 +119,7 @@ def indexed_file(file: File, chunks: int) -> dict[str, Any]:
         stat = None
     return {
         "id": file.id, "path": file.path, "name": Path(file.path).name, "status": file.index_status,
-        "chunks": chunks, "error": file.last_error,
+        "project_id": file.project_id, "chunks": chunks, "error": file.last_error,
         "size": stat.st_size if stat else None,
         "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
         if stat else None,
@@ -171,7 +171,7 @@ class Watcher:
 
 
 class Tracking:
-    """Activity tracking (backend/activity_access) on its own thread."""
+    """Activity tracking (backend/activity/desktop) on its own thread."""
 
     def __init__(self, on_span: Callable[[FocusSpan], None]) -> None:
         self.state: str = "unavailable"
@@ -231,7 +231,7 @@ class Tracking:
 
 
 class Media:
-    """Media spans (backend/activity_access/media.py): what Spotify or Music plays.
+    """Media spans (backend/activity/desktop/media.py): what Spotify or Music plays.
 
     macOS delivers the players' announcements only on the main thread, so the server's
     main thread calls pump() while it waits; start() and detach() run there too.
@@ -248,7 +248,7 @@ class Media:
             self.reason = "media tracking is only written for macOS so far"
             return
         try:
-            from backend.activity_access import media_macos
+            from backend.activity.desktop import media_macos
         except ImportError as error:
             self.reason = str(error)
             return
@@ -328,6 +328,7 @@ class Server:
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
             "media.now": self.media_now,
+            "browser.recent": self.recent_browser,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "tracking.pause": self.pause_tracking,
@@ -451,16 +452,17 @@ class Server:
                 )
             }
             chunks: int = database.scalar(select(func.count()).select_from(Chunk)) or 0
-        return {"files": files, "chunks": chunks, **self.components()}
+            browser: int = database.scalar(select(func.count()).select_from(BrowserResource)) or 0
+        return {"files": files, "chunks": chunks, "browserResources": browser, **self.components()}
 
 
     def search(self, params: dict[str, Any]) -> dict[str, Any]:
-        if self.search_engine is None:
-            raise RequestError("unavailable", "search is not available")
         query: Any = params.get("query")
         if not isinstance(query, str) or not query.strip():
             raise RequestError("invalid_params", "query must be a non-empty string")
         k: int = count_param(params, "k", 5, MAX_RESULTS)
+        if self.search_engine is None:
+            raise RequestError("unavailable", "search is not available")
 
         # One search at a time: the engine reloads the index snapshot and keeps warnings.
         with self._search_lock:
@@ -491,6 +493,22 @@ class Server:
 
     def recent_media(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return recent_media_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
+
+
+    def recent_browser(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # Pages and items captured by the browser extension, newest first. Times keep the
+        # extension's format (UTC with milliseconds and "Z").
+        limit: int = count_param(params, "limit", 20, MAX_LIMIT)
+        with self.sessions() as database:
+            rows = database.scalars(select(BrowserResource).order_by(
+                BrowserResource.updated_at.desc(), BrowserResource.id.desc()).limit(limit))
+            return [{
+                "resourceId": row.id, "schemaVersion": row.schema_version, "id": row.event_id,
+                "itemId": row.item_id, "mainType": row.main_type, "adapter": row.adapter, "type": row.type,
+                "occurredAt": row.occurred_at.replace(tzinfo=timezone.utc)
+                    .isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "url": row.url, "title": row.title, "data": row.data,
+            } for row in rows]
 
 
     def recent_files(self, params: dict[str, Any]) -> list[dict[str, Any]]:

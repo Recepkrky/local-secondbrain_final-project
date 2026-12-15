@@ -17,8 +17,8 @@ from typing import Any
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend.activity_access.media import MediaSpan, Track
-from backend.activity_access.spans import FocusSpan
+from backend.activity.desktop.media import MediaSpan, Track
+from backend.activity.desktop.spans import FocusSpan
 from backend.database.main import Chunk, File, initialize_database
 from backend.embedding.main import MODEL_DIR
 from backend.embedding.search import SearchResult
@@ -93,7 +93,7 @@ class ServerTests(unittest.TestCase):
 
     def test_status_counts_files_and_reports_components(self) -> None:
         self.assertEqual(self.call({"id": 1, "method": "status"}), {"id": 1, "result": {
-            "files": {}, "chunks": 0, "watching": {"state": "off"}, "tracking": {"state": "off"},
+            "files": {}, "chunks": 0, "browserResources": 0, "watching": {"state": "off"}, "tracking": {"state": "off"},
             "media": {"state": "off"},
         }})
 
@@ -162,6 +162,7 @@ class ServerTests(unittest.TestCase):
                 File(id=2, path=str(on_disk), hash="h2", index_status="indexed"),
                 File(id=3, path="/gone/a.pdf", hash="h3", index_status="failed", last_error="encrypted PDF"),
             ])
+            database.flush()  # files first: chunks refer to them (foreign keys are enforced)
             database.add_all([Chunk(file_id=2, chunk_index=0), Chunk(file_id=2, chunk_index=1),
                               Chunk(file_id=1, chunk_index=0)])
 
@@ -182,6 +183,8 @@ class ServerTests(unittest.TestCase):
 
 
     def test_watcher_results_are_recorded_and_sent(self) -> None:
+        with self.sessions.begin() as database:
+            database.add(File(id=3, path="/a.txt", hash="h", index_status="indexed"))
         self.server.on_file_result({"name": "a.txt", "path": "/a.txt", "status": "unchanged", "file_id": 3})
         self.server.on_file_result({"name": "a.txt", "path": "/a.txt", "status": "indexed", "file_id": 3, "chunks": 2})
 
@@ -209,7 +212,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(recent, [event["data"]])
 
 
-    def test_older_databases_get_the_span_kind_column(self) -> None:
+    def test_older_focus_spans_move_to_desktop_activities(self) -> None:
         # focus_spans as created before idle spans existed: no "kind".
         engine = create_engine(f"sqlite:///{Path(self.temporary.name) / 'old.db'}")
         with engine.begin() as connection:
@@ -220,13 +223,18 @@ class ServerTests(unittest.TestCase):
             )
             connection.exec_driver_sql(
                 "INSERT INTO focus_spans (platform, app_name, started_at, ended_at, duration_seconds, end_reason)"
-                " VALUES ('macos', 'Preview', '2026-10-28T10:00:00+00:00', '2026-10-28T10:05:00+00:00', 300, 'switch')"
+                " VALUES ('macos', 'Preview', '2026-10-28T13:00:00+03:00', '2026-10-28T13:05:00+03:00', 300, 'switch')"
             )
         initialize_database(engine)
 
         with engine.connect() as connection:
-            self.assertEqual(connection.exec_driver_sql("SELECT app_name, kind FROM focus_spans").all(),
-                             [("Preview", "active")])
+            self.assertEqual(
+                connection.exec_driver_sql(
+                    "SELECT application, type, started_at, ended_at FROM desktop_activities").all(),
+                [("Preview", "active", "2026-10-28 10:00:00.000000", "2026-10-28 10:05:00.000000")],
+            )
+            # The original rows stay as an archive.
+            self.assertEqual(connection.exec_driver_sql("SELECT count(*) FROM legacy_focus_spans").scalar(), 1)
         engine.dispose()
 
 

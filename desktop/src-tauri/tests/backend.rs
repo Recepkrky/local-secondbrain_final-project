@@ -1,5 +1,5 @@
-//! Tests for the stdin/stdout bridge. They need the project's Python (backend/.venv, or
-//! SECOND_BRAIN_PYTHON); the real-server test also needs the local BGE model.
+//! Tests for the stdin/stdout bridge. They need the project's Python (backend/.venv or
+//! backend/venv, or SECOND_BRAIN_PYTHON); the indexing test also needs the local BGE model.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -123,4 +123,42 @@ fn indexes_and_searches_with_the_real_backend() {
     wait_for_event(&events, "backend.exited");
     assert_eq!(backend.request("status", json!({}), Duration::from_secs(1)).unwrap_err().code, "backend_exited");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn real_backend_reports_status_and_shuts_down() {
+    if python().is_none() {
+        panic!("Set SECOND_BRAIN_PYTHON to the backend interpreter");
+    }
+    let root = std::env::temp_dir().join(format!("desktop-status-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut command = server_command();
+    command.args(["--database", root.join("test.db").to_str().unwrap()]);
+    command.args(["--index-dir", root.join("indexes").to_str().unwrap()]);
+    // No watching, window tracking or media tracking while testing.
+    command.args(["--no-watch", "--no-tracking", "--no-media"]);
+    let (sender, events) = mpsc::channel();
+    let backend = Backend::spawn(command, move |message| { let _ = sender.send(message); }).expect("spawn");
+    wait_for_event(&events, "ready");
+    let status = backend.request("status", json!({}), Duration::from_secs(10)).unwrap();
+    assert_eq!(status["chunks"], 0);
+    assert_eq!(status["browserResources"], 0);
+    let files = backend.request("files.list", json!({}), Duration::from_secs(10)).unwrap();
+    assert_eq!(files["total"], 0);
+    let error = backend.request("search", json!({}), Duration::from_secs(10)).unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    backend.shutdown(Duration::from_secs(10));
+    wait_for_event(&events, "backend.exited");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn request_timeout_does_not_break_the_next_request() {
+    let python = python().expect("project Python");
+    let mut command = Command::new(python);
+    command.args(["-u", "-c", "import sys,json,time\na=json.loads(sys.stdin.readline()); time.sleep(.2); print(json.dumps({'id':a['id'],'result':{}}),flush=True)\nb=json.loads(sys.stdin.readline()); print(json.dumps({'id':b['id'],'result':{'ok':True}}),flush=True)\nsys.stdin.read()"]);
+    let backend = Backend::spawn(command, |_| {}).expect("spawn");
+    assert_eq!(backend.request("slow", json!({}), Duration::from_millis(10)).unwrap_err().code, "timeout");
+    assert_eq!(backend.request("next", json!({}), Duration::from_secs(5)).unwrap()["ok"], true);
+    backend.shutdown(Duration::from_secs(5));
 }

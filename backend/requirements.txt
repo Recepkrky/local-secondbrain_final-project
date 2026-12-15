@@ -1,15 +1,42 @@
+# Database and file watching
 SQLAlchemy>=2.0,<3
 watchdog>=6,<7
+
+# Embeddings and vector search. bge-small-en-v1.5 and the zero-shot activity
+# classifier both run on ONNX Runtime; there is no PyTorch, because PyTorch and
+# faiss-cpu each bring their own OpenMP runtime and crash together on macOS.
 numpy>=1.26,<3
 faiss-cpu>=1.8,<2
-tokenizers>=0.20,<1
-huggingface-hub>=0.23,<3
-pypdf>=6,<7
+onnxruntime>=1.20,<2
+tokenizers>=0.21,<1
+huggingface-hub>=1.0,<3
+
+# Document parsing and OCR
 PyMuPDF>=1.24,<2
 Pillow>=10,<13
 python-docx>=1.2,<2
 rapidocr>=3.4,<4
-onnxruntime>=1.20,<2
+# rapidocr's OpenCV. 5.x has macOS wheels only for macOS 15 and later, so older Macs
+# would compile it from source (an hour); 4.x has wheels from macOS 13.
+opencv-python-headless>=4.10,<5
+
+# PDF fixtures used by the backend tests
+pypdf>=6,<7
+
+# Local browser HTTP receiver
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2.8,<3
+httpx>=0.27,<1
+
+# Local CPU LLM
+llama-cpp-python>=0.3.36,<0.4
+
+# macOS activity and media tracking (Accessibility, window list, notifications)
 pyobjc-framework-Cocoa>=12,<13; sys_platform == "darwin"
 pyobjc-framework-Quartz>=12,<13; sys_platform == "darwin"
 pyobjc-framework-ApplicationServices>=12,<13; sys_platform == "darwin"
+
+# Linux activity tracking: pyatspi comes from the OS, not this pip file.
+# Ubuntu/Debian: sudo apt install python3-pyatspi
+# Use a system-Python venv with --system-site-packages for that tracker.

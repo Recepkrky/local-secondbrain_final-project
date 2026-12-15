@@ -11,7 +11,9 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import Chunk, File, FolderFile, Link, initialize_database, session
+from backend.database.main import Chunk, File, VirtualFolderFile, Link, initialize_database, session
+from backend.activity.intake import link_document
+from backend.database.projects import find_project_id
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
 from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
 from backend.parser.text import parse_markdown, parse_text
@@ -167,14 +169,19 @@ class FilePipeline:
             # Commit the file ID before model work.
             with self.sessions.begin() as database:
                 file: File | None = database.scalar(select(File).where(File.path == str(path)))
+                is_new: bool = file is None
                 if file is None:
                     file = File(path=str(path), hash=digest)
                     database.add(file)
+                file.project_id = find_project_id(database, path)
                 file.hash = digest
                 file.index_status = "processing"
                 file.last_error = None
                 database.flush()
                 file_id = file.id
+                if is_new:
+                    # Windows that showed this document before it was indexed.
+                    link_document(database, file_id, str(path))
 
 
             document: Document = read_document(path)
@@ -251,6 +258,7 @@ class FilePipeline:
         with self.sessions.begin() as database:
             file: File = database.get(File, file_id)
             file.path = str(destination)
+            file.project_id = find_project_id(database, destination)
         try:
             if hash_file(destination) != digest:
                 raise FileChanged("File changed after moving")
@@ -341,7 +349,7 @@ class FilePipeline:
 
             with self.sessions.begin() as database:
                 database.execute(delete(Chunk).where(Chunk.file_id == file_id))
-                database.execute(delete(FolderFile).where(FolderFile.file_id == file_id))
+                database.execute(delete(VirtualFolderFile).where(VirtualFolderFile.file_id == file_id))
                 database.execute(delete(Link).where(or_(Link.source_id == file_id, Link.target_id == file_id)))
                 database.execute(delete(File).where(File.id == file_id))
             return {**info, "status": "deleted"}

@@ -12,14 +12,14 @@ sınıfın dışında gösterilir; değişken ve metot adları kodla aynı bıra
 
 | Dosya | Görevi |
 | --- | --- |
-| [`backend/fileTrack/customHandler.py`](backend/fileTrack/customHandler.py) | Olayları filtreler ve buffer'a alır; tekrarları ayıklar, akışı çağırır ve yeniden denemeleri sıraya koyar. |
-| [`backend/fileTrack/main.py`](backend/fileTrack/main.py) | `dump` klasörünü alt klasörleriyle izler; mevcut dosyaları ve yarım kalan işleri sıraya alır. |
-| [`backend/fileTrack/pipeline.py`](backend/fileTrack/pipeline.py) | Kararlılık, hash, kayıt, metin çıkarma, vektör üretimi, silme ve kurtarma işlemlerini yönetir. |
-| [`backend/embedding/main.py`](backend/embedding/main.py) | BGE modelini yükler; token tabanlı parçalama, embedding ve iki FAISS indeksinin kaydını yapar. |
-| [`backend/database/main.py`](backend/database/main.py) | ORM modellerini, indeksleme durumunu ve mevcut veritabanının başlangıç hazırlığını tanımlar. |
-| [`backend/tests/test_indexing.py`](backend/tests/test_indexing.py) | Yerel BGE, geçici SQLite, gerçek FAISS ve Watchdog olaylarıyla akışı test eder. |
-| [`.gitignore`](.gitignore) | Üretilen `backend/embedding/indexes/` kayıtlarını Git dışında tutar. |
-| [`backend/embedding/README.md`](backend/embedding/README.md) | Çalıştırma komutunu ve bu belgenin bağlantısını içerir. |
+| [`backend/fileTrack/customHandler.py`](../backend/fileTrack/customHandler.py) | Olayları filtreler ve buffer'a alır; tekrarları ayıklar, akışı çağırır ve yeniden denemeleri sıraya koyar. |
+| [`backend/fileTrack/main.py`](../backend/fileTrack/main.py) | `dump` klasörünü alt klasörleriyle izler; mevcut dosyaları ve yarım kalan işleri sıraya alır. |
+| [`backend/fileTrack/pipeline.py`](../backend/fileTrack/pipeline.py) | Kararlılık, hash, kayıt, metin çıkarma, vektör üretimi, silme ve kurtarma işlemlerini yönetir. |
+| [`backend/embedding/main.py`](../backend/embedding/main.py) | BGE modelini yükler; token tabanlı parçalama, embedding ve iki FAISS indeksinin kaydını yapar. |
+| [`backend/database/main.py`](../backend/database/main.py) | ORM modellerini, indeksleme durumunu ve mevcut veritabanının başlangıç hazırlığını tanımlar. |
+| [`backend/tests/test_indexing.py`](../backend/tests/test_indexing.py) | Yerel BGE, geçici SQLite, gerçek FAISS ve Watchdog olaylarıyla akışı test eder. |
+| [`.gitignore`](../.gitignore) | Üretilen `backend/embedding/indexes/` kayıtlarını Git dışında tutar. |
+| [`backend/embedding/README.md`](../backend/embedding/README.md) | Çalıştırma komutunu ve bu belgenin bağlantısını içerir. |
 
 ## 2. Genel akış ve verinin tutulduğu yer
 

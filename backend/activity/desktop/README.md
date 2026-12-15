@@ -5,8 +5,8 @@ stretches in one window (same app, window title and document). File events tell 
 changed on disk; focus spans tell what the user actually worked on or read.
 
 ```bash
-python -m backend.activity_access.main                      # Ctrl+C stops it
-python -m backend.activity_access.main --idle-seconds 20    # shorter idle limit (default 300) for trying it out
+python -m backend.activity.desktop.tracker                      # Ctrl+C stops it
+python -m backend.activity.desktop.tracker --idle-seconds 20    # shorter idle limit (default 300) for trying it out
 ```
 
 Each finished span is printed:
@@ -93,7 +93,7 @@ spans**: one per stretch of a track playing. They are context, separate from foc
 ("listening to X while working on report.pdf").
 
 ```bash
-python -m backend.activity_access.media    # prints each announcement and each finished media span
+python -m backend.activity.desktop.media    # prints each announcement and each finished media span
 ```
 
 - Both players post a system-wide notification on every play, pause and track change

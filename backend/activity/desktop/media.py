@@ -5,7 +5,7 @@ media_macos.py), whether or not their window is in front. This module turns thos
 announcements into spans; it does not depend on the platform. Media spans are context
 ("listening to X while working on report.pdf"), separate from focus spans.
 
-Run from the project root:  python -m backend.activity_access.media
+Run from the project root:  python -m backend.activity.desktop.media
 prints every announcement, every track that starts and every finished media span
 (macOS; Ctrl+C stops it).
 """
@@ -17,7 +17,7 @@ from datetime import datetime
 from threading import Lock
 from typing import Any
 
-from backend.activity_access.main import local_now
+from backend.activity.desktop.tracker import local_now
 
 MIN_MEDIA_SECONDS: float = 3  # shorter plays are skipped tracks
 SLEEP_GAP_SECONDS: float = 15  # ticks this far apart mean the computer slept
@@ -261,7 +261,7 @@ def playing_dict(app_id: str, playing: _Playing, now: datetime) -> dict[str, Any
 def main() -> None:
     if sys.platform != "darwin":
         raise SystemExit("Media tracking is only written for macOS so far (Linux: MPRIS over D-Bus)")
-    from backend.activity_access import media_macos
+    from backend.activity.desktop import media_macos
 
     tracker: MediaTracker = MediaTracker(
         "macos", lambda span: print(span.to_dict(), flush=True), media_macos.is_running,

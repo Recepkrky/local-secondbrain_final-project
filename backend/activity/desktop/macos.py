@@ -24,7 +24,7 @@ import Quartz
 from AppKit import NSRunningApplication
 from Foundation import NSBundle
 
-from backend.activity_access.spans import Focus
+from backend.activity.desktop.spans import Focus
 
 PLATFORM: str = "macos"
 AX_TIMEOUT_SECONDS: float = 0.5  # an unresponsive app must not stall polling (the default is 6 s)

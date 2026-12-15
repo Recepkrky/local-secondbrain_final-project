@@ -8,7 +8,10 @@ Medium üzerinde erişime açık yazılar alınır; kesilmiş yazılar atlanır.
 arXiv abstract sayfalarından makale başlığı ve özeti alınır.
 Trello board JSON export'u tek item olarak alınır.
 GitHub repository ana sayfasındaki render edilmiş README tek item olarak alınır.
-`background/transport.js` de boş bırakılmıştır; backend'e istek gönderilmez.
+Kayıtlar konsola yazılır ve service worker kuyruğuna gönderilir. Python sunucusu
+`python -m backend.server.http` ile başlatılır. Seçeneklerde endpoint
+`http://127.0.0.1:8000/events` olarak kaydedilince JSON POST teslimi başlar.
+Detaylar: [HTTP ve storage entegrasyonu](../md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 
 ## Kurulum
 
@@ -18,8 +21,8 @@ GitHub repository ana sayfasındaki render edilmiş README tek item olarak alın
 4. Eklenti simgesine basarak ya da uzantı ayrıntılarından seçenekleri açın.
 
 Seçeneklerde adapter'ları açıp kapatabilir, debug loglarını etkinleştirebilir ve
-gelecekte kullanılacak yerel backend adresini kaydedebilirsiniz. Backend alanı
-opsiyoneldir; şu anda bağlantı kurulmaz. Açık site sekmelerindeki scriptleri
+yerel backend event endpoint adresini kaydedebilirsiniz. Backend alanı
+boşsa teslim durur; kayıtlar kuyrukta kalır. Açık site sekmelerindeki scriptleri
 güncellemek için sekmeyi yenileyin. Kapatılan adapter'ın yeni mesajları arka
 planda hemen reddedilir.
 
@@ -34,7 +37,7 @@ planda hemen reddedilir.
 | `shared/logger.js` | Debug anahtarıyla kontrol edilen loglar. |
 | `background/service-worker.js` | Göndereni doğrulama, ayarlar, script kaydı ve kuyruğa kabul. |
 | `background/queue.js` | Kalıcı FIFO kayıtları, kapasite kontrolü ve gelecekteki teslim/retry API'si. |
-| `background/transport.js` | Sonraki aşamaya bırakılan boş dosya. |
+| `background/transport.js` | HTTP POST, onay kontrolü ve kalıcı kuyruk üzerinden teslim. |
 | `options/` | Adapter, bağlantı, debug ayarları ve kuyruk kullanımını gösteren arayüz. |
 | `adapters/gmail/` | Gönderim tıklamasında taslak ve görünür gelen mesaj çıkarımı. |
 | `adapters/youtube/` | Ana sayfadaki playlist/Watch later eklemelerini izleme. |
@@ -49,8 +52,8 @@ planda hemen reddedilir.
 
 Tüm adapter'lar ortak formatı konsola yazdırır. `mainType` item/event türünü,
 `itemId` stabil kaynak kimliğini, `id` tek capture/gönderim kaydını belirtir.
-Detaylar: [ITEM_EVENT_SCHEMA.md](../md_files/ITEM_EVENT_SCHEMA.md).
-Python replace/add mantığı ve transport sonraki aşamadadır.
+Detaylar: [03_ITEM_EVENT_SCHEMA.md](../md_files/03_ITEM_EVENT_SCHEMA.md).
+Python item güncelleme/event ekleme mantığı ve HTTP transport uygulanmıştır.
 
 ## Olay sözleşmesi
 
@@ -127,7 +130,7 @@ mesajı tekrar yollamak için yeni event oluşturmayın; mevcut event'i saklayı
 - Veriler browser yeniden açıldığında kalır. Uzantıyı kaldırmak veya uzantı
   depolamasını elle temizlemek bunları siler.
 
-Transport sonraki aşamada bu API'leri kullanabilir:
+Transport bu kuyruk API'lerini kullanır:
 
 ```js
 const queue = createQueue(chrome.storage.local);
@@ -142,12 +145,12 @@ await queue.markFailure(entry.event.id, "Backend unavailable");
 
 `peek()` FIFO başını döndürür; retry zamanı gelmediyse `null` olur. Retry aralığı
 30 saniyeden başlayarak ikiye katlanır ve 15 dakikada sınırlandırılır. Durum
-kalıcıdır; ID değişmez. **Bu API şu anda gönderim veya zamanlayıcı çalıştırmaz.**
-Transport eklenince zamanlama ve HTTP yanıt sözleşmesi ayrıca bağlanacaktır.
+kalıcıdır; ID değişmez. Service worker bir dakikalık Chrome alarmıyla zamanı gelen retry'ları kontrol eder.
+Yeni capture, worker başlangıcı ve ayar değişikliği de teslimi tetikler.
 
-Backend teslimi alıp uzantı onayı alamadan kapanabilir. Bu yüzden gelecekteki
-backend aynı olay ID'sini ikinci kez kaydetmemelidir; uzantı teslimi ancak backend
-onayından sonra kuyruktan kaldıracaktır.
+Backend teslimi alıp uzantı onayı alamadan kapanabilir. BrowserReceipt tablosu
+aynı olay ID'sinin tekrar kaydedilmesini önler; uzantı yalnızca eşleşen onaydan
+sonra kuyruktan kaldırır. Item'lar stabil itemId ile güncellenir.
 
 ## Yeni adapter ekleme
 
@@ -175,7 +178,7 @@ Chrome API'leri bu testlerde taklit edilir.
 Manuel kontrol: uzantıyı yükleyin, seçenekleri açın, adapter/debug/yerel URL
 ayarlarını kaydedip sayfayı yeniden açın. Ayarlar korunmalı, kuyruk sayacı görünmeli
 ve service worker konsolunda başlangıç hatası olmamalıdır. YouTube kaydetme
-verileri YouTube sekmesinin konsoluna yazılır; henüz kuyruğa gönderilmez.
+verileri YouTube sekmesinin konsoluna yazılır ve kuyruğa gönderilir.
 Gmail test adımları: [Gmail TESTING.md](adapters/gmail/TESTING.md).
 Google Docs açıklaması: [Google Docs TESTING.md](adapters/google_docs/TESTING.md).
 Medium açıklaması: [Medium TESTING.md](adapters/medium/TESTING.md).

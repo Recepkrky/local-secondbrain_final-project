@@ -1,3 +1,11 @@
+# Backend servers
+
+| Entry point | What it is |
+| --- | --- |
+| `python -m backend.server.main` | **The desktop backend** (this document): stdin/stdout JSON lines; runs the watcher, activity and media tracking |
+| `python -m backend.server` (`http.py`) | The browser extension's HTTP receiver on `127.0.0.1:8000` (`SECOND_BRAIN_PORT`); runs on its own |
+| `python -m backend.server.desktop` | An earlier read-only stdin/stdout server (status, files, search, recent activity and browser items); the desktop app no longer starts it, and it is to be folded into `main.py` |
+
 # stdin/stdout backend
 
 The desktop app (`desktop/`, Tauri) starts the Python backend as a child process and
@@ -6,7 +14,7 @@ stdin (app → backend) and stdout (backend → app). There is no port and no HT
 app closes the backend's stdin, the backend stops.
 
 One process runs everything: requests, the file watcher (`backend/fileTrack`), activity
-tracking and media tracking (`backend/activity_access`). Requests are read and answered
+tracking and media tracking (`backend/activity/desktop`). Requests are read and answered
 on their own threads; on macOS the main thread runs the run loop that receives what
 Spotify and Music announce.
 
@@ -45,12 +53,13 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `watching`, `tracking`, `media` |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media` |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
 | `media.recent` | `limit` (1–500, default 20) | latest media spans (what Spotify or Music played), newest first |
+| `browser.recent` | `limit` (1–500, default 20) | latest pages and items captured by the browser extension, newest first (times in UTC with `Z`, as the extension sends them) |
 | `media.now` | — | `playing`: what plays right now, one entry per player (title, artist, album, `started_at`, `seconds` so far), empty while paused; `media` |
 | `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
 | `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
@@ -88,13 +97,13 @@ A focus span (`activity.recent`, `activity.span`):
 {"id": 12, "platform": "macos", "app_name": "Preview", "app_id": "com.apple.Preview",
  "window_title": "report.pdf – Page 3 of 12", "document_path": "/Users/me/report.pdf",
  "started_at": "2026-10-28T13:31:05+03:00", "ended_at": "2026-10-28T13:38:17+03:00",
- "duration_seconds": 432, "end_reason": "switch", "kind": "active"}
+ "duration_seconds": 432, "end_reason": "switch", "kind": "active", "file_id": 7}
 ```
 
 `kind` is `active` (input at least every 5 minutes) or `idle`: no input for 5 minutes,
 in the same window, so reading or away (the computer cannot tell). An idle span ends with
 `resume` when input comes back; the next active span starts at that moment. Rules:
-[backend/activity_access/README.md](../activity_access/README.md).
+[backend/activity/desktop/README.md](../activity/desktop/README.md).
 
 A file event (`files.recent`, `file.event`):
 
@@ -117,7 +126,7 @@ background or not.
 ```
 
 `end_reason` is `track_change`, `pause`, `stop`, `quit`, `sleep` or `shutdown`. Rules:
-[backend/activity_access/README.md](../activity_access/README.md).
+[backend/activity/desktop/README.md](../activity/desktop/README.md).
 
 Players only announce changes, so a track that was already playing when the backend
 started is unknown (no span, empty `media.now`) until the player's next announcement.
@@ -158,6 +167,10 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 ## Stored history
 
 The server records what it reports, in the same SQLite database as the index
-(`my_database.db`): file events in `file_events`, focus spans in `focus_spans`, media
-spans in `media_spans` (`backend/database/main.py`). The standalone commands
-(`fileTrack.main`, `activity_access.main`, `activity_access.media`) only print.
+(`my_database.db`, models in `backend/database/main.py`): file events in `file_events`,
+focus spans in `desktop_activities` (`type` is `active` or `idle`), media spans in
+`media_spans`. All writes go through `backend/activity/intake.py`, which stores times in UTC;
+the protocol turns them back into local time. A focus span's `file_id` is the indexed file
+its window showed; a document indexed only after it was opened is linked when it is indexed.
+The stand-alone watcher (`python -m backend.fileTrack.main`) records file events the same
+way; the stand-alone trackers (`activity.desktop.tracker`, `activity.desktop.media`) only print.

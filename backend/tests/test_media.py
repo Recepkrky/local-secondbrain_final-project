@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from backend.activity_access.media import MediaSpan, MediaTracker, Track, parse_player_info
+from backend.activity.desktop.media import MediaSpan, MediaTracker, Track, parse_player_info
 
 START: datetime = datetime(2026, 10, 29, 16, 0, tzinfo=timezone.utc)
 SONG_A: Track = Track("Song A", "Artist", "Album", "spotify:track:a")
@@ -170,7 +170,7 @@ class MediaListenerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         try:
-            from backend.activity_access import media_macos
+            from backend.activity.desktop import media_macos
         except ImportError as error:
             raise unittest.SkipTest(f"pyobjc is not installed: {error}")
         cls.media_macos = media_macos

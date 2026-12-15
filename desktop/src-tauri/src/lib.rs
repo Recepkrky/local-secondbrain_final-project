@@ -8,19 +8,14 @@ use tauri::{Emitter, Manager, RunEvent};
 
 use backend::{Backend, BackendError};
 
-// The first request can wait for the model to load; a search is usually well under a second.
+// The first search may load BGE; keep blocking work off the UI thread.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-// Time for the backend to save the open focus span and pending file results on exit.
+// Time for the backend to finish accepted requests and save the open focus span and
+// pending file results when the app exits.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// The running backend, or why it could not be started.
 struct BackendState(Result<Arc<Backend>, String>);
-
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
 
 /// Sends one request to the Python backend, e.g. `invoke("backend_request", {method: "search",
 /// params: {query: "docker"}})`, and returns its `result`; errors are `{code, message}`.
@@ -55,7 +50,7 @@ pub fn run() {
             app.manage(BackendState(backend));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![greet, backend_request])
+        .invoke_handler(tauri::generate_handler![backend_request])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

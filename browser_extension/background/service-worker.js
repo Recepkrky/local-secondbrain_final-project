@@ -3,6 +3,7 @@ import "../shared/logger.js";
 import { ADAPTERS, adapterMatchesUrl, getAdapter } from "../shared/adapters.js";
 import { SETTINGS_KEY, normalizeSettings, validateSettings } from "../shared/settings.js";
 import { createQueue } from "./queue.js";
+import { createTransport, DELIVERY_ALARM } from "./transport.js";
 
 const log = globalThis.SecondBrainLogger;
 
@@ -14,10 +15,15 @@ function fail(message, code = "INVALID_MESSAGE") {
 }
 
 
-export function createController(api, queue = createQueue(api.storage.local)) {
+export function createController(api, queue = createQueue(api.storage.local), fetchRequest = globalThis.fetch) {
   let ready;
   let settings;
   let settingsWork = Promise.resolve();
+  const transport = createTransport(queue, () => settings?.backendUrl ?? "", fetchRequest);
+
+  function kickDelivery() {
+    void transport.kick().catch((error) => log.error("Delivery failed", error.message));
+  }
 
 
   function isOptions(sender) {
@@ -63,6 +69,8 @@ export function createController(api, queue = createQueue(api.storage.local)) {
       log.setDebug(settings.debug);
       await queue.initialize();
       await syncScripts(settings);
+      if (api.alarms) await api.alarms.create(DELIVERY_ALARM, { periodInMinutes: 1 });
+      kickDelivery();
     })();
     return ready;
   }
@@ -80,6 +88,7 @@ export function createController(api, queue = createQueue(api.storage.local)) {
       }
       settings = next;
       log.setDebug(settings.debug);
+      kickDelivery();
       return { ok: true, settings: structuredClone(settings) };
     });
     settingsWork = operation.catch(() => {});
@@ -103,7 +112,7 @@ export function createController(api, queue = createQueue(api.storage.local)) {
       }
       if (message.kind === "queue:status") {
         if (!isOptions(sender)) fail("Only the options page can inspect the queue", "UNAUTHORIZED");
-        return { ok: true, queue: await queue.getStatus() };
+        return { ok: true, queue: { ...await queue.getStatus(), transportEnabled: Boolean(settings.backendUrl) } };
       }
       if (message.kind !== "adapter:event") fail("Unknown message kind");
       if (!isContent(sender)) fail("Events must come from a registered website", "UNAUTHORIZED");
@@ -119,6 +128,7 @@ export function createController(api, queue = createQueue(api.storage.local)) {
 
       const result = await queue.enqueue(event);
       log.debug("Event saved", { id: event.id, adapter: event.adapter, type: event.type, count: result.status.count });
+      kickDelivery();
       return { ok: true, id: event.id, duplicate: result.duplicate, queued: result.status.count };
     } catch (error) {
       log.warn("Message rejected", { code: error.code ?? "INVALID_MESSAGE", message: error.message });
@@ -127,7 +137,13 @@ export function createController(api, queue = createQueue(api.storage.local)) {
   }
 
 
-  return { initialize, handleMessage };
+  async function handleAlarm(alarm) {
+    if (alarm.name !== DELIVERY_ALARM) return;
+    await initialize();
+    await transport.kick();
+  }
+
+  return { initialize, handleMessage, handleAlarm };
 }
 
 
@@ -142,6 +158,8 @@ if (globalThis.chrome?.runtime?.id) {
   chrome.runtime.onInstalled.addListener(() => controller.initialize().catch((error) => log.error("Startup failed", error.message)));
   chrome.runtime.onStartup.addListener(() => controller.initialize().catch((error) => log.error("Startup failed", error.message)));
   chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
+  chrome.alarms.onAlarm.addListener((alarm) => controller.handleAlarm(alarm)
+    .catch((error) => log.error("Delivery alarm failed", error.message)));
 
   controller.initialize().catch((error) => log.error("Startup failed", error.message));
 }

@@ -135,8 +135,8 @@ impl Backend {
         pipe.write_all(line.as_bytes()).and_then(|()| pipe.flush()).map_err(|_| BackendError::exited())
     }
 
-    /// Closes the backend's stdin, which makes it save its state and exit; kills it if it
-    /// is still running after `grace`.
+    /// Closes the backend's stdin, which makes it finish accepted work, save its state and
+    /// exit; kills it if it is still running after `grace`.
     pub fn shutdown(&self, grace: Duration) {
         lock(&self.stdin).take();
         let mut child = lock(&self.child);
@@ -162,15 +162,28 @@ pub fn project_root() -> PathBuf {
     root.canonicalize().unwrap_or(root)
 }
 
-/// SECOND_BRAIN_PYTHON, or the project's virtual environment (backend/.venv).
+/// SECOND_BRAIN_PYTHON, or the project's virtual environment: backend/.venv, else backend/venv.
 pub fn python_executable(root: &Path) -> PathBuf {
     if let Some(python) = std::env::var_os("SECOND_BRAIN_PYTHON") {
         return PathBuf::from(python);
     }
-    if cfg!(windows) {
-        root.join("backend").join(".venv").join("Scripts").join("python.exe")
+    let in_venv = |name: &str| {
+        let venv = root.join("backend").join(name);
+        if cfg!(windows) {
+            venv.join("Scripts").join("python.exe")
+        } else {
+            venv.join("bin").join("python")
+        }
+    };
+    let preferred = in_venv(".venv");
+    if preferred.exists() {
+        return preferred;
+    }
+    let other = in_venv("venv");
+    if other.exists() {
+        other
     } else {
-        root.join("backend").join(".venv").join("bin").join("python")
+        preferred
     }
 }
 

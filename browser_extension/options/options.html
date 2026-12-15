@@ -39,7 +39,7 @@
         <label for="backend-url">Event endpoint URL</label>
         <input id="backend-url" name="backendUrl" type="url" maxlength="2048"
           placeholder="http://127.0.0.1:8000/events" aria-describedby="connection-help">
-        <p id="connection-help" class="help">Optional. This address is saved for future delivery; no connection is made yet. Use localhost, 127.0.0.1, or ::1.</p>
+        <p id="connection-help" class="help">Start the Python server and enter http://127.0.0.1:8000/events. Captures are posted immediately; leave blank to pause delivery and keep them queued.</p>
       </fieldset>
 
       <fieldset>
@@ -57,7 +57,7 @@
       <p id="queue-count">Loading queue…</p>
       <progress id="queue-usage" value="0" max="1" aria-label="Queue storage usage"></progress>
       <p id="queue-size" class="help"></p>
-      <p class="help">Delivery is not enabled yet. Events stay in the local queue. At capacity, existing events are kept and new events are rejected.</p>
+      <p class="help">Events remain queued until the backend acknowledges them. Failed deliveries retry automatically. At capacity, existing events are kept and new events are rejected.</p>
     </section>
 
     <script src="options.js" type="module"></script>

@@ -10,8 +10,8 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from backend.activity_access.main import ActivityTracker
-from backend.activity_access.spans import Focus, FocusSpan, SpanBuilder
+from backend.activity.desktop.tracker import ActivityTracker
+from backend.activity.desktop.spans import Focus, FocusSpan, SpanBuilder
 
 START: datetime = datetime(2026, 10, 28, 9, 0, tzinfo=timezone.utc)
 EDITOR: Focus = Focus("TextEdit", "com.apple.TextEdit", 10, "notes.md", "/Users/me/notes.md")
@@ -294,7 +294,7 @@ class MacOSSourceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         try:
-            from backend.activity_access import macos
+            from backend.activity.desktop import macos
         except ImportError as error:
             raise unittest.SkipTest(f"pyobjc is not installed: {error}")
         cls.macos = macos
