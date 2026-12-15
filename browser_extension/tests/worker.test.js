@@ -18,7 +18,8 @@ test("startup registers enabled adapters and keeps queue storage out of content 
   assert.deepEqual(api.storage.local.data[SETTINGS_KEY], defaultSettings());
   assert.equal(api.alarms.scheduled.get(DELIVERY_ALARM).periodInMinutes, 1);
   assert.deepEqual(api.registered.get("secondbrain-youtube").js,
-    ["shared/events.js", "shared/logger.js", "adapters/youtube/selectors.js", "adapters/youtube/content.js"]);
+    ["shared/events.js", "shared/logger.js", "adapters/youtube/selectors.js", "adapters/youtube/content.js",
+     "adapters/youtube/watch.js"]);
 });
 
 

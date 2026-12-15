@@ -2,6 +2,17 @@
 
 # YouTube ana sayfa adapter'ı
 
+> Watched videos are now recorded too (`watch.js`); see [Watched videos](#watched-videos-watchjs) below.
+>
+> YouTube's current "Save to..." sheet saves with one click, closes at once and does not
+> update its row, so a save is confirmed by its notification ("Saved to My list"); other
+> playlists' notifications are ignored. Clicking a playlist the video is already in removes
+> it: that is recorded as `playlist_removed` / `watch_later_removed` once "Removed from ..."
+> appears, as is "Remove from Watch later" in the card menu. "New playlist" in the sheet waits
+> up to 60 seconds for the name to be typed; YouTube confirms with "Playlist created" (no
+> name), so the name is read from the title field when "Create" is clicked. Videos by
+> several channels ("Anna Cramling and 2 more") take the first channel's name.
+
 Bu aşama yalnızca `https://www.youtube.com/` ana sayfasındaki video kartları
 üzerinden yapılan kaydetmeleri izler. Video izleme sayfası sonraki aşamadır.
 
@@ -122,3 +133,34 @@ kontrol edilmiştir; gerçek hesaba kaydetme yapan testler elle yapılmalıdır.
 Güncel ortak kayıt formatı ve stabil kimlik kuralları:
 [03_ITEM_EVENT_SCHEMA.md](../../../md_files/03_ITEM_EVENT_SCHEMA.md).
 Siteye özel alanlar artık ortak kaydın `data` alanındadır.
+
+## Watched videos (watch.js)
+
+`watch.js` records videos watched on `https://www.youtube.com/watch?v=...` pages, one
+`video_watched` item per viewing: `videoId`, `sessionId`, `videoTitle`, `channelName`,
+`videoUrl`, `durationSeconds`, `watchedSeconds`, `completed`, `startedAt`.
+
+- Watched time comes from the player: seeking, skipped stretches and ads are not counted.
+- A viewing is sent when you leave the video (another video, another page, closing the tab)
+  or it ends, if at least 30 seconds were watched. Hiding the tab sends what was watched so
+  far; watching on updates the same item.
+- Watching the same video again, later or by replaying it after it ended, is a new viewing
+  and adds a new item. Items of the same video share its `videoId`, so repeated viewings
+  can be counted.
+- The title and channel are read from the page once playback is under way; if YouTube
+  changes its markup, the title falls back to the tab title and the channel may be empty.
+
+Manual test:
+
+1. Reload the extension in `chrome://extensions`, then reload a YouTube tab.
+2. Open a video. The console shows
+   `[Second Brain][YouTube] Watch tracking loaded (videos watched for 30 s or more).`
+3. Watch for more than 30 seconds (an ad or a seek does not count), then open another video.
+   The console shows `[Second Brain][YouTube] Video watched` with the record.
+4. With the receiver running, `browser.recent {"limit": 5}` in the backend client lists it
+   (`type: "video_watched"`).
+5. Watch the same video again for more than 30 seconds and leave it: a second record with
+   the same `videoId` and a new `sessionId` appears; the first one is unchanged.
+6. Watching less than 30 seconds, home page previews, and a disabled YouTube adapter
+   send nothing.
+

@@ -2,6 +2,9 @@
 
 Manifest V3 altyapısı hazırdır. Gmail, YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
 YouTube ana sayfasındaki playlist/Watch later eklemeleri sekme konsoluna yazılır.
+On YouTube watch pages, every viewing of at least 30 seconds becomes a `video_watched` item
+(title, channel, length, seconds actually watched; seeks and ads are not counted). Watching a
+video again adds a new item; items of the same video share its `videoId`.
 Gmail gönder düğmesi tıklamaları ve görüntülenen gelen mesajlar da konsola yazılır.
 Google Docs görüntülemelerinde başlık ve kaydedilmiş metin export ile alınır.
 Medium üzerinde erişime açık yazılar alınır; kesilmiş yazılar atlanır.
@@ -40,7 +43,7 @@ planda hemen reddedilir.
 | `background/transport.js` | HTTP POST, onay kontrolü ve kalıcı kuyruk üzerinden teslim. |
 | `options/` | Adapter, bağlantı, debug ayarları ve kuyruk kullanımını gösteren arayüz. |
 | `adapters/gmail/` | Gönderim tıklamasında taslak ve görünür gelen mesaj çıkarımı. |
-| `adapters/youtube/` | Ana sayfadaki playlist/Watch later eklemelerini izleme. |
+| `adapters/youtube/` | Ana sayfadaki playlist/Watch later eklemelerini izleme; `watch.js`: watched videos on watch pages. |
 | `adapters/google_docs/` | Görüntülenen dokümanın başlığı ve kaydedilmiş düz metni. |
 | `adapters/medium/` | Erişime açık yazı metni; kayıt/üyelik duvarında capture atlama. |
 | `adapters/arxiv/` | `/abs/` sayfasından makale başlığı ve abstract çıkarımı. |

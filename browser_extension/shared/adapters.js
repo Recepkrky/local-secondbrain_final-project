@@ -11,7 +11,7 @@ export const ADAPTERS = Object.freeze([
     name: "YouTube",
     origins: ["https://www.youtube.com", "https://youtube.com"],
     matches: ["https://www.youtube.com/*", "https://youtube.com/*"],
-    scripts: ["adapters/youtube/selectors.js", "adapters/youtube/content.js"],
+    scripts: ["adapters/youtube/selectors.js", "adapters/youtube/content.js", "adapters/youtube/watch.js"],
   }),
   Object.freeze({
     id: "google_docs",
