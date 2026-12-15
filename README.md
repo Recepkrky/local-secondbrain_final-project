@@ -195,8 +195,9 @@ build is unsuitable:
 python -m pip install 'llama-cpp-python>=0.3.36,<0.4' --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 ```
 
-Laya is downloaded only; no router, context assignment, or segmentation jobs are
-implemented. RAG is not wired into the application.
+Laya is downloaded only; no router is implemented. Segments and contexts are built by
+`backend/context` inside the recording backend (rules + embeddings, no LLM), and chat answers
+from the files with RAG (`backend/AI/rag.py`).
 
 ## Schema and physical projects
 
@@ -213,8 +214,8 @@ project_id = register_project(Path("/absolute/path/to/project"))
 
 Registration links existing file rows and future indexing/moves choose the most
 specific registered ancestor directory. It does not add watcher roots or change
-supported file formats. `Context`, `Segment`, and `Activity` are storage models
-only at this stage; the AT-SPI collector is not automatically persisted or routed.
+supported file formats. Segments and contexts are filled by `backend/context` (see
+`backend/server/README.md`); the AT-SPI collector is not automatically persisted or routed.
 See [the integration report](md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 
 ## Tests

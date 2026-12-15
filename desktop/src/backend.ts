@@ -16,6 +16,7 @@ export interface ComponentStatus {
   reason?: string;
   warnings?: string[];
   port?: number; // browser: where the extension posts
+  lastRun?: string; // contexts: when segments were last built
 }
 
 export interface Status {
@@ -26,6 +27,7 @@ export interface Status {
   tracking: ComponentStatus;
   media: ComponentStatus;
   browser?: ComponentStatus; // the browser extension's receiver, in the same backend
+  contexts?: ComponentStatus; // builds segments and contexts every few minutes (only where recording)
 }
 
 export interface SearchResult {
@@ -141,6 +143,49 @@ export interface BrowserResource {
   data: Record<string, unknown>;
 }
 
+/** A long-running goal or interest, built from recorded activity (contexts.list). */
+export interface ContextSummary {
+  id: number;
+  name: string;
+  nameSource: "anchor" | "title" | "model" | "user"; // anchor: a project folder or repository
+  status: "provisional" | "active" | "archived"; // provisional: suggested by Core, not confirmed yet
+  description: string;
+  segments: number;
+  seconds: number;
+  days: number;
+  firstAt: string | null;
+  lastAt: string | null;
+  anchors: string[]; // "folder:core", "repo:…", "doc:…", "playlist:…"
+  inProgress: boolean; // the session going on right now adds to it
+}
+
+export interface SegmentItem {
+  text: string;
+  label: string; // site, app, or action ("YouTube", "Terminal", "file indexed")
+  seconds: number;
+}
+
+/** One thread of related activity inside a session (contexts.segments). */
+export interface SegmentSummary {
+  id: number;
+  contextId: number | null;
+  title: string | null;
+  status: "active" | "suspended" | "closed"; // active: its session is still going on
+  startedAt: string;
+  endedAt: string | null;
+  seconds: number;
+  anchor: string | null;
+  assignment: { method: "rule" | "similarity" | "new" | "user" | null; reason: string | null };
+  items: SegmentItem[];
+  music: string[];
+}
+
+export interface ContextList {
+  contexts: ContextSummary[];
+  unassigned: { segments: number; seconds: number };
+  job: ComponentStatus;
+}
+
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
@@ -148,6 +193,7 @@ export type BackendEvent =
   | { event: "media.playing"; data: NowPlaying }
   | { event: "media.span"; data: MediaSpan }
   | { event: "browser.capture"; data: { resourceId: number; updated: boolean } }
+  | { event: "contexts.updated"; data: Record<string, unknown> }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
 
@@ -186,3 +232,19 @@ export const recentFiles = (limit = 20) => request<FileEvent[]>("files.recent", 
 export const recentBrowser = (limit = 20) => request<BrowserResource[]>("browser.recent", { limit });
 export const pauseTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.pause");
 export const resumeTracking = () => request<{ tracking: ComponentStatus; media: ComponentStatus }>("tracking.resume");
+export const listContexts = () => request<ContextList>("contexts.list");
+// contextId null: the segments not in a context yet.
+export const contextSegments = (contextId: number | null, limit = 50) =>
+  request<{ segments: SegmentSummary[] }>(
+    "contexts.segments",
+    contextId === null ? { unassigned: true, limit } : { contextId, limit },
+  );
+export const renameContext = (id: number, name: string) =>
+  request<{ id: number; name: string }>("contexts.rename", { id, name });
+export const confirmContext = (id: number) => request<{ id: number; status: string }>("contexts.confirm", { id });
+export const mergeContexts = (id: number, into: number) =>
+  request<{ id: number; moved: number }>("contexts.merge", { id, into });
+// contextId null: a new context of its own.
+export const moveSegment = (id: number, contextId: number | null) =>
+  request<{ id: number; contextId: number }>("segments.move", { id, contextId });
+export const refreshContexts = () => request<Record<string, unknown>>("contexts.refresh");

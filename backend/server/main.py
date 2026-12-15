@@ -26,6 +26,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from backend.activity.desktop.tracker import ActivityTracker, load_source
 from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player_info
 from backend.activity.desktop.spans import FocusSpan
+from backend.context import queries as context_queries
+from backend.context.job import ContextJob
 from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
 from backend.server.history import (
     record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
@@ -286,6 +288,14 @@ class Tracking:
         self.state = "running"
 
 
+    def ongoing(self) -> datetime | None:
+        """Start of the window in focus right now; it is recorded only when focus moves on."""
+        if self.tracker is None or self.tracker.paused or self.state != "running":
+            return None
+        progress = self.tracker.builder.in_progress()
+        return progress[0] if progress is not None and progress[1] == "active" else None
+
+
     def require(self) -> ActivityTracker:
         if self.tracker is None:
             raise RequestError("unavailable", f"activity tracking is not available: {self.reason}")
@@ -402,6 +412,7 @@ class Server:
         self.receiver: Receiver | None = None
         self.tracking: Tracking | None = None
         self.media: Media | None = None
+        self.contexts: ContextJob | None = None  # segments and contexts (backend/context), only where recording
         self.stopped: Event = Event()
 
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -416,6 +427,13 @@ class Server:
             "files.recent": self.recent_files,
             "tracking.pause": self.pause_tracking,
             "tracking.resume": self.resume_tracking,
+            "contexts.list": self.list_contexts,
+            "contexts.segments": self.context_segments,
+            "contexts.rename": self.rename_context,
+            "contexts.confirm": self.confirm_context,
+            "contexts.merge": self.merge_contexts,
+            "contexts.refresh": self.refresh_contexts,
+            "segments.move": self.move_segment,
         }
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="request")
         self._slots: BoundedSemaphore = BoundedSemaphore(max_pending)
@@ -435,6 +453,8 @@ class Server:
             self.media.start()
         if self.receiver is not None:
             self.receiver.start()
+        if self.contexts is not None:
+            self.contexts.start()
         self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
 
 
@@ -474,6 +494,8 @@ class Server:
             if self._closed:
                 return
             self._closed = True
+        if self.contexts is not None:  # no new run starts while the rest shuts down
+            self.contexts.stop()
         # Finish running requests, then stop the threads; the last spans and file
         # results are still recorded and sent.
         self._executor.shutdown(wait=True)
@@ -530,6 +552,7 @@ class Server:
             "tracking": self.tracking.status() if self.tracking is not None else off,
             "media": self.media.status() if self.media is not None else off,
             "browser": self.receiver.status() if self.receiver is not None else off,
+            "contexts": self.contexts.status() if self.contexts is not None else off,
         }
 
 
@@ -617,6 +640,74 @@ class Server:
         # The search engine's embedding model, to check that an answer comes from its passages.
         embeddings: Any = getattr(self.search_engine, "embeddings", None)
         return None if embeddings is None else (lambda texts: embeddings.model.encode(texts))
+
+
+    # --- contexts and segments (backend/context) ---
+
+    @staticmethod
+    def _id_param(params: dict[str, Any], name: str, required: bool = True) -> int | None:
+        value: Any = params.get(name)
+        if value is None and not required:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise RequestError("invalid_params", f"{name} must be a positive whole number")
+        return value
+
+
+    def _edit(self, edit: Callable[..., dict[str, Any]], *args: Any) -> dict[str, Any]:
+        try:
+            result: dict[str, Any] = edit(self.sessions, *args)
+        except context_queries.EditError as error:
+            raise RequestError("invalid_params", str(error)) from error
+        self.output.event("contexts.updated", {"edit": edit.__name__})
+        return result
+
+
+    def list_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = context_queries.list_contexts(self.sessions)
+        return {**result, "job": self.components()["contexts"]}
+
+
+    def context_segments(self, params: dict[str, Any]) -> dict[str, Any]:
+        unassigned: Any = params.get("unassigned", False)
+        if not isinstance(unassigned, bool):
+            raise RequestError("invalid_params", "unassigned must be true or false")
+        context_id: int | None = None if unassigned else self._id_param(params, "contextId")
+        limit: int = count_param(params, "limit", 50, MAX_LIMIT)
+        try:
+            return {"segments": context_queries.list_segments(self.sessions, context_id, limit)}
+        except context_queries.EditError as error:
+            raise RequestError("invalid_params", str(error)) from error
+
+
+    def rename_context(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._edit(context_queries.rename_context, self._id_param(params, "id"), params.get("name"))
+
+
+    def confirm_context(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._edit(context_queries.confirm_context, self._id_param(params, "id"))
+
+
+    def merge_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._edit(context_queries.merge_contexts, self._id_param(params, "id"), self._id_param(params, "into"))
+
+
+    def move_segment(self, params: dict[str, Any]) -> dict[str, Any]:
+        if "contextId" not in params:
+            raise RequestError("invalid_params", "contextId must be a context id, or null for a new context")
+        return self._edit(context_queries.move_segment, self._id_param(params, "id"),
+                          self._id_param(params, "contextId", required=False))
+
+
+    def refresh_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.contexts is None:
+            raise RequestError("unavailable", self.recording_elsewhere
+                               or "segments are built only by the backend that records (it is not recording)")
+        return self.contexts.run_now()
+
+
+    def on_contexts_updated(self, result: dict[str, Any]) -> None:
+        self.output.event("contexts.updated", result)
 
 
     def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -802,6 +893,12 @@ def main() -> None:
             server.tracking = Tracking(server.on_span)
             if not args.no_media:
                 server.media = Media(server.on_media_span, server.on_media_playing)
+        if lock is not None or (records and not elsewhere):  # the recording backend builds segments
+            from backend.embedding.main import MODEL_NAME
+
+            server.contexts = ContextJob(sessions, model.encode, MODEL_NAME,
+                                         ongoing=server.tracking.ongoing if server.tracking is not None else None,
+                                         on_update=server.on_contexts_updated)
     except Exception as error:
         traceback.print_exc(file=sys.stderr)
         output.event("fatal", {"message": f"{type(error).__name__}: {error}"})

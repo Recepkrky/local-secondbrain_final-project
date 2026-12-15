@@ -29,8 +29,9 @@ Set these environment variables **before the first call**:
 
 Download/reuse commands are in the root README. All model files are ignored by Git.
 `backend/models/laya/` is reserved for the downloaded router model; its repository
-is not imported or executed. Context/segment routing and RAG orchestration are
-outside this implementation.
+is not imported or executed. Segments and contexts are built without an LLM, in
+`backend/context`; ModernBERT (`classifier.py`) is kept for the evaluation in `main_plan.md`
+section 5 and is not on that path.
 
 ## Answers from the user's files (RAG)
 

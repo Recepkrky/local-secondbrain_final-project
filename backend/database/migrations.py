@@ -1,11 +1,24 @@
-"""Transactional SQLite migration from shared activity history to source tables."""
+"""Transactional SQLite migrations, applied in order and recorded in `core_schema_version`.
+
+source_history_v2: shared activity history -> source tables (desktop, browser, file, media).
+context_flow_v3:   segments may exist without a context (unassigned) and carry what the context
+                   pipeline needs (anchor, centroid, assignment); activity rows no longer repeat the
+                   segment's context through a composite foreign key; contexts get a status and a
+                   name source.
+"""
+import re
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import Column, Engine, MetaData, Table, inspect, select, text
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 REVISION = "source_history_v2"
+CONTEXT_FLOW_REVISION = "context_flow_v3"
+# Rebuilt by context_flow_v3; SQLite cannot drop a constraint or a NOT NULL in place.
+CONTEXT_FLOW_TABLES = ("contexts", "segments", "desktop_activities", "file_events", "browser_captures")
 
 
 def _time(value: Any) -> datetime | None:
@@ -17,6 +30,11 @@ def _time(value: Any) -> datetime | None:
 
 
 def migrate(engine: Engine) -> None:
+    _migrate_source_history(engine)
+    _migrate_context_flow(engine)
+
+
+def _migrate_source_history(engine: Engine) -> None:
     from .main import Base, BrowserCaptureRecord, DesktopActivity, FileEvent, MediaSpanRecord, Segment
 
     if engine.dialect.name != "sqlite":
@@ -183,3 +201,70 @@ def migrate(engine: Engine) -> None:
             if not conn.exec_driver_sql(f'SELECT count(*) FROM "{archive}"').scalar_one():
                 conn.exec_driver_sql(f'DROP TABLE "{archive}"')
         conn.execute(text("INSERT INTO core_schema_version(revision) VALUES (:revision)"), {"revision": REVISION})
+
+
+def _migrate_context_flow(engine: Engine) -> None:
+    from .main import Base
+
+    raw = engine.raw_connection()
+    connection = raw.driver_connection
+    previous = connection.isolation_level
+    # Foreign keys must be off while tables are rebuilt: dropping `segments` with them on would run
+    # ON DELETE SET NULL on every row that points to a segment. The pragma only works outside a
+    # transaction, so this step controls its transaction itself.
+    connection.isolation_level = None
+    try:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            connection.execute("CREATE TABLE IF NOT EXISTS core_schema_version (revision TEXT PRIMARY KEY)")
+            applied = connection.execute("SELECT 1 FROM core_schema_version WHERE revision=?",
+                                         (CONTEXT_FLOW_REVISION,)).fetchone()
+            if not applied:
+                for name in CONTEXT_FLOW_TABLES:
+                    _rebuild(connection, Base.metadata.tables[name])
+                broken = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise RuntimeError(f"context_flow_v3 would leave broken references: {broken[:5]}")
+                connection.execute("INSERT INTO core_schema_version(revision) VALUES (?)", (CONTEXT_FLOW_REVISION,))
+            connection.execute("COMMIT")
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.isolation_level = previous
+        raw.close()
+
+
+# Values the old schema allowed but the new one does not.
+_CONVERSIONS = {
+    ("contexts", "status"): "CASE WHEN status IN ('provisional','active','archived') THEN status ELSE 'active' END",
+}
+
+
+def _rebuild(connection: Any, table: Table) -> None:
+    """Recreate `table` from the current model and copy every row over (SQLite's documented procedure:
+    create the new table, copy, drop the old one, rename the new one)."""
+    dialect = sqlite.dialect()
+    existing = [row[1] for row in connection.execute(f'PRAGMA table_info("{table.name}")')]
+    if not existing:
+        return  # created by create_all in source_history_v2 already in its current form
+    temporary = f"{table.name}__context_flow_v3"
+    ddl = str(CreateTable(table).compile(dialect=dialect)).strip()
+    ddl, replaced = re.subn(rf'^CREATE TABLE "?{re.escape(table.name)}"? ', f'CREATE TABLE "{temporary}" ', ddl, count=1)
+    if not replaced:
+        raise RuntimeError(f"Unexpected DDL for {table.name}")
+    connection.execute(ddl)
+    columns = [column.name for column in table.columns if column.name in existing]
+    targets = ", ".join(f'"{name}"' for name in columns)
+    sources = ", ".join(_CONVERSIONS.get((table.name, name), f'"{name}"') for name in columns)
+    before = connection.execute(f'SELECT count(*) FROM "{table.name}"').fetchone()[0]
+    connection.execute(f'INSERT INTO "{temporary}" ({targets}) SELECT {sources} FROM "{table.name}"')
+    connection.execute(f'DROP TABLE "{table.name}"')
+    connection.execute(f'ALTER TABLE "{temporary}" RENAME TO "{table.name}"')
+    for index in sorted(table.indexes, key=lambda index: index.name or ""):
+        connection.execute(str(CreateIndex(index).compile(dialect=dialect)))
+    after = connection.execute(f'SELECT count(*) FROM "{table.name}"').fetchone()[0]
+    if before != after:
+        raise RuntimeError(f"context_flow_v3 copied {after} of {before} rows of {table.name}")

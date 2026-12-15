@@ -1,0 +1,127 @@
+"""context_flow_v3 rebuilds tables; every row and every link to a segment must survive it."""
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
+
+from backend.database.main import Context, DesktopActivity, Segment, initialize_database
+from backend.database.migrations import CONTEXT_FLOW_REVISION, REVISION
+
+# The three tables as source_history_v2 created them.
+OLD_TABLES = {
+    "contexts": """CREATE TABLE contexts (
+        id INTEGER NOT NULL, name VARCHAR NOT NULL, description VARCHAR NOT NULL, working_summary VARCHAR,
+        status VARCHAR NOT NULL, project_id INTEGER, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL,
+        PRIMARY KEY (id), FOREIGN KEY(project_id) REFERENCES projects (id))""",
+    "segments": """CREATE TABLE segments (
+        id INTEGER NOT NULL, context_id INTEGER NOT NULL, started_at DATETIME NOT NULL, ended_at DATETIME,
+        status VARCHAR DEFAULT 'active' NOT NULL, summary VARCHAR, decisions JSON NOT NULL,
+        unfinished_work JSON NOT NULL, PRIMARY KEY (id), UNIQUE (id, context_id),
+        CHECK (status IN ('active','suspended','closed')), CHECK (ended_at IS NULL OR ended_at >= started_at),
+        FOREIGN KEY(context_id) REFERENCES contexts (id))""",
+    "desktop_activities": """CREATE TABLE desktop_activities (
+        id INTEGER NOT NULL, capture_id VARCHAR NOT NULL, platform VARCHAR NOT NULL, application VARCHAR,
+        window_title VARCHAR, file_id INTEGER, type VARCHAR NOT NULL, started_at DATETIME NOT NULL,
+        ended_at DATETIME, data JSON NOT NULL, context_id INTEGER, segment_id INTEGER,
+        assignment_status VARCHAR DEFAULT 'pending' NOT NULL, assignment_reason VARCHAR,
+        assignment_scores JSON NOT NULL, assignment_method VARCHAR, assigned_at DATETIME,
+        assignment_error VARCHAR, assignment_model VARCHAR, assignment_revision INTEGER DEFAULT '0' NOT NULL,
+        PRIMARY KEY (id),
+        CHECK (assignment_status IN ('pending','processing','assigned','unassigned','error')),
+        CHECK (assignment_method IS NULL OR assignment_method IN ('classifier','rule','user')),
+        CHECK (segment_id IS NULL OR context_id IS NOT NULL),
+        CHECK (assignment_status != 'assigned' OR context_id IS NOT NULL),
+        CHECK (assignment_status != 'unassigned' OR context_id IS NULL),
+        CHECK (assignment_revision >= 0),
+        FOREIGN KEY(segment_id, context_id) REFERENCES segments (id, context_id),
+        CHECK (ended_at IS NULL OR ended_at >= started_at), UNIQUE (capture_id),
+        FOREIGN KEY(file_id) REFERENCES files (id) ON DELETE SET NULL,
+        FOREIGN KEY(context_id) REFERENCES contexts (id),
+        FOREIGN KEY(segment_id) REFERENCES segments (id) ON DELETE SET NULL)""",
+}
+
+
+class ContextFlowMigrationTest(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.path = Path(self.folder.name) / "old.db"
+        engine = create_engine(f"sqlite:///{self.path}")
+        initialize_database(engine)
+        engine.dispose()
+        # Take the database back to source_history_v2, with a context, a segment, and a row inside it.
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("PRAGMA foreign_keys=OFF")
+            for name, ddl in OLD_TABLES.items():
+                db.execute(f'DROP TABLE "{name}"')
+                db.execute(ddl)
+            db.execute("DELETE FROM core_schema_version WHERE revision=?", (CONTEXT_FLOW_REVISION,))
+            db.execute("INSERT INTO contexts VALUES (1, 'Thesis', '', NULL, 'paused', NULL,"
+                       " '2026-12-01 10:00:00', '2026-12-01 10:00:00')")
+            db.execute("INSERT INTO segments (id, context_id, started_at, status, decisions, unfinished_work)"
+                       " VALUES (7, 1, '2026-12-01 10:00:00', 'closed', '[]', '[]')")
+            db.execute("INSERT INTO desktop_activities (id, capture_id, platform, application, window_title, type,"
+                       " started_at, ended_at, data, context_id, segment_id, assignment_status, assignment_scores,"
+                       " assignment_method) VALUES (3, 'c-3', 'darwin', 'Code', 'main.py — core', 'active',"
+                       " '2026-12-01 10:00:00', '2026-12-01 10:05:00', '{}', 1, 7, 'assigned', '[]', 'classifier')")
+            db.commit()
+        finally:
+            db.close()
+        self.engine = create_engine(f"sqlite:///{self.path}")
+        self.sessions = sessionmaker(bind=self.engine)
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+        self.folder.cleanup()
+
+    def test_rows_and_segment_links_survive(self) -> None:
+        initialize_database(self.engine)
+        initialize_database(self.engine)  # applied once
+        with self.sessions() as db:
+            row = db.get(DesktopActivity, 3)
+            self.assertEqual((row.segment_id, row.context_id, row.assignment_status), (7, 1, "assigned"))
+            self.assertEqual(db.get(Segment, 7).context_id, 1)
+            context = db.get(Context, 1)
+            self.assertEqual((context.status, context.name_source), ("active", "user"))  # 'paused' is not a status
+        with self.engine.connect() as db:
+            revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
+            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION})
+            self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+
+    def test_segments_can_wait_without_a_context(self) -> None:
+        initialize_database(self.engine)
+        now = datetime.now(timezone.utc)
+        with self.sessions.begin() as db:
+            segment = Segment(started_at=now, title="LinkedIn", active_seconds=150.0)
+            db.add(segment)
+            db.flush()
+            db.add(DesktopActivity(started_at=now, type="active", application="Safari", segment_id=segment.id,
+                                   assignment_status="unassigned"))
+        with self.sessions.begin() as db:
+            # moving a segment is one update of the segment and one of its rows, in either order
+            segment = db.scalar(select(Segment).where(Segment.title == "LinkedIn"))
+            segment.context_id, segment.assignment_method, segment.assignment_reason = 1, "similarity", "0.81"
+            for row in db.scalars(select(DesktopActivity).where(DesktopActivity.segment_id == segment.id)):
+                row.context_id, row.assignment_status, row.assignment_method = 1, "assigned", "similarity"
+        with self.sessions() as db:
+            row = db.scalar(select(DesktopActivity).where(DesktopActivity.application == "Safari"))
+            self.assertEqual((row.context_id, row.assignment_method), (1, "similarity"))
+
+    def test_new_rules_are_enforced(self) -> None:
+        initialize_database(self.engine)
+        now = datetime.now(timezone.utc)
+        for invalid in (Context(name="x", status="paused"), Context(name="x", name_source="guess"),
+                        Segment(started_at=now, assignment_method="rule")):  # a method needs a context
+            with self.assertRaises(IntegrityError), self.sessions.begin() as db:
+                db.add(invalid)
+
+
+if __name__ == "__main__":
+    unittest.main()

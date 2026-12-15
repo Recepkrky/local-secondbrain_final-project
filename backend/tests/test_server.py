@@ -24,7 +24,8 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.activity.desktop.media import MediaSpan, Track
 from backend.activity.desktop.spans import FocusSpan
-from backend.database.main import Chunk, File, initialize_database
+from backend.context.job import ContextJob
+from backend.database.main import Chunk, DesktopActivity, File, initialize_database
 from backend.embedding.main import MODEL_DIR
 from backend.embedding.search import SearchResult
 from backend.server.history import record_file_event, recent_file_events
@@ -96,10 +97,40 @@ class ServerTests(unittest.TestCase):
         return self.messages()[-1]
 
 
+    def test_contexts_are_listed_built_and_edited(self) -> None:
+        listing = self.call({"id": 1, "method": "contexts.list"})["result"]
+        self.assertEqual(listing, {"contexts": [], "unassigned": {"segments": 0, "seconds": 0}, "job": {"state": "off"}})
+        # only the recording backend builds segments
+        self.assertEqual(self.call({"id": 2, "method": "contexts.refresh"})["error"]["code"], "unavailable")
+        for request in ({"method": "contexts.segments"}, {"method": "contexts.segments", "params": {"contextId": True}},
+                        {"method": "contexts.rename", "params": {"id": 4, "name": "x"}},
+                        {"method": "segments.move", "params": {"id": 1}}):
+            self.assertEqual(self.call({"id": 3, **request})["error"]["code"], "invalid_params", request)
+
+        started = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+        with self.sessions.begin() as db:
+            db.add(DesktopActivity(platform="darwin", application="Terminal", type="active", started_at=started,
+                                   window_title="core — python3 -m backend.server — 120×40",
+                                   ended_at=started.replace(minute=20)))
+        words = lambda texts: [[1.0, 0.0] for _ in texts]
+        self.server.contexts = ContextJob(self.sessions, words, "test", on_update=self.server.on_contexts_updated)
+        built = self.call({"id": 4, "method": "contexts.refresh"})["result"]
+        self.assertEqual((built["segments"], built["contextsOpened"]), (1, 1))
+        self.assertEqual(self.messages()[-2]["event"], "contexts.updated")
+        [context] = self.call({"id": 5, "method": "contexts.list"})["result"]["contexts"]
+        self.assertEqual((context["name"], context["status"], context["seconds"], context["anchors"]),
+                         ("core", "provisional", 1200, ["folder:core"]))
+        [segment] = self.call({"id": 6, "method": "contexts.segments", "params": {"contextId": context["id"]}})["result"]["segments"]
+        self.assertEqual((segment["title"], segment["assignment"]["method"]), ("core: python3 -m backend.server", "new"))
+        self.assertEqual(self.call({"id": 7, "method": "contexts.confirm", "params": {"id": context["id"]}})["result"],
+                         {"id": context["id"], "status": "active"})
+        self.assertEqual(self.messages()[-2], {"event": "contexts.updated", "data": {"edit": "confirm_context"}})
+
+
     def test_status_counts_files_and_reports_components(self) -> None:
         self.assertEqual(self.call({"id": 1, "method": "status"}), {"id": 1, "result": {
             "files": {}, "chunks": 0, "browserResources": 0, "watching": {"state": "off"}, "tracking": {"state": "off"},
-            "media": {"state": "off"}, "browser": {"state": "off"},
+            "media": {"state": "off"}, "browser": {"state": "off"}, "contexts": {"state": "off"},
         }})
 
 

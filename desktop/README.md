@@ -44,7 +44,9 @@ A packaged build will need its own Python and models; that is not set up yet.
 
 `src/backend.ts` wraps the calls with types: `status()`, `search()`, `listFiles()`,
 `recentFiles()`, `recentActivity()`, `recentMedia()`, `nowPlaying()`, `recentBrowser()`,
-`pauseTracking()`, `resumeTracking()` and the generic `request<T>()`.
+`pauseTracking()`, `resumeTracking()`, the contexts view's `listContexts()`, `contextSegments()`,
+`renameContext()`, `confirmContext()`, `mergeContexts()`, `moveSegment()`, `refreshContexts()`,
+and the generic `request<T>()`.
 
 ```ts
 import { onBackendEvent, search, status } from "./backend";

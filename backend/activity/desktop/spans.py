@@ -174,6 +174,12 @@ class SpanBuilder:
         return ended
 
 
+    def in_progress(self) -> tuple[datetime, str] | None:
+        """Start and kind ("active" or "idle") of the span still open, which is reported only when it ends."""
+        started, kind = self._started, self._kind
+        return None if started is None else (started, kind)
+
+
     def close(self, now: datetime, reason: str = "shutdown") -> list[FocusSpan]:
         held: list[FocusSpan] = [self._locked_span] if self._locked_span is not None else []
         self._locked_span = None

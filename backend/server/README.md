@@ -37,6 +37,13 @@ browser extension's captures): the first one takes a lock, and a second one, say
 off (`status` shows `"state": "off"` and the reason) but still searches, answers and shows the
 recorded history. Two recorders used to write every window span twice.
 
+The recording server also groups the recorded activity into **segments** (one stretch of related
+work inside a session) and **contexts** (a project or interest segments come back to), with
+`backend/context` (design: `main_plan.md` section 6). It runs at start, every 5 minutes, and on
+`contexts.refresh`; a run takes well under a second on a few days of history. Contexts it opens
+are `provisional` until the user confirms them; the user's renames, merges, and moves are never
+undone by later runs.
+
 ## Messages
 
 | Kind | Direction | Shape |
@@ -61,7 +68,7 @@ recorded history. Two recorders used to write every window span twice.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`) |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`), `contexts` (the segment builder: `state`, `lastRun`, `error`) |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
 | `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (Qwen3.5-2B, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). Takes about 5–30 s on the CPU; `unavailable` if the GGUF model is not downloaded |
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
@@ -72,6 +79,13 @@ recorded history. Two recorders used to write every window span twice.
 | `media.now` | — | `playing`: what plays right now, one entry per player (title, artist, album, `started_at`, `seconds` so far), empty while paused; `media` |
 | `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
 | `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
+| `contexts.list` | — | `contexts` (not archived, most recent first): `id`, `name`, `nameSource` (`anchor` a project folder or repository, `title`, `model`, `user`), `status` (`provisional` or `active`), `segments`, `seconds`, `days`, `firstAt`, `lastAt`, `anchors` (e.g. `folder:core`), `inProgress`; `unassigned` (`segments`, `seconds`: segments of 2 min or more not in a context); `job` (as in `status`) |
+| `contexts.segments` | `contextId`, or `unassigned: true`; `limit` (1–500, default 50) | `segments`, newest first: `id`, `contextId`, `title`, `status` (`active` while its session goes on, then `closed`), `startedAt`, `endedAt`, `seconds`, `anchor`, `assignment` (`method`: `rule`, `similarity`, `new`, `user`; `reason`), `items` (the most used windows, pages, and files: `text`, `label`, `seconds`), `music` |
+| `contexts.rename` | `id`, `name` (1–120 characters) | `{id, name}`; the name is the user's from now on |
+| `contexts.confirm` | `id` | `{id, status: "active"}` |
+| `contexts.merge` | `id`, `into` | `{id, moved}`: the segments of `id` move to `into`, and `id` is removed |
+| `segments.move` | `id`, `contextId` (a context, or `null` for a new context of its own) | `{id, contextId}` |
+| `contexts.refresh` | — | builds segments now: `changed`, and if something changed `segments`, `open`, `assigned`, `unassigned`, `reconsidered`, `contextsOpened`, `contextsRemoved`, `noise`; `unavailable` where this backend does not record |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
 
 `watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
@@ -150,6 +164,7 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | `media.playing` | a track starts playing (new track, play after pause, resume) | as in `media.now`; not stored, live display only |
 | `media.span` | a media span ended | the stored media span |
 | `browser.capture` | the browser extension sent a new or changed page or video | `resourceId`, `updated` (the item now holds this capture); read it with `browser.recent` |
+| `contexts.updated` | a run changed segments or contexts, or the user edited one | the run's counts (as `contexts.refresh` returns), or `edit` (the edit's name); read the lists again |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
 ## Errors
@@ -180,7 +195,10 @@ The server records what it reports, in the same SQLite database as the index
 (`my_database.db`, models in `backend/database/main.py`): file events in `file_events`,
 focus spans in `desktop_activities` (`type` is `active` or `idle`), media spans in
 `media_spans`. All writes go through `backend/activity/intake.py`, which stores times in UTC;
-the protocol turns them back into local time. A focus span's `file_id` is the indexed file
+the protocol turns them back into local time. The segment builder fills `segments` and
+`contexts` and links every row to its segment (`segment_id`, `context_id`, `assignment_*`); rows
+that say nothing about the work (Core's own window, idle spans, switches under 5 s) are marked
+with an `assignment_reason` starting `noise:` and are not read again. A focus span's `file_id` is the indexed file
 its window showed; a document indexed only after it was opened is linked when it is indexed.
 The stand-alone watcher (`python -m backend.fileTrack.main`) records file events the same
 way; the stand-alone trackers (`activity.desktop.tracker`, `activity.desktop.media`) only print.

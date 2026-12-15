@@ -17,7 +17,25 @@ export const STORAGE_KEYS = {
   notes: "core.generatedNotes.v2",
   reminders: "core.reminders.cal.v2",
   profile: "core.profile.v2",
+  contextsHint: "core.contextsHint.v1",
 } as const;
+
+/* ---------- Activity → Contexts: the "how to start a context" hint ---------- */
+export function loadContextsHintHidden(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.contextsHint) === "hidden";
+  } catch {
+    return false;
+  }
+}
+
+export function hideContextsHint() {
+  try {
+    localStorage.setItem(STORAGE_KEYS.contextsHint, "hidden");
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 /* ---------- Theme ---------- */
 export function loadTheme(): ThemeMode {

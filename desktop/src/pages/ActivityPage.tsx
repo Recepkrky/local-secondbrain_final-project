@@ -16,6 +16,8 @@ import {
 import { RefreshIcon } from "../components/Icons";
 import { Topbar, type TopbarSharedProps } from "../components/Topbar";
 import { toBackendError } from "../utils";
+import { dayLabel, formatDuration } from "./activityFormat";
+import { ContextsView } from "./ContextsView";
 
 type Kind = "window" | "browser" | "media" | "file";
 
@@ -147,30 +149,6 @@ function mergeRepeats(sorted: Entry[]): Entry[] {
   return merged;
 }
 
-function formatDuration(seconds: number | null): string | null {
-  if (seconds === null || !Number.isFinite(seconds) || seconds < 1) {
-    return null;
-  }
-  if (seconds < 60) {
-    return `${Math.round(seconds)} s`;
-  }
-  const minutes = Math.round(seconds / 60);
-  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-}
-
-function dayLabel(date: Date): string {
-  const today = new Date();
-  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const days = Math.round((start(today) - start(date)) / 86_400_000);
-  if (days === 0) {
-    return "Today";
-  }
-  if (days === 1) {
-    return "Yesterday";
-  }
-  return date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
-}
-
 interface ActivityPageProps {
   topbar: TopbarSharedProps;
 }
@@ -181,6 +159,9 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
   const [filter, setFilter] = useState<Kind | "all">("all");
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<BackendError[]>([]);
+  const [view, setView] = useState<"timeline" | "contexts">("timeline");
+  const [contextsRefresh, setContextsRefresh] = useState(0);
+  const [contextsBusy, setContextsBusy] = useState(false);
   const refreshTimer = useRef<number | null>(null);
 
   const load = useCallback(async () => {
@@ -265,82 +246,120 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
         {...topbar}
         pageTitle="Activity"
         actions={
-          <button type="button" className="btn-secondary" disabled={loading} onClick={() => void load()}>
-            <RefreshIcon />
-            <span>{loading ? "Refreshing…" : "Refresh"}</span>
-          </button>
+          view === "timeline" ? (
+            <button type="button" className="btn-secondary" disabled={loading} onClick={() => void load()}>
+              <RefreshIcon />
+              <span>{loading ? "Refreshing…" : "Refresh"}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={contextsBusy}
+              onClick={() => setContextsRefresh((count) => count + 1)}
+            >
+              <RefreshIcon />
+              <span>{contextsBusy ? "Updating…" : "Update now"}</span>
+            </button>
+          )
         }
       />
 
       <main id="main" className="page-main">
-        <p className="activity-intro">
-          What Core recorded on this computer: focused windows, pages and videos from the browser
-          extension, music, and changes in your watched folder. Nothing leaves this computer.
-        </p>
-
-        {playing.length > 0 && (
-          <section className="settings-card activity-now" aria-label="Playing now">
-            {playing.map((track) => (
-              <div key={track.app_id} className="activity-now-row">
-                <span className="activity-kind is-media">Playing now</span>
-                <strong>{track.title || "Unknown track"}</strong>
-                <span>{[track.artist, track.app_name].filter(Boolean).join(" · ")}</span>
-              </div>
-            ))}
-          </section>
-        )}
-
-        <div className="segment-control activity-filters" role="radiogroup" aria-label="Show">
-          {FILTERS.map(([value, label]) => (
+        <div className="segment-control activity-views" role="tablist" aria-label="Activity view">
+          {(
+            [
+              ["timeline", "Timeline"],
+              ["contexts", "Contexts"],
+            ] as const
+          ).map(([value, label]) => (
             <button
               key={value}
               type="button"
-              role="radio"
-              aria-checked={filter === value}
-              className={filter === value ? "segment-btn is-active" : "segment-btn"}
-              onClick={() => setFilter(value)}
+              role="tab"
+              aria-selected={view === value}
+              className={view === value ? "segment-btn is-active" : "segment-btn"}
+              onClick={() => setView(value)}
             >
               {label}
             </button>
           ))}
         </div>
 
-        {errors.map((error, index) => (
-          <div key={index} className="error-box" role="alert">
-            <div className="error-box-header">
-              <span className="error-code">{error.code}</span>
-            </div>
-            <p className="error-message">{error.message}</p>
-          </div>
-        ))}
+        {view === "contexts" ? (
+          <ContextsView refreshKey={contextsRefresh} onBusyChange={setContextsBusy} />
+        ) : (
+          <>
+            <p className="activity-intro">
+              What Core recorded on this computer: focused windows, pages and videos from the browser
+              extension, music, and changes in your watched folder. Nothing leaves this computer.
+            </p>
 
-        {!loading && days.length === 0 && errors.length === 0 && (
-          <div className="empty-state">
-            <h3>Nothing recorded yet</h3>
-            <p>Activity appears here while tracking runs (Plugins / tools).</p>
-          </div>
-        )}
-
-        {days.map(([label, items]) => (
-          <section key={label} className="activity-day" aria-label={label}>
-            <h2 className="activity-day-title">{label}</h2>
-            <ol className="activity-list">
-              {items.map((entry) => (
-                <li key={entry.key} className="activity-row">
-                  <time className="activity-time" dateTime={entry.at.toISOString()}>
-                    {entry.at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-                  </time>
-                  <span className={`activity-kind is-${entry.kind}`}>{KIND_LABEL[entry.kind]}</span>
-                  <div className="activity-copy">
-                    <strong title={entry.title}>{entry.title}</strong>
-                    {entry.detail && <span title={entry.detail}>{entry.detail}</span>}
+            {playing.length > 0 && (
+              <section className="settings-card activity-now" aria-label="Playing now">
+                {playing.map((track) => (
+                  <div key={track.app_id} className="activity-now-row">
+                    <span className="activity-kind is-media">Playing now</span>
+                    <strong>{track.title || "Unknown track"}</strong>
+                    <span>{[track.artist, track.app_name].filter(Boolean).join(" · ")}</span>
                   </div>
-                  <span className="activity-duration">{formatDuration(entry.seconds)}</span>
-                </li>
+                ))}
+              </section>
+            )}
+
+            <div className="segment-control activity-filters" role="radiogroup" aria-label="Show">
+              {FILTERS.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === value}
+                  className={filter === value ? "segment-btn is-active" : "segment-btn"}
+                  onClick={() => setFilter(value)}
+                >
+                  {label}
+                </button>
               ))}
-            </ol>
-          </section>
-        ))}
+            </div>
+
+            {errors.map((error, index) => (
+              <div key={index} className="error-box" role="alert">
+                <div className="error-box-header">
+                  <span className="error-code">{error.code}</span>
+                </div>
+                <p className="error-message">{error.message}</p>
+              </div>
+            ))}
+
+            {!loading && days.length === 0 && errors.length === 0 && (
+              <div className="empty-state">
+                <h3>Nothing recorded yet</h3>
+                <p>Activity appears here while tracking runs (Plugins / tools).</p>
+              </div>
+            )}
+
+            {days.map(([label, items]) => (
+              <section key={label} className="activity-day" aria-label={label}>
+                <h2 className="activity-day-title">{label}</h2>
+                <ol className="activity-list">
+                  {items.map((entry) => (
+                    <li key={entry.key} className="activity-row">
+                      <time className="activity-time" dateTime={entry.at.toISOString()}>
+                        {entry.at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                      </time>
+                      <span className={`activity-kind is-${entry.kind}`}>{KIND_LABEL[entry.kind]}</span>
+                      <div className="activity-copy">
+                        <strong title={entry.title}>{entry.title}</strong>
+                        {entry.detail && <span title={entry.detail}>{entry.detail}</span>}
+                      </div>
+                      <span className="activity-duration">{formatDuration(entry.seconds)}</span>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            ))}
+          </>
+        )}
       </main>
     </>
   );

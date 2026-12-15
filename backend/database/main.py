@@ -114,31 +114,58 @@ class BrowserResource(Base):
 
 
 class Context(Base):
+    """A long-running goal or interest. The context pipeline opens contexts as `provisional`; the user
+    confirms (`active`), renames, merges, or archives them."""
     __tablename__: str = "contexts"
+    __table_args__ = (
+        alchemy.CheckConstraint("status IN ('provisional','active','archived')"),
+        alchemy.CheckConstraint("name_source IN ('anchor','title','model','user')"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
+    # Who chose the name: a project folder/repository ('anchor'), the most used title ('title'), the
+    # language model ('model'), or the user. Only the user's name is never replaced automatically.
+    name_source: Mapped[str] = mapped_column(default="user", server_default="user")
     description: Mapped[str] = mapped_column(default="")
     working_summary: Mapped[str | None] = mapped_column(nullable=True)
-    status: Mapped[str] = mapped_column(default="active")
+    status: Mapped[str] = mapped_column(default="active", server_default="active")
     project_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("projects.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class Segment(Base):
+    """One thread of related activity inside a session. Desktop activities, browser captures, and file
+    events point to their segment and take their context through it; a segment without a context is
+    unassigned and is reconsidered on later runs."""
     __tablename__ = "segments"
     __table_args__ = (
-        alchemy.UniqueConstraint("id", "context_id"),
         alchemy.CheckConstraint("status IN ('active','suspended','closed')"),
         alchemy.CheckConstraint("ended_at IS NULL OR ended_at >= started_at"),
+        alchemy.CheckConstraint("active_seconds >= 0"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('rule','similarity','new','user')"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR context_id IS NOT NULL"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    context_id: Mapped[int] = mapped_column(alchemy.ForeignKey("contexts.id"), index=True)
-    started_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True))
+    context_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("contexts.id"), nullable=True, index=True)
+    started_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), index=True)
     ended_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    # 'active' while its session is still open (the segment may still change), 'closed' afterwards.
     status: Mapped[str] = mapped_column(default="active", server_default="active")
+    title: Mapped[str | None] = mapped_column(nullable=True)
+    # The project folder, repository, document, or playlist that rules the segment, e.g. "folder:core".
+    anchor: Mapped[str | None] = mapped_column(nullable=True, index=True)
+    active_seconds: Mapped[float] = mapped_column(default=0.0, server_default="0")
+    # Unit-length float32 embedding centroid of the segment's items, and the model that produced it.
+    centroid: Mapped[bytes | None] = mapped_column(alchemy.LargeBinary, nullable=True)
+    embedding_model: Mapped[str | None] = mapped_column(nullable=True)
+    # 'rule' (shared anchor), 'similarity' (centroid), 'new' (opened its context), or 'user'.
+    assignment_method: Mapped[str | None] = mapped_column(nullable=True)
+    assignment_reason: Mapped[str | None] = mapped_column(nullable=True)
+    assignment_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list, server_default="[]")
+    assigned_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
     summary: Mapped[str | None] = mapped_column(nullable=True)
     decisions: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
     unfinished_work: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list)
@@ -158,14 +185,14 @@ class AssignmentFields:
 
 
 def assignment_constraints() -> tuple[Any, ...]:
+    # A row may sit in a segment that has no context yet (an unassigned segment). When the segment's
+    # context changes, the context pipeline updates the segment's rows in the same transaction.
     return (
         alchemy.CheckConstraint("assignment_status IN ('pending','processing','assigned','unassigned','error')"),
-        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('classifier','rule','user')"),
-        alchemy.CheckConstraint("segment_id IS NULL OR context_id IS NOT NULL"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('classifier','rule','similarity','new','user')"),
         alchemy.CheckConstraint("assignment_status != 'assigned' OR context_id IS NOT NULL"),
         alchemy.CheckConstraint("assignment_status != 'unassigned' OR context_id IS NULL"),
         alchemy.CheckConstraint("assignment_revision >= 0"),
-        alchemy.ForeignKeyConstraint(["segment_id", "context_id"], ["segments.id", "segments.context_id"]),
     )
 
 

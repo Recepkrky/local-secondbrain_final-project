@@ -69,6 +69,16 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 - [ ] Include interruptions, returns to earlier work, brief meaningful task changes, long sessions, and idle periods.
 - [ ] Measure classification quality, CPU/RAM use, and latency before deciding whether to replace the experimental model.
 
+> 15 Dec 2026: ModernBERT leaves the main assignment path (see section 6).
+> - With Qwen-named candidate contexts it assigned 0 of 8 segment summaries and 0 of 60 raw activities.
+> - With the prototype's contexts (anchor names such as `kisisel-bellek`, real titles as descriptions):
+>   - on segments it assigned 9 of 17, and 7 of those agreed with the rules + embedding pipeline; its top score matched the pipeline on 11 of 17 segments;
+>   - on single activities it assigned 42 of 59, and 41 of those went to one context named after a video ("The Internet Is BREAKING…"). This included `kisisel-bellek: main.py` at 0.88: the NLI hypothesis reacts to the context's name rather than to the activity;
+>   - it took 4.7 s for 17 segments × 6 contexts and 13.7 s for 59 activities, against milliseconds for centroid similarity.
+> - It also cannot open contexts, so something else has to create them in any case.
+>
+> This evaluation stays, so the report can compare both approaches on the same synthetic set. Scoring ambiguous segments with ModernBERT as a second opinion is a possible later experiment.
+
 ## 6. Define and implement the context/segment flow
 
 - [ ] Agree on the full acquisition → batching → decision → storage → retrieval flow before extending it.
@@ -81,6 +91,61 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 - [ ] Define how unassigned activities/segments are reconsidered and establish retention/cleanup rules.
 - [ ] Preserve access from segments and contexts to their underlying browser resources, file changes, and desktop activities.
 - [ ] Reduce duplicate/noisy data and browser–desktop overlap while preserving meaningful task switches.
+
+### Proposed flow (15 Dec 2026, Recep; to be confirmed with Hakan)
+
+Contexts open automatically as *provisional*; the user confirms, renames, merges them, or moves segments between them. Assignment uses rules first and embeddings second. Qwen only writes names and descriptions: its segment summaries invented details in the earlier experiment.
+
+1. **Clean (rules, no model).**
+   - Drop Core's own window, media player windows (music comes from `media_spans`), system apps, titles that say nothing ("New Tab", "YouTube"), and spans shorter than 5 s.
+   - Normalize titles: notification counts, browser and profile suffixes, terminal spinners and window sizes, PDF page numbers.
+   - A browser capture rewrites every window that shows the same page, adding the channel, repository, or subject, instead of being counted a second time.
+   - A terminal title that appears under several folders (an agent's default session name) is not a topic.
+2. **Sessions.** Any activity, including Core's own window, keeps a session open; 15 min without activity closes it.
+3. **Segments = threads inside a session.**
+   - Grouping: average-linkage clustering of item embeddings at 0.60, with a +0.10 bonus for pages on the same site used within 3 min of each other.
+   - Anchor rule: one project folder, repository, document, or playlist stays in one thread.
+   - Interleaving (A–B–A) is allowed. A thread needs 2 min to become a segment; shorter ones may join a context but never open one.
+   - Items without a topic (a shell in the home folder) count toward time but not toward the centroid, and join the session's project thread.
+   - Music joins the segment it played over.
+4. **Contexts**, in time order:
+   - (a) The segment's primary anchor (≥ 40% of its topical minutes) belongs to a context → assign.
+   - (b) A different project folder, repository, or document is a different context; only the user merges those.
+   - (c) Otherwise, if cosine to a context centroid is ≥ 0.70 and leads the runner-up by ≥ 0.03 → assign.
+   - (d) Otherwise a segment of ≥ 10 min opens a provisional context.
+   - (e) Otherwise the segment stays unassigned.
+   - Unassigned segments are reconsidered on every run; those that resemble each other, or share an anchor, open a context together once they reach 10 min.
+   - User decisions (`assignment_method = 'user'`) are never overwritten.
+5. **Names.** A context with a project anchor takes the anchor's name. Qwen names the rest from the titles only, and an embedding check rejects names that drift away from the items.
+6. **Use.**
+   - The Activity page groups by segment and context, with rename, merge, and move.
+   - Chat answers "what did I do on X" from segment records, whose links lead back to the desktop activities, browser captures, and file events.
+
+**Triggers and placement** (implemented in `backend/context`):
+- The job runs at backend start, every 5 min, and on `contexts.refresh` (the app's "Update now"). A session counts as closed once 15 min pass without recorded activity, unless a window has been in focus since then: a span is recorded only when focus moves on. There is no shutdown run; the next start picks up where the last run stopped.
+- It runs inside the one backend that holds the recorder lock. A run takes about 0.5 s on 5 days of history and uses no LLM, so it does not compete with chat (section 7 still applies to Qwen naming later).
+- It replaces the separate `backend.activity.main live` worker; that worker and ModernBERT stay for the section 5 evaluation only.
+- Contexts and segments show in the desktop app under Activity → Contexts: confirm, rename, merge, move a segment.
+
+**Schema changes** (done in migration `context_flow_v3`, `backend/database/migrations.py`):
+- `segments.context_id` is nullable, so unassigned segments can be stored.
+- Segments also store:
+  - `title`, the primary `anchor`, and `active_seconds`;
+  - the embedding `centroid` (unit-length float32) and the model that produced it (`embedding_model`);
+  - `assignment_method` (`rule | similarity | user`), `assignment_reason`, `assignment_scores`, and `assigned_at`.
+- Context centroids are computed from their segments rather than stored, so they never go stale.
+- The activity tables (`desktop_activities`, `browser_captures`, `file_events`) changed:
+  - they drop `CHECK (segment_id IS NULL OR context_id IS NOT NULL)` and the composite foreign key `(segment_id, context_id) → segments(id, context_id)`;
+  - their `assignment_method` also accepts `similarity`;
+  - a row points to its segment, and the pipeline updates the row's `context_id` in the same transaction as the segment's.
+- `contexts.status` is `provisional | active | archived` (other values become `active`), and the new `contexts.name_source` (`anchor | model | user`) records who chose the name. Only a user's name is never replaced automatically.
+- SQLite cannot drop a constraint in place, so the migration rebuilds these five tables with foreign keys off, inside one transaction. It compares row counts, runs `foreign_key_check`, and rolls back on any mismatch.
+
+**Read-only prototype on the real database** (745 desktop rows, 38 browser captures, 6 file events, 15 media spans over 5 days):
+- 454 items formed 15 sessions, 19 segments, and 6 provisional contexts; 91% of the kept minutes ended up in a context.
+- Project work separated correctly: `kisisel-bellek` (111 min over 5 days), an optimization homework, and the `bitirme` folder.
+- Web-only interests were weaker. bge-small-en scores same-topic title pairs at a median of 0.59 and cross-topic pairs at 0.48 (90th percentile 0.58), and Turkish titles look alike regardless of topic, so LinkedIn browsing joined a context of military videos.
+- Next step: compare a multilingual embedding model, which would also help Turkish retrieval in chat.
 
 ## 7. Implement a shared job queue
 
