@@ -2,19 +2,21 @@
 
 | Entry point | What it is |
 | --- | --- |
-| `python -m backend.server.main` | **The desktop backend** (this document): stdin/stdout JSON lines; runs the watcher, activity and media tracking |
-| `python -m backend.server` (`http.py`) | The browser extension's HTTP receiver on `127.0.0.1:8000` (`SECOND_BRAIN_PORT`); runs on its own |
+| `python -m backend.server.main` | **The desktop backend** (this document): stdin/stdout JSON lines; runs the watcher, activity and media tracking, and the browser extension's receiver |
+| `python -m backend.server` (`http.py`) | The browser extension's HTTP receiver on `127.0.0.1:8000` (`SECOND_BRAIN_PORT`) alone, without the app; the desktop backend runs the same receiver itself |
 | `python -m backend.server.desktop` | An earlier read-only stdin/stdout server (status, files, search, recent activity and browser items); the desktop app no longer starts it, and it is to be folded into `main.py` |
 
 # stdin/stdout backend
 
 The desktop app (`desktop/`, Tauri) starts the Python backend as a child process and
 talks to it with **JSON lines**: one JSON object per line, UTF-8, on the process's
-stdin (app → backend) and stdout (backend → app). There is no port and no HTTP. When the
+stdin (app → backend) and stdout (backend → app); the app uses no port. (The only port is
+the browser extension's receiver, `127.0.0.1:8000`, which the same process runs.) When the
 app closes the backend's stdin, the backend stops.
 
 One process runs everything: requests, the file watcher (`backend/fileTrack`), activity
-tracking and media tracking (`backend/activity/desktop`). Requests are read and answered
+tracking and media tracking (`backend/activity/desktop`), and the browser extension's HTTP
+receiver (`http.py`, on its own thread). Requests are read and answered
 on their own threads; on macOS the main thread runs the run loop that receives what
 Spotify and Music announce.
 
@@ -26,8 +28,14 @@ python -m backend.server.client --no-tracking     # client options are passed to
 
 Options: `--database PATH`, `--index-dir PATH`, `--watch FOLDER` (default
 `backend/fileTrack/core/`), `--no-watch`, `--no-tracking` (no window or media tracking),
-`--no-media` (windows only). Run only one watcher at a
+`--no-media` (windows only), `--no-browser` (no receiver for the browser extension),
+`--browser-port PORT` (default `SECOND_BRAIN_PORT` or 8000). Run only one watcher at a
 time: the server or `python -m backend.fileTrack.main`, not both.
+
+Only one server per database records (watches files, tracks windows and media, receives the
+browser extension's captures): the first one takes a lock, and a second one, say the terminal client next to the app, starts with recording
+off (`status` shows `"state": "off"` and the reason) but still searches, answers and shows the
+recorded history. Two recorders used to write every window span twice.
 
 ## Messages
 
@@ -53,8 +61,9 @@ time: the server or `python -m backend.fileTrack.main`, not both.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media` |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`) |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
+| `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (Qwen3.5-2B, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). Takes about 5–30 s on the CPU; `unavailable` if the GGUF model is not downloaded |
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
@@ -140,6 +149,7 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | `activity.span` | a focus span ended | the stored focus span |
 | `media.playing` | a track starts playing (new track, play after pause, resume) | as in `media.now`; not stored, live display only |
 | `media.span` | a media span ended | the stored media span |
+| `browser.capture` | the browser extension sent a new or changed page or video | `resourceId`, `updated` (the item now holds this capture); read it with `browser.recent` |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
 ## Errors

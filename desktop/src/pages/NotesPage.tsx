@@ -334,7 +334,16 @@ export function NotesPage({
             role="list"
             aria-label="Generated notes list"
           >
-            {filteredNotes.length === 0 ? (
+            {notes.length === 0 ? (
+              <div className="empty-state">
+                <SearchIcon />
+                <h3>No notes yet</h3>
+                <p>
+                  Notes generated from your activity will appear here. Until
+                  then, write one with New note.
+                </p>
+              </div>
+            ) : filteredNotes.length === 0 ? (
               <div className="empty-state">
                 <SearchIcon />
                 <h3>No matching notes</h3>

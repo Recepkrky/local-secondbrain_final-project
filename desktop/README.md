@@ -10,8 +10,8 @@ React (src/)  ──invoke("backend_request")──▶  Rust (src-tauri/src/back
               ◀──"backend-event" events────                                  ◀─stdout──
 ```
 
-The browser extension's HTTP receiver is separate: start `python -m backend.server` when
-you want to capture pages.
+The same backend also runs the browser extension's HTTP receiver on `127.0.0.1:8000`, so
+opening the app is enough for captured pages and videos to arrive.
 
 ## Run
 

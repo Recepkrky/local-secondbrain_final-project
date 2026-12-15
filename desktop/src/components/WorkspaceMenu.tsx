@@ -16,6 +16,7 @@ interface MenuEntry {
 }
 
 const MENU_ENTRIES: MenuEntry[] = [
+  { page: "activity", label: "Activity", icon: "activity" },
   { page: "directories", label: "Virtual directories", icon: "folders" },
   { page: "notes", label: "Generated notes", icon: "notes" },
   { page: "reminders", label: "Reminders", icon: "reminders" },

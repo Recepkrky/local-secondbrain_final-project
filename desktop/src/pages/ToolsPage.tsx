@@ -170,6 +170,14 @@ export function ToolsPage({
                 description="Tracks local playback sessions announced by Spotify and Music."
                 component={backendStatus.media}
               />
+              {backendStatus.browser && (
+                <ComponentStatusCard
+                  title="Browser extension"
+                  componentKey="browser"
+                  description={`Receives pages and videos from the Chrome extension on 127.0.0.1:${backendStatus.browser.port ?? 8000}.`}
+                  component={backendStatus.browser}
+                />
+              )}
             </section>
 
             <section className="settings-card" aria-label="Tracking controls">

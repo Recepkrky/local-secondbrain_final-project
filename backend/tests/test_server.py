@@ -4,15 +4,20 @@ import io
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -23,7 +28,7 @@ from backend.database.main import Chunk, File, initialize_database
 from backend.embedding.main import MODEL_DIR
 from backend.embedding.search import SearchResult
 from backend.server.history import record_file_event, recent_file_events
-from backend.server.main import Media, Output, Server
+from backend.server.main import Media, Output, Server, recorder_lock
 
 ROOT: Path = Path(__file__).resolve().parents[2]
 
@@ -94,7 +99,7 @@ class ServerTests(unittest.TestCase):
     def test_status_counts_files_and_reports_components(self) -> None:
         self.assertEqual(self.call({"id": 1, "method": "status"}), {"id": 1, "result": {
             "files": {}, "chunks": 0, "browserResources": 0, "watching": {"state": "off"}, "tracking": {"state": "off"},
-            "media": {"state": "off"},
+            "media": {"state": "off"}, "browser": {"state": "off"},
         }})
 
 
@@ -210,6 +215,72 @@ class ServerTests(unittest.TestCase):
                           "duration_seconds": 420, "end_reason": "switch"})
         recent = self.call({"id": 1, "method": "activity.recent"})["result"]
         self.assertEqual(recent, [event["data"]])
+
+
+    def test_only_one_backend_records_to_a_database(self) -> None:
+        database = Path(self.temporary.name) / "core.db"
+        first, reason = recorder_lock(database)
+        self.assertIsNotNone(first)
+        self.assertIsNone(reason)
+        try:
+            second, reason = recorder_lock(database)
+            self.assertIsNone(second)
+            self.assertIn(f"pid {os.getpid()}", reason)
+            other, _ = recorder_lock(Path(self.temporary.name) / "other.db")  # another database: its own lock
+            self.assertIsNotNone(other)
+            other.close()
+        finally:
+            first.close()
+        again, _ = recorder_lock(database)   # released with its holder
+        self.assertIsNotNone(again)
+        again.close()
+        self.server.recording_elsewhere = reason
+        status = self.call({"id": 1, "method": "status"})["result"]
+        self.assertEqual(status["tracking"], {"state": "off", "reason": reason})
+        self.assertEqual(self.call({"id": 2, "method": "tracking.pause"})["error"]["message"], reason)
+
+
+    def test_ask_answers_from_passages_with_numbered_sources(self) -> None:
+        with patch("backend.AI.llm.generate_response", return_value="Nearer the goal line [1].") as generate:
+            reply = self.call({"id": 1, "method": "ask", "params": {"query": "When is a player offside?", "k": 3}})
+        self.assertEqual(self.search.calls, [("When is a player offside?", 3, "chunks")])
+        result = reply["result"]
+        self.assertEqual((result["answer"], result["cited"]), ("Nearer the goal line [1].", [1]))
+        self.assertEqual({k: result["sources"][0][k] for k in ("number", "name", "heading", "file_id")},
+                         {"number": 1, "name": "offside.txt", "heading": "Rules", "file_id": 7})
+        self.assertIn("[1] offside.txt, Rules", generate.call_args.args[0][1]["content"])
+        self.assertEqual(result["basis"], "files")
+        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "Canberra."]):
+            general = self.call({"id": 2, "method": "ask", "params": {"query": "Capital of Australia?", "files_only": False}})
+        self.assertEqual((general["result"]["answer"], general["result"]["basis"]), ("Canberra.", "general"))
+        history = [{"question": "Capital of Australia?", "answer": "Canberra."}]
+        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "About 400,000."]) as generate:
+            follow = self.call({"id": 3, "method": "ask", "params": {
+                "query": "How many people live there?", "files_only": False, "history": history}})
+        self.assertEqual(follow["result"]["answer"], "About 400,000.")
+        self.assertEqual(self.search.calls[-1][0], "Capital of Australia?\nHow many people live there?")
+        self.assertEqual(generate.call_args.args[0][1:3], [{"role": "user", "content": "Capital of Australia?"},
+                                                            {"role": "assistant", "content": "Canberra."}])
+        searches = len(self.search.calls)
+        with patch("backend.AI.llm.generate_response", return_value="Offside means ahead of the ball.") as generate:
+            also = self.call({"id": 4, "method": "ask", "params": {"query": "When is a player offside?", "general": True}})
+        self.assertEqual((also["result"]["basis"], also["result"]["sources"]), ("general", []))
+        self.assertEqual((len(self.search.calls), generate.call_count), (searches, 1))
+
+
+    def test_ask_reports_a_missing_model_and_bad_questions(self) -> None:
+        with patch("backend.AI.llm.generate_response", side_effect=FileNotFoundError("Download the GGUF first")):
+            missing = self.call({"id": 1, "method": "ask", "params": {"query": "Anything?"}})
+        self.assertEqual(missing["error"]["code"], "unavailable")
+        self.assertIn("GGUF", missing["error"]["message"])
+        self.assertEqual(self.call({"id": 2, "method": "ask", "params": {"query": " "}})["error"]["code"], "invalid_params")
+        self.assertEqual(self.call({"id": 3, "method": "ask", "params": {"query": "Q?", "files_only": "no"}})["error"]["code"],
+                         "invalid_params")
+        self.assertEqual(self.call({"id": 5, "method": "ask", "params": {"query": "Q?", "general": 1}})["error"]["code"],
+                         "invalid_params")
+        for history in ("Q?", [{"question": "Q?"}], [["Q?", "A."]]):
+            self.assertEqual(self.call({"id": 4, "method": "ask", "params": {"query": "Q?", "history": history}})["error"]["code"],
+                             "invalid_params")
 
 
     def test_older_focus_spans_move_to_desktop_activities(self) -> None:
@@ -370,9 +441,13 @@ class ServerProcessTests(unittest.TestCase):
                 "The offside rule: an attacker is offside when nearer to the goal line than both "
                 "the ball and the second-last defender.\n"
             )
+            with socket.socket() as probe:   # a free port for the browser receiver
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
             process = subprocess.Popen(
                 [sys.executable, "-m", "backend.server.main", "--database", str(root / "test.db"),
-                 "--index-dir", str(root / "indexes"), "--watch", str(root / "watch"), "--no-tracking"],
+                 "--index-dir", str(root / "indexes"), "--watch", str(root / "watch"), "--no-tracking",
+                 "--browser-port", str(port)],
                 cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding="utf-8", bufsize=1,
             )
@@ -394,6 +469,23 @@ class ServerProcessTests(unittest.TestCase):
                 indexed = next_message(lambda m: m.get("event") == "file.event")
                 send({"id": 1, "method": "search", "params": {"query": "when is a player offside", "k": 3}})
                 found = next_message(lambda m: m.get("id") == 1)
+                # The extension's receiver runs in the same process: a capture arrives as an event.
+                body = json.dumps({
+                    "schemaVersion": 1, "id": str(uuid4()), "itemId": "a" * 64, "mainType": "item",
+                    "adapter": "medium", "type": "article_viewed", "occurredAt": "2026-11-02T10:00:00.000Z",
+                    "url": "https://medium.com/test-123", "title": "Test article", "data": {"content": "Text"},
+                }).encode()
+                post = urllib.request.Request(f"http://127.0.0.1:{port}/events", data=body, method="POST", headers={
+                    "Content-Type": "application/json", "X-Second-Brain": "browser-extension"})
+                for attempt in range(50):   # "ready" comes before the receiver listens
+                    try:
+                        saved = json.loads(urllib.request.urlopen(post, timeout=5).read())
+                        break
+                    except urllib.error.URLError:
+                        time.sleep(0.1)
+                captured = next_message(lambda m: m.get("event") == "browser.capture")
+                send({"id": 3, "method": "status"})
+                browser = next_message(lambda m: m.get("id") == 3)["result"]["browser"]
                 send({"id": 2, "method": "shutdown"})
                 stopped = next_message(lambda m: m.get("id") == 2)
                 self.assertEqual(process.wait(timeout=30), 0)
@@ -408,6 +500,8 @@ class ServerProcessTests(unittest.TestCase):
         self.assertEqual([hit["name"] for hit in found["result"]["results"]], ["offside.txt"])
         self.assertIn("second-last defender", found["result"]["results"][0]["chunk"]["text"])
         self.assertEqual(stopped["result"], {"stopped": True})
+        self.assertEqual(captured["data"], {"resourceId": saved["resourceId"], "updated": True})
+        self.assertEqual(browser, {"state": "running", "port": port})
 
 
 if __name__ == "__main__":

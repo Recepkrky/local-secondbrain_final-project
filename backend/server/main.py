@@ -6,10 +6,12 @@ backend/server/README.md; python -m backend.server.client sends requests by hand
 """
 
 import argparse
+import hashlib
 import json
 import os
 import signal
 import sys
+import tempfile
 import traceback
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -126,6 +128,33 @@ def indexed_file(file: File, chunks: int) -> dict[str, Any]:
     }
 
 
+def recorder_lock(database: Path) -> tuple[TextIO | None, str | None]:
+    """Only one backend per database may record (watch files, track windows and media): two of
+    them, say the app's and one started in a terminal, would write every span twice.
+
+    Returns (the open lock file, None) to this process, or (None, why not) when another backend
+    holds it. The lock is the operating system's (flock): it goes away with the process, even
+    after a crash. Without flock (Windows) every backend records."""
+    try:
+        import fcntl
+    except ImportError:
+        return None, None
+    name: str = hashlib.sha256(str(database.resolve()).encode()).hexdigest()[:16]
+    handle: TextIO = open(Path(tempfile.gettempdir()) / f"core-recorder-{name}.lock", "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.seek(0)
+        holder: str = handle.read().strip()
+        handle.close()
+        return None, f"another Core backend{f' (pid {holder})' if holder else ''} is already recording to this database"
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle, None
+
+
 class Watcher:
     """The file watcher (backend/fileTrack) in this process instead of its own command."""
 
@@ -168,6 +197,56 @@ class Watcher:
 
     def status(self) -> dict[str, Any]:
         return {"state": self.state, "folder": str(self.folder), **({"error": self.error} if self.error else {})}
+
+
+class Receiver:
+    """The browser extension's HTTP receiver (backend/server/http.py) on its own thread, so the
+    app alone runs everything; the extension posts to http://127.0.0.1:8000/events."""
+
+    def __init__(self, port: int, sessions: sessionmaker[Session],
+                 on_capture: Callable[[dict[str, Any]], None]) -> None:
+        import uvicorn
+
+        from backend.server.http import create_app
+
+        self.port: int = port
+        # No log config: uvicorn's access log writes to stdout, which carries the protocol.
+        config: Any = uvicorn.Config(create_app(sessions, on_capture), host="127.0.0.1", port=port,
+                                     log_config=None, access_log=False, log_level="warning")
+        self._server: Any = uvicorn.Server(config)
+        self.error: str | None = None
+        self._stopping: bool = False
+        self._thread: Thread = Thread(target=self._run, name="receiver", daemon=True)
+
+
+    def start(self) -> None:
+        self._thread.start()
+
+
+    def _run(self) -> None:
+        try:
+            self._server.run()
+        except BaseException as error:  # uvicorn exits (SystemExit) when the port is taken
+            if not isinstance(error, SystemExit):
+                traceback.print_exc(file=sys.stderr)
+        if not self._stopping:
+            self.error = (f"could not listen on 127.0.0.1:{self.port}; is another receiver "
+                          "(python -m backend.server) running?")
+            log(f"receiver failed: {self.error}")
+
+
+    def stop(self) -> None:
+        self._stopping = True
+        self._server.should_exit = True
+        if self._thread.ident is not None:
+            self._thread.join(timeout=10)
+
+
+    def status(self) -> dict[str, Any]:
+        if self.error:
+            return {"state": "failed", "port": self.port, "error": self.error}
+        state: str = ("stopped" if self._stopping else "running" if self._server.started else "starting")
+        return {"state": state, "port": self.port}
 
 
 class Tracking:
@@ -318,6 +397,9 @@ class Server:
         self.sessions: sessionmaker[Session] = sessions
         self.search_engine: Any = search_engine
         self.watcher: Watcher | None = None
+        # Set when another backend records to the same database (recorder_lock).
+        self.recording_elsewhere: str | None = None
+        self.receiver: Receiver | None = None
         self.tracking: Tracking | None = None
         self.media: Media | None = None
         self.stopped: Event = Event()
@@ -325,6 +407,7 @@ class Server:
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
             "search": self.search,
+            "ask": self.ask,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
             "media.now": self.media_now,
@@ -350,6 +433,8 @@ class Server:
             self.tracking.start()
         if self.media is not None:
             self.media.start()
+        if self.receiver is not None:
+            self.receiver.start()
         self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
 
 
@@ -398,6 +483,8 @@ class Server:
             self.media.stop()
         if self.watcher is not None:
             self.watcher.stop()
+        if self.receiver is not None:
+            self.receiver.stop()
 
 
     # --- requests ---
@@ -437,10 +524,12 @@ class Server:
 
 
     def components(self) -> dict[str, Any]:
+        off: dict[str, Any] = {"state": "off", **({"reason": self.recording_elsewhere} if self.recording_elsewhere else {})}
         return {
-            "watching": self.watcher.status() if self.watcher is not None else {"state": "off"},
-            "tracking": self.tracking.status() if self.tracking is not None else {"state": "off"},
-            "media": self.media.status() if self.media is not None else {"state": "off"},
+            "watching": self.watcher.status() if self.watcher is not None else off,
+            "tracking": self.tracking.status() if self.tracking is not None else off,
+            "media": self.media.status() if self.media is not None else off,
+            "browser": self.receiver.status() if self.receiver is not None else off,
         }
 
 
@@ -477,6 +566,57 @@ class Server:
             } for hit in hits],
             "warnings": warnings,
         }
+
+
+    def ask(self, params: dict[str, Any]) -> dict[str, Any]:
+        # An answer from the indexed files by the local LLM, with its numbered sources (RAG).
+        # files_only=false lets the model answer from general knowledge when the files do not.
+        # history (earlier {question, answer} pairs) lets a follow-up refer back to them.
+        # general=true skips the files: the model's own answer, shown next to one from the files.
+        # The first question loads the model (a few seconds); an answer takes several more.
+        query: Any = params.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise RequestError("invalid_params", "query must be a non-empty string")
+        k: int = count_param(params, "k", 5, 10)
+        files_only: Any = params.get("files_only", True)
+        if not isinstance(files_only, bool):
+            raise RequestError("invalid_params", "files_only must be true or false")
+        history: Any = params.get("history", [])
+        if not isinstance(history, list) or not all(
+                isinstance(turn, dict) and isinstance(turn.get("question"), str)
+                and isinstance(turn.get("answer"), str) for turn in history):
+            raise RequestError("invalid_params", "history must be a list of {question, answer} strings")
+        general: Any = params.get("general", False)
+        if not isinstance(general, bool):
+            raise RequestError("invalid_params", "general must be true or false")
+        turns: list[dict[str, str]] = [{"question": turn["question"], "answer": turn["answer"]} for turn in history]
+        from backend.AI import llm, rag
+
+        def generate(messages: list[dict[str, str]]) -> str:
+            return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS)
+
+        if general:  # only the model's own knowledge, no search
+            try:
+                return rag.general_answer(query, generate, turns)
+            except FileNotFoundError as error:
+                raise RequestError("unavailable", str(error)) from error
+        if self.search_engine is None:
+            raise RequestError("unavailable", "search is not available")
+
+        def search(question: str, count: int) -> list[Any]:
+            with self._search_lock:
+                return self.search_engine.search(question, count, "chunks")
+
+        try:
+            return rag.answer(query, search, generate, k, files_only, self._embedder(), turns)
+        except FileNotFoundError as error:  # the GGUF model is not downloaded
+            raise RequestError("unavailable", str(error)) from error
+
+
+    def _embedder(self) -> Callable[[list[str]], Any] | None:
+        # The search engine's embedding model, to check that an answer comes from its passages.
+        embeddings: Any = getattr(self.search_engine, "embeddings", None)
+        return None if embeddings is None else (lambda texts: embeddings.model.encode(texts))
 
 
     def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -555,11 +695,17 @@ class Server:
     def trackers(self) -> list[Any]:
         parts: list[Any] = [part for part in (self.tracking, self.media) if part is not None and part.available]
         if not parts:
-            raise RequestError("unavailable", "activity tracking is off (--no-tracking) or not available here")
+            raise RequestError("unavailable", self.recording_elsewhere
+                               or "activity tracking is off (--no-tracking) or not available here")
         return parts
 
 
     # --- events from the watcher and the tracker (their threads) ---
+
+    def on_browser_capture(self, result: dict[str, Any]) -> None:
+        # A page or video the extension sent (the receiver's thread): the app refreshes its lists.
+        self.output.event("browser.capture", {key: result.get(key) for key in ("resourceId", "updated")})
+
 
     def on_file_result(self, info: dict[str, Any]) -> None:
         try:
@@ -614,6 +760,10 @@ def main() -> None:
     parser.add_argument("--no-watch", action="store_true", help="do not start the file watcher")
     parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking (windows and media)")
     parser.add_argument("--no-media", action="store_true", help="track windows but not what Spotify or Music plays")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="do not receive the browser extension's captures (127.0.0.1:8000)")
+    parser.add_argument("--browser-port", type=int, default=None,
+                        help="port of the browser receiver (default SECOND_BRAIN_PORT or 8000)")
     args = parser.parse_args()
 
     output: Output = Output(protocol_stream())
@@ -634,6 +784,17 @@ def main() -> None:
         # One model in memory; search and the watcher keep separate index snapshots.
         model: Any = load_model()
         server: Server = Server(output, sessions, SearchEngine(EmbeddingStore(args.index_dir, model), sessions))
+        # `lock` stays open while this process serves; closing it would let a second backend record.
+        records: bool = not (args.no_watch and args.no_tracking and args.no_browser)
+        lock, elsewhere = recorder_lock(args.database) if records else (None, None)
+        if elsewhere:  # search, answers and the recorded history still work; only recording is off
+            log(f"not recording: {elsewhere}")
+            server.recording_elsewhere = elsewhere
+            args.no_watch = args.no_tracking = args.no_browser = True
+        if not args.no_browser:
+            from backend.server.http import PORT
+
+            server.receiver = Receiver(args.browser_port or PORT, sessions, server.on_browser_capture)
         if not args.no_watch:
             pipeline: FilePipeline = FilePipeline(EmbeddingStore(args.index_dir, model), sessions)
             server.watcher = Watcher(args.watch.resolve(), pipeline, server.on_file_result)

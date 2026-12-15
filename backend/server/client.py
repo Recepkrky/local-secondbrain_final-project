@@ -3,6 +3,7 @@
 Run from the project root:  python -m backend.server.client [server options, e.g. --no-tracking]
 
     status                     search <text> [k]          files [limit]   (indexed files)
+    ask <question>             (an answer from your files by the local LLM, with sources)
     events [limit]             activity [limit]           media [limit]   (Spotify, Music)
     now   (playing right now)  pause / resume / quit
     <method> [JSON params]     e.g. files.list {"status": "failed"}
@@ -26,6 +27,8 @@ def request(line: str) -> tuple[str, dict[str, Any]]:
     rest = rest.strip()
     if rest.startswith("{"):
         return SHORTCUTS.get(command, command), json.loads(rest)
+    if command == "ask":
+        return "ask", {"query": rest}
     if command == "search":
         words: list[str] = rest.split()
         if len(words) > 1 and words[-1].isdigit():

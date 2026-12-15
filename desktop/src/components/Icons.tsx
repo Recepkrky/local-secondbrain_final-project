@@ -181,6 +181,7 @@ export function MoonIcon() {
 }
 
 export type MenuIconName =
+  | "activity"
   | "folders"
   | "notes"
   | "reminders"
@@ -191,6 +192,12 @@ export type MenuIconName =
 
 export function WorkspaceIcon({ name }: { name: MenuIconName }) {
   switch (name) {
+    case "activity":
+      return (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 12h4l3-8 4 16 3-8h4" />
+        </svg>
+      );
     case "folders":
       return (
         <svg viewBox="0 0 24 24" aria-hidden="true">

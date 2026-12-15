@@ -27,6 +27,9 @@ import {
 } from "../storage";
 import { statusPillTone } from "../utils";
 
+// The backend answers with a fixed prompt (backend/AI/rag.py); presets are not sent yet.
+const PROMPTS_CONNECTED = false;
+
 type SettingsTab =
   | "workspace"
   | "model"
@@ -159,6 +162,7 @@ export function SettingsPage({
         (event.metaKey || event.ctrlKey) &&
         event.key.toLowerCase() === "s" &&
         activeTab === "system-prompt" &&
+        PROMPTS_CONNECTED &&
         promptDirty
       ) {
         event.preventDefault();
@@ -382,6 +386,7 @@ export function SettingsPage({
         actions={
           activeTab === "system-prompt" ? (
             <button
+              disabled={!PROMPTS_CONNECTED}
               type="button"
               id="new-preset-btn"
               className="btn-primary"
@@ -531,13 +536,15 @@ export function SettingsPage({
 
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Identity</h2>
+                <h2>
+                  Identity <span className="soon-badge">Not connected yet</span>
+                </h2>
                 <p>
                   Name your workspace and choose the language Core uses across
                   menus and exports.
                 </p>
               </div>
-              <div className="section-body">
+              <div className="section-body" inert>
                 <div className="settings-card">
                   <div className="setting-rows">
                     <div className="setting-row">
@@ -757,44 +764,38 @@ export function SettingsPage({
           >
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Intelligence</h2>
+                <h2>Answers</h2>
                 <p>
-                  Pick the default model Core uses for conversations, note
-                  synthesis, and recall.
+                  Choose what Core may answer from. A local model (Qwen3.5 2B)
+                  writes the answers on this computer; nothing leaves it.
                 </p>
               </div>
               <div className="section-body">
                 <div
-                  className="choice-grid-3"
+                  className="choice-grid-2"
                   role="radiogroup"
-                  aria-label="Default model"
+                  aria-label="Answer sources"
                 >
                   {(
                     [
                       [
-                        "core-fast",
-                        "Core Fast",
-                        "Instant replies for quick captures, lookups, and daily check-ins.",
-                        "Lowest latency",
-                      ],
-                      [
-                        "core-balanced",
-                        "Core Balanced",
-                        "Thoughtful everyday partner for notes, reminders, and planning.",
+                        true,
+                        "Only my files",
+                        "Answers come from your indexed files, with numbered sources. If the files do not cover a question, Core says so.",
                         "Recommended",
                       ],
                       [
-                        "core-deep",
-                        "Core Deep",
-                        "Extended reasoning for research synthesis and complex trade-offs.",
-                        "Deep context",
+                        false,
+                        "Files, then general knowledge",
+                        "Your files come first. If they do not cover a question, the local model answers from its own knowledge, and the answer is marked.",
+                        "Can be less accurate",
                       ],
-                    ] as [CoreSettings["model"], string, string, string][]
+                    ] as [boolean, string, string, string][]
                   ).map(([val, title, desc, meta]) => {
-                    const selected = settings.model === val;
+                    const selected = settings.filesOnly === val;
                     return (
                       <button
-                        key={val}
+                        key={title}
                         type="button"
                         role="radio"
                         aria-checked={selected}
@@ -803,8 +804,8 @@ export function SettingsPage({
                         }
                         onClick={() =>
                           onUpdateSettings(
-                            { ...settings, model: val },
-                            `Selected ${title}.`,
+                            { ...settings, filesOnly: val },
+                            `Answers: ${title.toLowerCase()}.`,
                           )
                         }
                       >
@@ -825,13 +826,15 @@ export function SettingsPage({
 
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Reasoning style</h2>
+                <h2>
+                  Reasoning style <span className="soon-badge">Not connected yet</span>
+                </h2>
                 <p>
                   Adjust how tightly Core sticks to facts versus exploring open
                   ideas.
                 </p>
               </div>
-              <div className="section-body">
+              <div className="section-body" inert>
                 <div
                   className="segment-control"
                   role="radiogroup"
@@ -867,13 +870,15 @@ export function SettingsPage({
 
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Second brain memory</h2>
+                <h2>
+                  Second brain memory <span className="soon-badge">Not connected yet</span>
+                </h2>
                 <p>
                   Decide what Core automatically extracts and how far back it
                   searches.
                 </p>
               </div>
-              <div className="section-body">
+              <div className="section-body" inert>
                 <div className="settings-card">
                   <div className="setting-rows">
                     <div className="setting-row">
@@ -983,7 +988,13 @@ export function SettingsPage({
 
         {/* 3. SYSTEM PROMPT STUDIO */}
         {activeTab === "system-prompt" && (
+          <>
+          <p className="soon-banner" role="note">
+            <span className="soon-badge">Not connected yet</span> Core answers
+            with a fixed prompt for now; these presets are not used yet.
+          </p>
           <section
+            inert={!PROMPTS_CONNECTED}
             className="prompt-layout"
             role="tabpanel"
             aria-label="System prompt settings"
@@ -1304,6 +1315,7 @@ export function SettingsPage({
               </article>
             )}
           </section>
+          </>
         )}
 
         {/* 4. NOTIFICATIONS */}
@@ -1315,13 +1327,15 @@ export function SettingsPage({
           >
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Daily rhythm</h2>
+                <h2>
+                  Daily rhythm <span className="soon-badge">Not connected yet</span>
+                </h2>
                 <p>
                   Set when Core delivers your morning digest and holds quiet
                   hours overnight.
                 </p>
               </div>
-              <div className="section-body">
+              <div className="section-body" inert>
                 <div className="settings-card">
                   <div className="setting-rows">
                     <div className="setting-row">
@@ -1451,10 +1465,12 @@ export function SettingsPage({
 
             <div className="settings-section">
               <div className="section-intro">
-                <h2>Alerts</h2>
+                <h2>
+                  Alerts <span className="soon-badge">Not connected yet</span>
+                </h2>
                 <p>Choose how due reminders surface while you work.</p>
               </div>
-              <div className="section-body">
+              <div className="section-body" inert>
                 <div className="settings-card">
                   <div className="setting-rows">
                     <div className="setting-row">
@@ -1544,21 +1560,7 @@ export function SettingsPage({
                       </span>
                     </div>
                   </div>
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      checked={settings.localOnly}
-                      onChange={(event) =>
-                        onUpdateSettings(
-                          { ...settings, localOnly: event.target.checked },
-                          event.target.checked
-                            ? "Local-first storage active."
-                            : "Sync preference updated.",
-                        )
-                      }
-                    />
-                    <span className="switch-track" />
-                  </label>
+<span className="soon-badge is-on">Always on</span>
                 </div>
 
                 <div className="settings-card">
@@ -1620,7 +1622,7 @@ export function SettingsPage({
               <div className="section-intro">
                 <h2>Reset</h2>
                 <p>
-                  Restore UI preferences, sample notes, reminders, and presets
+                  Restore UI preferences, notes, reminders, and presets
                   to defaults. Your indexed backend files are not touched.
                 </p>
               </div>

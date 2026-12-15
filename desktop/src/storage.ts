@@ -2,6 +2,7 @@ export type ThemeMode = "light" | "dark";
 
 export type AppPage =
   | "chat"
+  | "activity"
   | "directories"
   | "notes"
   | "reminders"
@@ -13,9 +14,9 @@ export const STORAGE_KEYS = {
   theme: "core.theme",
   settings: "core.settings.v1",
   systemPrompt: "core.systemPrompt.v1",
-  notes: "core.generatedNotes.v1",
-  reminders: "core.reminders.cal.v1",
-  profile: "core.profile.v1",
+  notes: "core.generatedNotes.v2",
+  reminders: "core.reminders.cal.v2",
+  profile: "core.profile.v2",
 } as const;
 
 /* ---------- Theme ---------- */
@@ -52,6 +53,8 @@ export interface CoreSettings {
   language: "en" | "tr" | "de";
   sendKey: "enter" | "cmd-enter";
   reducedMotion: boolean;
+  /** Chat answers only from indexed files (true) or falls back to the model's general knowledge. */
+  filesOnly: boolean;
   model: "core-fast" | "core-balanced" | "core-deep";
   creativity: "Precise" | "Balanced" | "Creative";
   autoNotes: boolean;
@@ -72,6 +75,7 @@ export const DEFAULT_SETTINGS: CoreSettings = {
   language: "en",
   sendKey: "enter",
   reducedMotion: false,
+  filesOnly: true,
   model: "core-balanced",
   creativity: "Balanced",
   autoNotes: true,
@@ -231,103 +235,6 @@ export interface GeneratedNote {
   takeaways: string[];
 }
 
-export const SEED_NOTES: GeneratedNote[] = [
-  {
-    id: "note-1",
-    title: "Core interface principles & visual restraint",
-    category: "Research",
-    source: "Synthesized from chat · Design review",
-    updated: "Today · 11:40",
-    pinned: true,
-    body: [
-      "Keep every surface quiet and legible. Primary interactions rely on clear spacing, hairline dividers, and a single cobalt blue accent rather than heavy elevation or competing chrome.",
-      "Workspace panels use translucent glass over the paper canvas so context feels attached to the conversation instead of interrupting it.",
-    ],
-    takeaways: [
-      "Use #f7f8fa paper canvas with subtle cobalt tint only for active focus and primary controls.",
-      "Preserve generous breathing room around reading columns (max 65–72ch line measure).",
-      "Avoid nested cards when a clean hairline rule communicates hierarchy better.",
-    ],
-  },
-  {
-    id: "note-2",
-    title: "Weekly sync — Memory indexing latency",
-    category: "Meetings",
-    source: "Synthesized from meeting transcript",
-    updated: "Today · 09:15",
-    pinned: true,
-    body: [
-      "Reviewed retrieval speed across recent notes and virtual directory embeddings. Cold queries dropped from 420ms to 165ms after moving chunk summaries into an incremental background pass.",
-      "Next milestone focuses on keeping follow-up citations transparent so users can inspect which note informed an answer.",
-    ],
-    takeaways: [
-      "Incremental summarization runs after 30 seconds of idle chat time.",
-      "Attach source timestamps to every generated note automatically.",
-      "Target sub-150ms local search filtering on desktop and mobile.",
-    ],
-  },
-  {
-    id: "note-3",
-    title: "Ambient reminders from natural chat phrasing",
-    category: "Ideas",
-    source: "Synthesized from chat · Quick capture",
-    updated: "Yesterday · 19:05",
-    pinned: false,
-    body: [
-      'Whenever a conversation contains a soft commitment ("follow up with Deniz on Friday" or "revisit API limits next week"), Core can propose a gentle reminder without forcing a calendar modal.',
-      "Dismissed suggestions should fade quietly and never nag twice for the same thread.",
-    ],
-    takeaways: [
-      "Detect date/time intent inline and surface a one-click confirmation chip.",
-      "Link each reminder back to the generated note for full context.",
-    ],
-  },
-  {
-    id: "note-4",
-    title: "Local-first storage & export format notes",
-    category: "Research",
-    source: "Synthesized from chat · Architecture",
-    updated: "Dec 10 · 16:22",
-    pinned: false,
-    body: [
-      "Storing generated notes as clean Markdown with YAML frontmatter guarantees portability. Users should always be able to copy or export any note with one click and zero proprietary lock-in.",
-    ],
-    takeaways: [
-      "Standard Markdown headings and bullet lists map cleanly to external editors.",
-      "Preserve creation metadata in lightweight frontmatter.",
-    ],
-  },
-  {
-    id: "note-5",
-    title: "Onboarding copy refinement",
-    category: "Meetings",
-    source: "Synthesized from chat · Copywriting",
-    updated: "Dec 9 · 14:48",
-    pinned: false,
-    body: [
-      'Shortened empty-state headlines across the workspace to match the calm voice of the main screen ("A little space for everything on your mind."). Removed exclamation marks and generic AI clichés.',
-    ],
-    takeaways: [
-      "Prefer calm, direct phrasing over promotional slogans.",
-      "Keep helper captions under one line whenever possible.",
-    ],
-  },
-  {
-    id: "note-6",
-    title: "Plugin permission boundaries draft",
-    category: "Ideas",
-    source: "Synthesized from chat · Security",
-    updated: "Dec 8 · 10:12",
-    pinned: false,
-    body: [
-      "Tools connected to Core should declare read vs. write scopes explicitly. Read-only context tools can stay seamless, while write actions (sending email, creating issues) require an explicit confirmation step.",
-    ],
-    takeaways: [
-      "Separate read-only workspace retrieval from external side effects.",
-      "Show active tool permissions clearly inside Plugins / tools.",
-    ],
-  },
-];
 
 export function loadNotes(): GeneratedNote[] {
   try {
@@ -341,11 +248,7 @@ export function loadNotes(): GeneratedNote[] {
   } catch {
     // ignore
   }
-  return SEED_NOTES.map((note) => ({
-    ...note,
-    body: [...note.body],
-    takeaways: [...note.takeaways],
-  }));
+  return [];
 }
 
 export function saveNotes(notes: GeneratedNote[]) {
@@ -405,84 +308,8 @@ export function startOfCalendarWeek(date: Date): Date {
   return addCalendarDays(date, -day);
 }
 
-export function buildSeedReminders(): RemindersState {
-  const today = new Date();
-  return {
-    items: [
-      {
-        id: "r-1",
-        title: "Review Generated notes layout",
-        date: toISODate(today),
-        time: "14:00",
-        repeat: "Once",
-        note: "From chat · Design review",
-        done: false,
-      },
-      {
-        id: "r-2",
-        title: "Weekly memory indexing sync",
-        date: toISODate(today),
-        time: "17:30",
-        repeat: "Weekly",
-        note: "From note · Weekly sync",
-        done: false,
-      },
-      {
-        id: "r-3",
-        title: "Test Markdown export in Safari",
-        date: toISODate(addCalendarDays(today, 1)),
-        time: "10:00",
-        repeat: "Once",
-        note: "Workspace reminder",
-        done: false,
-      },
-      {
-        id: "r-4",
-        title: "Draft System prompt presets",
-        date: toISODate(addCalendarDays(today, 2)),
-        time: "11:30",
-        repeat: "Once",
-        note: "Core UI milestone",
-        done: false,
-      },
-      {
-        id: "r-5",
-        title: "Audit plugin permission scopes",
-        date: toISODate(addCalendarDays(today, 4)),
-        time: "15:00",
-        repeat: "Once",
-        note: "From chat · Security",
-        done: false,
-      },
-      {
-        id: "r-6",
-        title: "Refine empty-state copy",
-        date: toISODate(addCalendarDays(today, -1)),
-        time: "13:00",
-        repeat: "Once",
-        note: "From chat · Copywriting",
-        done: true,
-      },
-    ],
-    suggestions: [
-      {
-        id: "s-1",
-        title: "Follow up with Deniz on API limits",
-        date: toISODate(addCalendarDays(today, 3)),
-        time: "14:00",
-        repeat: "Once",
-        note: "Detected in chat",
-      },
-      {
-        id: "s-2",
-        title: "Revisit virtual directory sync rules",
-        date: toISODate(addCalendarDays(today, 5)),
-        time: "16:00",
-        repeat: "Once",
-        note: "Detected in chat",
-      },
-    ],
-  };
+export function emptyReminders(): RemindersState {
+  return { items: [], suggestions: [] };
 }
 
 export function loadRemindersState(): RemindersState {
@@ -497,7 +324,7 @@ export function loadRemindersState(): RemindersState {
   } catch {
     // ignore
   }
-  return buildSeedReminders();
+  return emptyReminders();
 }
 
 export function saveRemindersState(state: RemindersState) {
@@ -527,16 +354,16 @@ export interface CoreProfile {
 }
 
 export const DEFAULT_PROFILE: CoreProfile = {
-  name: "Recep Karakaya",
-  nickname: "Recep",
-  email: "recep@core.local",
-  role: "Product design & engineering",
-  timezone: "Europe/Istanbul",
-  bio: "Designing Core with a friend — focused on clean Swiss minimalism, fast local workflows, and calm everyday tools.",
+  name: "",
+  nickname: "",
+  email: "",
+  role: "",
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+  bio: "",
   shareContext: true,
   workDays: ["Mon", "Tue", "Wed", "Thu", "Fri"],
-  workStart: "09:30",
-  workEnd: "18:30",
+  workStart: "09:00",
+  workEnd: "18:00",
   tint: "cobalt",
   photo: "",
 };

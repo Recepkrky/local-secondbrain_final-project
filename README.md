@@ -120,15 +120,16 @@ app setup: [desktop/README.md](desktop/README.md).
 
 ## Chrome extension
 
-Start the receiver in a separate terminal:
+The desktop app's backend runs the receiver, so opening the app is enough. To run the
+receiver alone, without the app:
 
 ```bash
 source backend/venv/bin/activate
 python -m backend.server.http
 ```
 
-The default address is `http://127.0.0.1:8000`; set `SECOND_BRAIN_PORT` to change
-the port. `/health` reports readiness and `/events` accepts browser captures.
+The default address is `http://127.0.0.1:8000`; set `SECOND_BRAIN_PORT` (or the backend's
+`--browser-port`) to change the port. `/health` reports readiness and `/events` accepts browser captures.
 The receiver initializes/migrates the same `my_database.db` used by the watcher.
 
 1. Open `chrome://extensions` and turn on **Developer mode**.

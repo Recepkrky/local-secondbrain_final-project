@@ -351,7 +351,7 @@
 
 .tools-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
@@ -3005,4 +3005,164 @@
   .profile-hero {
     padding: 18px;
   }
+}
+
+/* ---------- Not connected yet ---------- */
+.soon-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--badge-muted-bg);
+  color: var(--badge-muted-ink);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  vertical-align: middle;
+}
+
+.soon-badge.is-on {
+  margin-left: 0;
+  background: var(--badge-bg);
+  color: var(--badge-ink);
+}
+
+.soon-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--caption);
+}
+
+.soon-banner .soon-badge {
+  margin-left: 0;
+}
+
+[inert] {
+  opacity: 0.55;
+  user-select: none;
+}
+
+/* ---------- Activity ---------- */
+.activity-intro {
+  margin: 0;
+  max-width: 720px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--caption);
+}
+
+.activity-filters {
+  align-self: flex-start;
+  grid-template-columns: repeat(5, auto);
+}
+
+.activity-filters .segment-btn {
+  padding: 0 14px;
+}
+
+.activity-now {
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px;
+}
+
+.activity-now-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.activity-now-row span:last-child {
+  color: var(--caption);
+}
+
+.activity-day {
+  display: grid;
+  /* One column no wider than the page: long titles end in "…" instead of widening it. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+
+.activity-day-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--blue-sub);
+}
+
+.activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.activity-row {
+  display: grid;
+  grid-template-columns: 48px 72px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 16px;
+  font-size: 13px;
+}
+
+.activity-row + .activity-row {
+  border-top: 1px solid var(--line-soft);
+}
+
+.activity-time,
+.activity-duration {
+  color: var(--caption);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.activity-copy strong,
+.activity-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-copy strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.activity-copy span {
+  font-size: 12px;
+  color: var(--caption);
+}
+
+.activity-kind {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--badge-muted-bg);
+  color: var(--badge-muted-ink);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.activity-kind.is-browser,
+.activity-kind.is-media {
+  background: var(--badge-bg);
+  color: var(--badge-ink);
 }

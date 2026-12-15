@@ -11,8 +11,9 @@ Medium üzerinde erişime açık yazılar alınır; kesilmiş yazılar atlanır.
 arXiv abstract sayfalarından makale başlığı ve özeti alınır.
 Trello board JSON export'u tek item olarak alınır.
 GitHub repository ana sayfasındaki render edilmiş README tek item olarak alınır.
-Kayıtlar konsola yazılır ve service worker kuyruğuna gönderilir. Python sunucusu
-`python -m backend.server.http` ile başlatılır. Seçeneklerde endpoint
+Kayıtlar konsola yazılır ve service worker kuyruğuna gönderilir. Alıcı, masaüstü
+uygulamasının backend'iyle (`python -m backend.server.main`) birlikte açılır; tek başına
+`python -m backend.server.http` ile de başlatılabilir. Seçeneklerde endpoint
 `http://127.0.0.1:8000/events` olarak kaydedilince JSON POST teslimi başlar.
 Detaylar: [HTTP ve storage entegrasyonu](../md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 

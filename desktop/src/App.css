@@ -616,7 +616,11 @@ input {
   position: sticky;
   bottom: 0;
   z-index: 5;
-  background: var(--paper);
+  /* The body's own background, fixed to the window like it, so the strip behind the composer
+     (which hides the messages scrolling under it) does not show as a darker or lighter block. */
+  background: radial-gradient(ellipse at 105% 68%, var(--paper-glow) 0, transparent 46%),
+    var(--paper);
+  background-attachment: fixed;
   padding-top: 12px;
 }
 
@@ -1178,4 +1182,189 @@ body.motion-paused #workspace-menu[open],
 body.motion-paused .result-card,
 body.motion-paused .stream-cursor {
   animation: none !important;
+}
+
+/* ---------- Answers (ask) ---------- */
+.files-only-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--blue-sub);
+  cursor: pointer;
+  user-select: none;
+}
+
+.answer-elapsed {
+  color: var(--caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.answer-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--caption);
+}
+
+.answer-basis {
+  display: inline-flex;
+  align-items: center;
+  margin: 2px 0 10px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--badge-bg);
+  color: var(--badge-ink);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.answer-basis.is-general {
+  background: var(--badge-muted-bg);
+  color: var(--badge-muted-ink);
+}
+
+.answer-text p {
+  margin: 0 0 10px;
+  line-height: 1.6;
+}
+
+.answer-text p:last-child {
+  margin-bottom: 0;
+}
+
+.answer-text ul,
+.answer-text ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+  line-height: 1.6;
+}
+
+.answer-text li + li {
+  margin-top: 4px;
+}
+
+.answer-text > :last-child {
+  margin-bottom: 0;
+}
+
+.answer-text code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--chip-bg);
+  font-size: 0.92em;
+}
+
+.answer-text .cite {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  margin: 0 1px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--chip-bg);
+  color: var(--chip-ink);
+  font-size: 10px;
+  font-weight: 600;
+  text-decoration: none;
+  vertical-align: 2px;
+}
+
+.answer-text .cite:hover {
+  background: var(--chip-hover);
+}
+
+.answer-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--caption);
+}
+
+/* The model's own answer, asked for under an answer from the files */
+.answer-general {
+  margin-top: 16px;
+}
+
+.answer-general:has(.answer-basis) {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.answer-general-button {
+  padding: 6px 12px;
+  border: 1px solid var(--surface-tint-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--blue-sub);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.answer-general-button:hover {
+  background: var(--chip-bg);
+}
+
+.answer-general-button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.error-box .answer-general-button {
+  margin-top: 8px;
+}
+
+.answer-sources {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.answer-source details {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-card);
+}
+
+.answer-source summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+
+.answer-source summary::-webkit-details-marker {
+  display: none;
+}
+
+.answer-source .result-passage {
+  margin: 0;
+  padding: 0 12px 12px;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.answer-source:target details {
+  border-color: var(--line-blue);
+}
+
+.answer-source-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--chip-bg);
+  color: var(--chip-ink);
+  font-size: 10px;
+  font-weight: 600;
 }

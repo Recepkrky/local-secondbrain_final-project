@@ -7,9 +7,11 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
+  ask,
+  askGeneral,
   onBackendEvent,
-  search,
   status,
+  type AskTurn,
   type BackendError,
   type ComponentStatus,
   type Status,
@@ -23,6 +25,7 @@ import {
   type TopbarSharedProps,
 } from "./components/Topbar";
 import { WorkspaceMenu } from "./components/WorkspaceMenu";
+import { ActivityPage } from "./pages/ActivityPage";
 import { DirectoriesPage } from "./pages/DirectoriesPage";
 import { NotesPage } from "./pages/NotesPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -45,7 +48,25 @@ import "./assets/orb/particles.css";
 import "./App.css";
 import "./workspace.css";
 
-const SEARCH_RESULT_LIMIT = 3;
+// Passages the answer may draw on; five fit the model's context with room for the answer.
+const ANSWER_SOURCES = 5;
+// The backend uses the last 3 turns of the conversation (rag.MAX_HISTORY_TURNS).
+const ASK_HISTORY_TURNS = 3;
+
+/** Earlier answered turns, so a follow-up ("how many goals does he have?") knows who "he" is.
+ * A turn not found in the files counts with its general-knowledge answer, if it has one. */
+function historyOf(turns: ChatTurn[]): AskTurn[] {
+  return turns
+    .filter((turn) => turn.state === "done" && turn.answer)
+    .slice(-ASK_HISTORY_TURNS)
+    .map((turn) => ({
+      question: turn.query,
+      answer:
+        turn.answer?.basis === "none" && turn.general?.answer
+          ? turn.general.answer.answer
+          : (turn.answer?.answer ?? ""),
+    }));
+}
 
 function App() {
   const [activePage, setActivePage] = useState<AppPage>("chat");
@@ -69,7 +90,6 @@ function App() {
 
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const conversationEndRef = useRef<HTMLDivElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const nextTurnIdRef = useRef(1);
   const mountedRef = useRef(true);
@@ -188,6 +208,9 @@ function App() {
           setFileEventVersion((version) => version + 1);
           void refreshStatus();
           break;
+        case "browser.capture": // the count of captured pages in the status
+          void refreshStatus();
+          break;
         case "fatal":
           setStatusError({ code: "fatal", message: message.data.message });
           setConnectionState("disconnected");
@@ -222,6 +245,12 @@ function App() {
     };
   }, [refreshStatus]);
 
+  // The composer sticks to the bottom of the window and covers whatever is under it, so
+  // scroll to the very end of the page (the composer's own place), not to the last message.
+  const scrollToEnd = useCallback(() => {
+    window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, []);
+
   const scrollIfNearBottom = useCallback(() => {
     window.requestAnimationFrame(() => {
       const distanceFromBottom =
@@ -229,16 +258,19 @@ function App() {
         window.scrollY -
         window.innerHeight;
       if (distanceFromBottom < 180) {
-        conversationEndRef.current?.scrollIntoView({ block: "nearest" });
+        scrollToEnd();
       }
     });
-  }, []);
+  }, [scrollToEnd]);
 
+  // A new question or the last answer arriving: show the end. (A general-knowledge part added
+  // to an older turn does not jump there.)
+  const lastTurnState = turns[turns.length - 1]?.state;
   useEffect(() => {
     if (activePage === "chat" && turns.length > 0) {
-      conversationEndRef.current?.scrollIntoView({ block: "nearest" });
+      window.requestAnimationFrame(scrollToEnd);
     }
-  }, [activePage, turns]);
+  }, [activePage, turns.length, lastTurnState, scrollToEnd]);
 
   const handleTrackingUpdated = useCallback(
     (updated: { tracking: ComponentStatus; media: ComponentStatus }) => {
@@ -309,16 +341,18 @@ function App() {
       return;
     }
 
+    const history = historyOf(turns);
     const turnId = nextTurnIdRef.current++;
     setTurns((previous) => [
       ...previous,
       {
         id: turnId,
         query,
+        filesOnly: settings.filesOnly,
         state: "loading",
-        results: [],
-        warnings: [],
+        answer: null,
         error: null,
+        general: null,
       },
     ]);
 
@@ -329,7 +363,7 @@ function App() {
     }
 
     try {
-      const response = await search(query, SEARCH_RESULT_LIMIT);
+      const response = await ask(query, ANSWER_SOURCES, settings.filesOnly, history);
       if (!mountedRef.current) {
         return;
       }
@@ -339,8 +373,7 @@ function App() {
             ? {
                 ...turn,
                 state: "done",
-                results: response.results,
-                warnings: response.warnings ?? [],
+                answer: response,
                 error: null,
               }
             : turn,
@@ -362,6 +395,31 @@ function App() {
             : turn,
         ),
       );
+    }
+  }
+
+  // "Also answer from general knowledge" under an answer: the model's own answer, a separate part.
+  async function askGeneralFor(turnId: number) {
+    const index = turns.findIndex((turn) => turn.id === turnId);
+    const target = turns[index];
+    if (!target || target.general?.state === "loading") {
+      return;
+    }
+    const setGeneral = (general: ChatTurn["general"]) =>
+      setTurns((previous) =>
+        previous.map((turn) => (turn.id === turnId ? { ...turn, general } : turn)),
+      );
+    setGeneral({ state: "loading", answer: null, error: null });
+    try {
+      const response = await askGeneral(target.query, historyOf(turns.slice(0, index)));
+      if (mountedRef.current) {
+        setGeneral({ state: "done", answer: response, error: null });
+        scrollIfNearBottom();
+      }
+    } catch (cause) {
+      if (mountedRef.current) {
+        setGeneral({ state: "error", answer: null, error: toBackendError(cause) });
+      }
     }
   }
 
@@ -450,9 +508,9 @@ function App() {
                   key={turn.id}
                   turn={turn}
                   onStreamStep={scrollIfNearBottom}
+                  onAskGeneral={() => void askGeneralFor(turn.id)}
                 />
               ))}
-              <div ref={conversationEndRef} />
             </section>
 
             <div className="composer-area">
@@ -486,6 +544,27 @@ function App() {
                     <ContextIcon />
                     {composerContextText}
                   </span>
+                  <label
+                    className="files-only-toggle"
+                    title="On: answers only from your indexed files. Off: when your files do not cover a question, the local model answers from general knowledge."
+                  >
+                    <span>Only my files</span>
+                    <span className="switch">
+                      <input
+                        type="checkbox"
+                        checked={settings.filesOnly}
+                        onChange={(event) =>
+                          handleUpdateSettings(
+                            { ...settings, filesOnly: event.target.checked },
+                            event.target.checked
+                              ? "Answers only from your files."
+                              : "General knowledge allowed when your files do not cover a question.",
+                          )
+                        }
+                      />
+                      <span className="switch-track" />
+                    </span>
+                  </label>
                   <button
                     type="submit"
                     id="send-button"
@@ -508,6 +587,10 @@ function App() {
             </div>
           </main>
         </>
+      )}
+
+      {activePage === "activity" && (
+        <ActivityPage key={`activity-${workspaceResetKey}`} topbar={topbarShared} />
       )}
 
       {activePage === "directories" && (

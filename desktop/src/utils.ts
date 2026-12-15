@@ -23,7 +23,7 @@ export function formatScore(score: number): string {
   return score.toFixed(3);
 }
 
-export function getLocationLabel(chunk: SearchResult["chunk"]): string | null {
+export function getLocationLabel(chunk: Pick<SearchResult["chunk"], "page" | "heading">): string | null {
   const parts: string[] = [];
   if (chunk.page !== null && chunk.page !== undefined) {
     parts.push(`Page ${chunk.page}`);

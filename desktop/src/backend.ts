@@ -15,6 +15,7 @@ export interface ComponentStatus {
   error?: string;
   reason?: string;
   warnings?: string[];
+  port?: number; // browser: where the extension posts
 }
 
 export interface Status {
@@ -24,6 +25,7 @@ export interface Status {
   watching: ComponentStatus;
   tracking: ComponentStatus;
   media: ComponentStatus;
+  browser?: ComponentStatus; // the browser extension's receiver, in the same backend
 }
 
 export interface SearchResult {
@@ -100,6 +102,30 @@ export interface NowPlaying {
   seconds: number; // played so far
 }
 
+/** A numbered passage an answer is based on (ask). */
+export interface AnswerSource {
+  number: number;
+  file_id: number;
+  chunk_id: number;
+  path: string;
+  name: string;
+  page: number | null;
+  heading: string | null;
+  score: number;
+  text: string;
+}
+
+/**
+ * An answer by the local LLM; `cited` lists the source numbers it uses. `basis`: "files" (from the
+ * sources), "general" (the model's own knowledge; only with filesOnly false), "none" (not found).
+ */
+export interface Answer {
+  answer: string;
+  sources: AnswerSource[];
+  cited: number[];
+  basis: "files" | "general" | "none";
+}
+
 /** A page or item captured by the browser extension (browser.recent). Times are UTC with "Z". */
 export interface BrowserResource {
   resourceId: number;
@@ -121,6 +147,7 @@ export type BackendEvent =
   | { event: "activity.span"; data: FocusSpan }
   | { event: "media.playing"; data: NowPlaying }
   | { event: "media.span"; data: MediaSpan }
+  | { event: "browser.capture"; data: { resourceId: number; updated: boolean } }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
 
@@ -139,6 +166,17 @@ export function onBackendEvent(handler: (message: BackendEvent) => void): Promis
 export const status = () => request<Status>("status");
 export const search = (query: string, k = 5) =>
   request<{ results: SearchResult[]; warnings: string[] }>("search", { query, k });
+// Can take 10-30 seconds on the CPU (the first call also loads the model); a general-knowledge
+// fallback (filesOnly false) asks the model twice. history: the earlier turns, for follow-ups.
+export interface AskTurn {
+  question: string;
+  answer: string;
+}
+export const ask = (query: string, k = 5, filesOnly = true, history: AskTurn[] = []) =>
+  request<Answer>("ask", { query, k, files_only: filesOnly, history });
+// Only the model's own knowledge, no search: offered under an answer from the files.
+export const askGeneral = (query: string, history: AskTurn[] = []) =>
+  request<Answer>("ask", { query, general: true, history });
 export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
