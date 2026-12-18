@@ -154,14 +154,20 @@ function SourceItem({ source, turnId }: { source: AnswerSource; turnId: number }
 export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessageProps) {
   const answer = turn.answer;
   const words = useMemo(() => (answer ? answer.answer.match(/\S+\s*|\s+/g) ?? [] : []), [answer]);
-  const [shown, setShown] = useState(0);
+  // Only reveal answers that finish while mounted; remounting after returning from another page
+  // shows already-finished answers whole immediately.
+  const [shouldReveal, setShouldReveal] = useState(() => turn.state !== "done");
+  const [shown, setShown] = useState(() => (shouldReveal ? 0 : words.length));
   const elapsed = useElapsed(turn.state === "loading");
   const generalElapsed = useElapsed(turn.general?.state === "loading");
 
   // Reveal the finished answer word by word (it arrives whole; this is only presentation).
   useEffect(() => {
-    if (turn.state !== "done" || words.length === 0 || prefersReducedMotion()) {
+    if (!shouldReveal || turn.state !== "done" || words.length === 0 || prefersReducedMotion()) {
       setShown(words.length);
+      if (shouldReveal && turn.state === "done") {
+        setShouldReveal(false);
+      }
       return;
     }
     const step = Math.max(1, Math.ceil(words.length / MAX_TICKS));
@@ -173,10 +179,11 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessagePro
       onStreamStep?.();
       if (count >= words.length) {
         window.clearInterval(timer);
+        setShouldReveal(false);
       }
     }, WORD_TICK_MS);
     return () => window.clearInterval(timer);
-  }, [turn.state, words, onStreamStep]);
+  }, [shouldReveal, turn.state, words, onStreamStep]);
 
   const revealing = turn.state === "done" && shown < words.length;
   const cited = new Set(answer?.cited ?? []);
