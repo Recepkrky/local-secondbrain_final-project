@@ -162,6 +162,23 @@ def recorder_lock(database: Path) -> tuple[TextIO | None, str | None]:
     return handle, None
 
 
+def watch_root_problem(folder: Path) -> str | None:
+    """Why a folder is too broad, or holds system or application data, to watch; None when it is fine.
+    The home folder itself would bring in ~/Library (caches, app data) and everything else."""
+    folder = folder.resolve()
+    home = Path.home().resolve()
+    if folder.parent == folder:
+        return "Cannot watch the filesystem root"
+    if folder == home or home.is_relative_to(folder):
+        return "Cannot watch your whole home folder or a folder that contains it; choose a folder inside it"
+    system = [home / "Library", *(Path(name) for name in (
+        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/proc", "/sys", "/dev"))]
+    for place in system:
+        if folder == place or folder.is_relative_to(place):
+            return f"{place} holds system or application data, not your documents"
+    return None
+
+
 def load_watch_paths(sessions: sessionmaker[Session], default_folder: Path) -> tuple[list[Path], list[Path]]:
     """Read saved watched folders and files from `runtime_state`, seeding the default on first run."""
     with sessions() as database:
@@ -1137,8 +1154,9 @@ class Server:
                     raise RequestError("invalid_params", f"Path does not exist: {raw}")
                 resolved = candidate.resolve()
                 if resolved.is_dir():
-                    if resolved.parent == resolved:
-                        raise RequestError("invalid_params", "Cannot watch the filesystem root")
+                    problem = watch_root_problem(resolved)
+                    if problem:
+                        raise RequestError("invalid_params", problem)
                     if resolved not in roots:
                         roots.append(resolved)
                         added.append({"path": str(resolved), "kind": "dir"})

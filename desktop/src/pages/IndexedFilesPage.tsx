@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   addIgnorePath,
   addWatchPaths,
@@ -187,6 +187,8 @@ export function IndexedFilesPage({
   const [watchList, setWatchList] = useState<WatchList | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [removingWatch, setRemovingWatch] = useState<string | null>(null);
+  // Stopping a watch drops its files from the index (they stay on disk): ask once more first.
+  const [confirmingRemove, setConfirmingRemove] = useState<string | null>(null);
   const [watchError, setWatchError] = useState<BackendError | null>(null);
   const [pathInputOpen, setPathInputOpen] = useState(false);
   const [manualPath, setManualPath] = useState("");
@@ -431,6 +433,46 @@ export function IndexedFilesPage({
       setManualPath("");
       setPathInputOpen(false);
     }
+  }
+
+  function removeWatchControl(path: string, label: string, title: string, className: string,
+                              idle: ReactNode, indexed?: number) {
+    if (confirmingRemove === path) {
+      const note = indexed && indexed > 0
+        ? `${indexed} indexed ${indexed === 1 ? "file leaves" : "files leave"} the index; files stay on disk.`
+        : "It leaves the index; files stay on disk.";
+      return (
+        <span className="watch-remove-confirm" role="group" aria-label={`Confirm: stop watching ${label}`}>
+          <span className="watch-remove-note">{note}</span>
+          <button
+            type="button"
+            className="btn-danger-ghost btn-xs"
+            disabled={watchBusy || removingWatch === path}
+            onClick={() => {
+              setConfirmingRemove(null);
+              void handleRemoveWatch(path);
+            }}
+          >
+            Stop watching
+          </button>
+          <button type="button" className="btn-secondary btn-xs" onClick={() => setConfirmingRemove(null)}>
+            Cancel
+          </button>
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={className}
+        aria-label={`Stop watching ${label}`}
+        title={title}
+        disabled={watchBusy || removingWatch === path}
+        onClick={() => setConfirmingRemove(path)}
+      >
+        {idle}
+      </button>
+    );
   }
 
   async function handleRemoveWatch(targetPath: string) {
@@ -779,16 +821,8 @@ export function IndexedFilesPage({
                           ? `Ignore rules (${root.coreignoreRuleCount})`
                           : "Ignore rules"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn-secondary btn-xs watch-remove-btn"
-                        aria-label={`Stop watching ${root.name}`}
-                        title="Stop watching (files stay on disk)"
-                        disabled={watchBusy || removingWatch === root.path}
-                        onClick={() => void handleRemoveWatch(root.path)}
-                      >
-                        <CloseIcon />
-                      </button>
+                      {removeWatchControl(root.path, root.name, "Stop watching (files stay on disk)",
+                        "btn-secondary btn-xs watch-remove-btn", <CloseIcon />, root.indexedCount)}
                     </div>
                   </div>
                 );
@@ -814,16 +848,8 @@ export function IndexedFilesPage({
                     </span>
                   </div>
                   <div className="setting-control">
-                    <button
-                      type="button"
-                      className="btn-secondary btn-xs watch-remove-btn"
-                      aria-label={`Stop watching ${entry.name}`}
-                      title="Stop watching (file stays on disk)"
-                      disabled={watchBusy || removingWatch === entry.path}
-                      onClick={() => void handleRemoveWatch(entry.path)}
-                    >
-                      <CloseIcon />
-                    </button>
+                    {removeWatchControl(entry.path, entry.name, "Stop watching (file stays on disk)",
+                      "btn-secondary btn-xs watch-remove-btn", <CloseIcon />)}
                   </div>
                 </div>
               ))}
@@ -1214,15 +1240,8 @@ export function IndexedFilesPage({
                             {ignoringPath === file.path ? "Ignoring…" : "Ignore"}
                           </button>
                         ) : isDirectFile ? (
-                          <button
-                            type="button"
-                            className="btn-secondary btn-xs"
-                            disabled={watchBusy || removingWatch === file.path}
-                            title="Stop watching this file (keeps it on disk)"
-                            onClick={() => void handleRemoveWatch(file.path)}
-                          >
-                            {removingWatch === file.path ? "Removing…" : "Stop tracking"}
-                          </button>
+                          removeWatchControl(file.path, file.name, "Stop watching this file (keeps it on disk)",
+                            "btn-secondary btn-xs", removingWatch === file.path ? "Removing…" : "Stop tracking")
                         ) : null}
                       </div>
                     </div>

@@ -24,7 +24,7 @@ from backend.fileTrack.customHandler import customHandler
 from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher
 from backend.fileTrack.main import compute_watch_schedules, start_watching, start_watching_many
 from backend.fileTrack.pipeline import FilePipeline, is_ignore_file, is_supported_file
-from backend.server.main import Output, Server, Watcher, load_watch_paths
+from backend.server.main import Output, Server, Watcher, load_watch_paths, watch_root_problem
 
 
 class FakeEncoding:
@@ -669,3 +669,20 @@ class IgnorePipelineAndServerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchRootTests(unittest.TestCase):
+    def test_home_folder_its_parents_and_system_data_are_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve() / "Users" / "someone"
+            (home / "Library" / "Caches").mkdir(parents=True)
+            (home / "Documents" / "project").mkdir(parents=True)
+            with patch("pathlib.Path.home", return_value=home):
+                self.assertIn("home folder", watch_root_problem(home))
+                self.assertIn("home folder", watch_root_problem(home.parent))  # contains it
+                self.assertIn("system or application data", watch_root_problem(home / "Library" / "Caches"))
+                self.assertIsNone(watch_root_problem(home / "Documents" / "project"))
+                (Path(folder) / "elsewhere").mkdir()
+                self.assertIsNone(watch_root_problem(Path(folder) / "elsewhere"))  # outside home: fine
+                self.assertIn("filesystem root", watch_root_problem(Path("/")))
+                self.assertIn("system or application data", watch_root_problem(Path("/System")))

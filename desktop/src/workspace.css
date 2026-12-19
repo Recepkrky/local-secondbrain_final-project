@@ -3517,3 +3517,21 @@
 .context-card.is-unassigned {
   scroll-margin-top: 80px;
 }
+
+/* Second step of "Stop watching": a short note with confirm and cancel, in place of the button */
+.watch-remove-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.watch-remove-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.watch-remove-confirm .btn-danger-ghost {
+  height: 28px;
+}
