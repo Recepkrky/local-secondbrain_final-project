@@ -341,6 +341,59 @@ export interface LegacyReminderImportItem {
   done?: boolean;
 }
 
+export type InsightStatus = "new" | "needs_approval" | "seen" | "saved" | "dismissed";
+export type InsightFeedback = "useful" | "not_useful" | "not_now";
+export type InsightFeedbackAction = InsightFeedback | "mute";
+
+export interface InsightSentence {
+  text: string;
+  sources: number[];
+}
+
+export interface InsightSource {
+  number: number;
+  table: string;
+  id: number | string;
+  title: string;
+  url?: string;
+  path?: string;
+}
+
+export interface InsightRecord {
+  id: number;
+  contextId: number | null;
+  contextName: string | null;
+  signal: string;
+  need: string;
+  why: string;
+  title: string;
+  body: InsightSentence[];
+  sources: InsightSource[];
+  webQuery: string | null;
+  webProvider: string | null;
+  status: InsightStatus;
+  feedback: InsightFeedback | null;
+  feedbackAt: string | null;
+  noteId: string | null;
+  dedupeKey: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InsightSettings {
+  auto: boolean;
+  web: boolean;
+}
+
+export interface InsightStats {
+  total: number;
+  bySignal: Record<string, Record<string, number>>;
+  byFeedback: Record<string, number>;
+  byStatus: Record<string, number>;
+  summaries: { segment: number; context: number };
+}
+
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
@@ -353,6 +406,7 @@ export type BackendEvent =
   | { event: "contexts.updated"; data: Record<string, unknown> }
   | { event: "reminders.updated"; data: Record<string, unknown> }
   | { event: "reminders.due"; data: { reminders: ReminderRecord[]; missed: boolean } }
+  | { event: "insights.updated"; data: { action?: string; id?: number } }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
 
@@ -486,6 +540,34 @@ export const getReminderSettings = () =>
   request<ReminderSettings>("reminders.settings.get");
 export const setReminderSettings = (params: Partial<ReminderSettings>) =>
   request<ReminderSettings>("reminders.settings.set", params);
+
+export const listInsights = (
+  options: {
+    status?: InsightStatus | InsightStatus[];
+    contextId?: number;
+    limit?: number;
+    offset?: number;
+  } = {},
+) => request<{ insights: InsightRecord[]; total: number }>("insights.list", options);
+export const refreshInsights = (contextId?: number) =>
+  request<{ status: string; created: number; insight?: InsightRecord }>(
+    "insights.refresh",
+    contextId ? { contextId } : {},
+  );
+export const feedbackInsight = (id: number, value: InsightFeedbackAction) =>
+  request<{ insight: InsightRecord; muted: boolean }>("insights.feedback", { id, value });
+export const dismissInsight = (id: number) =>
+  request<{ insight: InsightRecord }>("insights.dismiss", { id });
+export const approveWebInsight = (id: number) =>
+  request<{ insight: InsightRecord }>("insights.approve_web", { id });
+export const saveInsightAsNote = (id: number) =>
+  request<{ insight: InsightRecord; note: { id: string; title: string } }>("insights.save", { id });
+export const getInsightSettings = () =>
+  request<InsightSettings>("insights.settings.get");
+export const setInsightSettings = (params: Partial<InsightSettings>) =>
+  request<InsightSettings>("insights.settings.set", params);
+export const getInsightStats = () =>
+  request<InsightStats>("insights.stats");
 
 
 export interface ToolResult {

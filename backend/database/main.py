@@ -348,6 +348,61 @@ class ReminderSuggestion(Base):
     created_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
 
 
+class Summary(Base):
+    __tablename__ = "summaries"
+    __table_args__ = (
+        alchemy.UniqueConstraint("scope", "ref_id"),
+        alchemy.CheckConstraint("scope IN ('segment','context')"),
+        alchemy.CheckConstraint("length(trim(text)) > 0 AND length(text) <= 1200"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope: Mapped[str] = mapped_column(alchemy.String(16), index=True)
+    ref_id: Mapped[int] = mapped_column(index=True)
+    text: Mapped[str] = mapped_column(alchemy.String(1200))
+    sources: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list, server_default="[]")
+    input_hash: Mapped[str] = mapped_column(alchemy.String(64))
+    model: Mapped[str] = mapped_column(alchemy.String(120), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+
+
+class Insight(Base):
+    __tablename__ = "insights"
+    __table_args__ = (
+        alchemy.CheckConstraint("length(trim(signal)) > 0 AND length(signal) <= 32"),
+        alchemy.CheckConstraint("length(trim(need)) > 0 AND length(need) <= 200"),
+        alchemy.CheckConstraint("length(why) <= 300"),
+        alchemy.CheckConstraint("length(trim(title)) > 0 AND length(title) <= 120"),
+        alchemy.CheckConstraint("web_query IS NULL OR length(web_query) <= 300"),
+        alchemy.CheckConstraint("status IN ('new','needs_approval','seen','saved','dismissed')"),
+        alchemy.CheckConstraint("feedback IS NULL OR feedback IN ('useful','not_useful','not_now')"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    context_id: Mapped[int | None] = mapped_column(
+        alchemy.ForeignKey("contexts.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    signal: Mapped[str] = mapped_column(alchemy.String(32), index=True)
+    need: Mapped[str] = mapped_column(alchemy.String(200))
+    why: Mapped[str] = mapped_column(alchemy.String(300), default="", server_default="")
+    title: Mapped[str] = mapped_column(alchemy.String(120))
+    body: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list, server_default="[]")
+    sources: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list, server_default="[]")
+    web_query: Mapped[str | None] = mapped_column(alchemy.String(300), nullable=True)
+    status: Mapped[str] = mapped_column(alchemy.String(20), default="new", server_default="new", index=True)
+    feedback: Mapped[str | None] = mapped_column(alchemy.String(20), nullable=True)
+    feedback_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    note_id: Mapped[str | None] = mapped_column(alchemy.String(260), nullable=True)
+    dedupe_key: Mapped[str] = mapped_column(alchemy.String, unique=True)
+    input_hash: Mapped[str] = mapped_column(alchemy.String(64))
+    model: Mapped[str] = mapped_column(alchemy.String(120), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+
+
 def initialize_database(database_engine: alchemy.Engine = engine) -> None:
     from .migrations import migrate
     migrate(database_engine)

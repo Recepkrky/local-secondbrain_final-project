@@ -29,8 +29,9 @@ from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player
 from backend.activity.desktop.spans import FocusSpan
 from backend.context import queries as context_queries
 from backend.context.job import ContextJob
-from backend.server.jobs import Queue, Schedule, USER, LINK
+from backend.server.jobs import Queue, Schedule, USER, LINK, ASSIST
 from backend.server import reminders as reminder_store
+from backend.insights import plan as insights_plan, signals as insights_signals, store as insights_store
 from backend.database.main import Link, LinkRequest, RuntimeState, Recap
 from backend.AI import background, tools
 from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
@@ -535,6 +536,10 @@ class Server:
         self.recording: bool = False
         self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         self._email_generate: Callable[..., Any] | None = None
+        self._insights_generate: Callable[..., Any] | None = None
+        self._insights_web: Callable[[str], list[dict[str, Any]]] | None = None
+        self._insights_web_provider: Callable[[], str | None] | None = None
+        self._title_cache: insights_signals.TitleEmbeddingCache | None = None
         self._due_interval: float = reminder_store.DUE_CHECK_INTERVAL
         self._video_interval: float = reminder_store.VIDEO_SCAN_INTERVAL
         self._last_due_check: float = 0.0
@@ -589,6 +594,15 @@ class Server:
             "reminders.dismiss": self.dismiss_reminder_suggestion,
             "reminders.settings.get": self.get_reminder_settings,
             "reminders.settings.set": self.set_reminder_settings,
+            "insights.list": self.list_insights,
+            "insights.refresh": self.refresh_insights,
+            "insights.feedback": self.feedback_insight,
+            "insights.dismiss": self.dismiss_insight,
+            "insights.approve_web": self.approve_web_insight,
+            "insights.save": self.save_insight,
+            "insights.settings.get": self.get_insight_settings,
+            "insights.settings.set": self.set_insight_settings,
+            "insights.stats": self.insight_stats,
         }
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="request")
         self._slots: BoundedSemaphore = BoundedSemaphore(max_pending)
@@ -872,8 +886,13 @@ class Server:
         if self._closed or not self._slots.acquire(blocking=False):
             self.output.error(request_id, "busy", "too many requests are waiting; try again")
             return None
-        if method in ("ask", "tools.run", "contexts.refresh"):
-            key = "review" if method == "contexts.refresh" else f"{method}-{request_id}"
+        if method in ("ask", "tools.run", "contexts.refresh", "insights.refresh", "insights.approve_web"):
+            if method == "contexts.refresh":
+                key = "review"
+            elif method == "insights.refresh":
+                key = "insights-refresh"
+            else:
+                key = f"{method}-{request_id}"
             def work(job):
                 return handler(params, job)
             queued = self.jobs.submit(key, USER, work)
@@ -1031,6 +1050,12 @@ class Server:
 
     def list_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = context_queries.list_contexts(self.sessions)
+        summaries = insights_store.summary_map(
+            self.sessions, "context", [c["id"] for c in result.get("contexts", [])],
+        )
+        for ctx in result.get("contexts", []):
+            if ctx["id"] in summaries:
+                ctx["summary"] = summaries[ctx["id"]]
         return {**result, "job": self.components()["contexts"]}
 
 
@@ -1041,7 +1066,14 @@ class Server:
         context_id: int | None = None if unassigned else self._id_param(params, "contextId")
         limit: int = count_param(params, "limit", 50, MAX_LIMIT)
         try:
-            return {"segments": context_queries.list_segments(self.sessions, context_id, limit)}
+            segments = context_queries.list_segments(self.sessions, context_id, limit)
+            summaries = insights_store.summary_map(
+                self.sessions, "segment", [s["id"] for s in segments],
+            )
+            for seg in segments:
+                if seg["id"] in summaries:
+                    seg["summary"] = summaries[seg["id"]]
+            return {"segments": segments}
         except context_queries.EditError as error:
             raise RequestError("invalid_params", str(error)) from error
 
@@ -1074,6 +1106,140 @@ class Server:
 
     def on_contexts_updated(self, result: dict[str, Any]) -> None:
         self.output.event("contexts.updated", result)
+        if self.recording and not self._closed:
+            try:
+                self.queue_insights_auto()
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+
+
+    # --- proactive 'For you' insights (backend/insights) ---
+
+    def _run_insight_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except insights_store.InsightValidationError as error:
+            raise RequestError("invalid_params", str(error)) from error
+
+    def _insights_title_cache(self) -> insights_signals.TitleEmbeddingCache:
+        if self._title_cache is None:
+            encode = self.contexts.encode if self.contexts is not None else self._embedder()
+            self._title_cache = insights_signals.TitleEmbeddingCache(encode)
+        return self._title_cache
+
+    def _insights_search_fn(self) -> Callable[[str, int], list[Any]] | None:
+        if self.search_engine is None:
+            return None
+
+        def retrieve(query: str, count: int) -> list[Any]:
+            with self._search_lock:
+                return self.search_engine.search(query, count, "chunks")
+
+        return retrieve
+
+    def _insights_allow_optional(self) -> bool:
+        try:
+            return bool(self.jobs.resources().get("optionalAllowed", False))
+        except Exception:
+            return False
+
+    def list_insights(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._run_insight_call(insights_store.list_insights, self.sessions, params)
+
+    def feedback_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.set_feedback, self.sessions, params, now=self._now())
+        self.output.event("insights.updated", {"action": "feedback", "id": result["insight"]["id"]})
+        return result
+
+    def dismiss_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.dismiss_insight, self.sessions, params, now=self._now())
+        self.output.event("insights.updated", {"action": "dismiss", "id": result["insight"]["id"]})
+        return result
+
+    def save_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(
+            insights_store.save_insight_as_note, self.sessions, self.notes_folder, params, now=self._now(),
+        )
+        self._watch_notes_folder()
+        self.output.event("insights.updated", {"action": "save", "id": result["insight"]["id"]})
+        return result
+
+    def get_insight_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        return insights_store.get_settings(self.sessions)
+
+    def set_insight_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.set_settings, self.sessions, params)
+        self.output.event("insights.updated", {"action": "settings"})
+        return result
+
+    def insight_stats(self, params: dict[str, Any]) -> dict[str, Any]:
+        return insights_store.get_stats(self.sessions)
+
+    def refresh_insights(self, params: dict[str, Any], job: Any) -> dict[str, Any]:
+        context_id = self._id_param(params, "contextId", required=False)
+        generate = self._insights_generate or tools.structured
+        web_provider_fn = self._insights_web_provider or insights_store.configured_web_provider
+        embeddings = getattr(self.search_engine, "embeddings", None)
+        result = self._run_insight_call(
+            insights_plan.refresh_current_context,
+            self.sessions,
+            context_id=context_id,
+            now=self._now(),
+            generate=generate,
+            embeddings=embeddings,
+            title_cache=self._insights_title_cache(),
+            search_engine=self.search_engine,
+            search_fn=self._insights_search_fn(),
+            web_provider_fn=web_provider_fn,
+            job=job,
+        )
+        if result.get("insight"):
+            self.output.event("insights.updated", {"action": "refresh", "id": result["insight"]["id"]})
+        return result
+
+    def approve_web_insight(self, params: dict[str, Any], job: Any) -> dict[str, Any]:
+        insight_id = self._id_param(params, "id")
+        generate = self._insights_generate or tools.structured
+        web_fn = self._insights_web or tools.web_search
+        result = self._run_insight_call(
+            insights_plan.approve_web_insight,
+            self.sessions,
+            insight_id,
+            now=self._now(),
+            web_fn=web_fn,
+            generate=generate,
+            job=job,
+        )
+        self.output.event("insights.updated", {"action": "approve_web", "id": result["insight"]["id"]})
+        return result
+
+    def queue_insights_auto(self) -> Any:
+        if not self.recording or self._closed:
+            return None
+        if not insights_store.get_settings(self.sessions)["auto"]:
+            return None
+        generate = self._insights_generate or tools.structured
+        web_provider_fn = self._insights_web_provider or insights_store.configured_web_provider
+        embeddings = getattr(self.search_engine, "embeddings", None)
+
+        def work(job: Any) -> dict[str, Any]:
+            result = insights_plan.run_auto_triggers(
+                self.sessions,
+                now=self._now(),
+                generate=generate,
+                allow_optional=self._insights_allow_optional,
+                embeddings=embeddings,
+                title_cache=self._insights_title_cache(),
+                search_engine=self.search_engine,
+                search_fn=self._insights_search_fn(),
+                web_provider_fn=web_provider_fn,
+                job=job,
+            )
+            for item in result.get("insights", []):
+                self.output.event("insights.updated", {"action": "auto", "id": item["id"]})
+            return result
+
+        return self.jobs.submit("insights-auto", ASSIST, work)
 
 
     # --- reminders and suggestions (backend/server/reminders.py) ---

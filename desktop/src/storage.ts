@@ -4,6 +4,7 @@ export type AppPage =
   | "chat"
   | "activity"
   | "indexed-files"
+  | "for-you"
   | "notes"
   | "reminders"
   | "tools"

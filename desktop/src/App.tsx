@@ -30,6 +30,7 @@ import {
 } from "./components/Topbar";
 import { WorkspaceMenu } from "./components/WorkspaceMenu";
 import { ActivityPage } from "./pages/ActivityPage";
+import { ForYouPage } from "./pages/ForYouPage";
 import { IndexedFilesPage } from "./pages/IndexedFilesPage";
 import { NotesPage } from "./pages/NotesPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -87,6 +88,7 @@ function App() {
   const [statusError, setStatusError] = useState<BackendError | null>(null);
   const [fileEventVersion, setFileEventVersion] = useState(0);
   const [remindersVersion, setRemindersVersion] = useState(0);
+  const [insightsVersion, setInsightsVersion] = useState(0);
   const [dueAlerts, setDueAlerts] = useState<
     Array<{ reminder: ReminderRecord; missed: boolean }>
   >([]);
@@ -237,6 +239,9 @@ function App() {
           break;
         case "reminders.updated":
           setRemindersVersion((version) => version + 1);
+          break;
+        case "insights.updated":
+          setInsightsVersion((version) => version + 1);
           break;
         case "reminders.due": {
           const incoming = message.data.reminders ?? [];
@@ -732,6 +737,15 @@ function App() {
           key={`indexed-files-${workspaceResetKey}`}
           topbar={topbarShared}
           fileEventVersion={fileEventVersion}
+          onNotify={notify}
+        />
+      )}
+
+      {activePage === "for-you" && (
+        <ForYouPage
+          key={`for-you-${workspaceResetKey}`}
+          topbar={topbarShared}
+          insightsVersion={insightsVersion}
           onNotify={notify}
         />
       )}

@@ -118,7 +118,20 @@ would need typed resource endpoints and capture/version references.
 Local recaps are disabled by default. Each enabled opportunity takes the segments worked on in
 the last two hours (their titles and a few source rows), skips a set it has already drafted
 from and duplicate text, and stores an unverified draft with source row references. Recaps never send web
-queries or schedule reminders.
+queries or schedule reminders. (TODO: "For you" insights below supersede this recap job and will replace it.)
+
+## Proactive "For you" insights
+
+The `backend/insights/` package (`memory.py`, `signals.py`, `plan.py`, `store.py`, `replay.py`) predicts helpful cards from segment and context memory (`summaries` and `insights` tables, migration `insights_v6`). Settings live in `runtime_state`: `insights.auto` (default `true`) and `insights.web` (default `false`).
+
+- **Memory (`memory.py`).** Closed segments with ≥ 5 active minutes are summarized by the local LLM (`ASSIST`, ≤ 2 sentences citing numbered items, ≤ 12 model summaries/hour, gated by `budget()`); shorter closed segments get a deterministic summary of their top 3 titles. Context summaries are rebuilt from their newest ≤ 8 segment summaries when ≥ 2 new ones exist and the previous rebuild is ≥ 3 hours old (≤ 4 sentences citing segment summaries). Re-summarization runs only when `input_hash` changes.
+- **Signals (`signals.py`, Python only).** Three deterministic signals return `{signal, contextId, strength, facts, candidates}`:
+  - `returned`: latest segment's context had no segment for ≥ 5 days before it.
+  - `long_running`: ≥ 30 active minutes on ≥ 3 distinct days in the last 10 days, with no insight card for that context in the last 3 days.
+  - `resurface`: indexed files opened/edited or reading captures with text last seen ≥ 14 days ago with ≥ 3 minutes spent on them then, scored by `similarity × log(1 + days) × log(1 + engagement_minutes)` using `bge-small` vectors (threshold `0.70`, top 3).
+  - TODO: add a `stuck` signal (many short visits to similar pages) and reminder-linked signals.
+- **Planner → Executor → Writer + Validator (`plan.py`).** In the recording backend (`insights.auto` on, `budget()` allowed, `ASSIST` priority), triggers run when the newest segment's context changes, on a new `returned` signal, and once per local day on first activity (for `long_running`), subject to ≤ 3 cards/hour, ≤ 10/day, 24 h cool-down per `(context, signal)`, and mute keys (`insights.mute:<contextId>:<signal>`). The planner outputs one `Strict` JSON deciding `skip`, `need`, `why`, and 0–2 actions (`read(ref)`, `search_local(query)`, `timeline(contextId)`, or `search_web(query)` only when `insights.web` is enabled and `CORE_SEARCH_ENDPOINT` is configured). Python executes local tools with hard size limits (≤ 3 hits, ≤ 400 chars/passage). `search_web` is **never** run automatically: it stores a `needs_approval` card and runs only on `insights.approve_web` (`USER` priority), with web text strictly untrusted (summarized by the writer only, never fed back to the planner). The writer produces 1–4 sentences citing numbered sources; Python clips overly long strings/lists before validation, drops out-of-range source numbers and unsourced sentences, and records empty/skipped/failed runs once in `insights.failed:<dedupe_key>` with `input_hash` so identical inputs are never retried.
+- **Evaluation CLI (`replay.py`).** Run `python -m backend.insights.replay --day YYYY-MM-DD --out <csv path> [--fake]` to copy the database read-only, walk the day's segments in time order, print signals, planner JSON, executed actions, cards, and validation drops, and write a CSV (`time, context, signal, need, title, body, sources, useful, comment`) for manual labelling. Never modifies the database and never runs web search.
 
 ## Reminders and suggestions
 
@@ -213,6 +226,14 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | `reminders.accept` | `id` + optional edited `title`, `note`, `due`, `allDay`, `repeat` | `{"reminder": ..., "suggestion": ...}` (links `reminder_id` and marks suggestion `accepted`); emits `reminders.updated` |
 | `reminders.dismiss` | `id` | `{"suggestion": ...}` (marks suggestion `dismissed`; `dedupe_key` prevents recreation); emits `reminders.updated` |
 | `reminders.settings.get` / `reminders.settings.set` | — / optional `fromEmail`, `fromVideos` (booleans) | `{"fromEmail": bool, "fromVideos": bool}`; `set` emits `reminders.updated` |
+| `insights.list` | optional `status` (string or list), `contextId`, `limit` (1–200, default 50), `offset` | `insights` (newest first, with cited `body`, numbered `sources`, `why`, `need`, `status`, `feedback`, `noteId`) and `total`; hides `needs_approval` when `insights.web` is off |
+| `insights.refresh` | optional `contextId` | Queued (`USER` priority): updates recent memory and runs signals/planner/writer for the current (or requested) context; emits `insights.updated` if created |
+| `insights.feedback` | `id`, `value` (`useful` \| `not_useful` \| `not_now` \| `mute`) | `{"insight": ..., "muted": bool}` (`mute` stores `insights.mute:<contextId>:<signal>`); emits `insights.updated` |
+| `insights.dismiss` | `id` | `{"insight": ...}` (`status: "dismissed"`); emits `insights.updated` |
+| `insights.approve_web` | `id` | Queued (`USER` priority): runs the exact approved `webQuery` via `CORE_SEARCH_ENDPOINT` and completes the card through the writer; emits `insights.updated` |
+| `insights.save` | `id` | `{"insight": ..., "note": ...}`; writes `<title>.note.md` with body and numbered `## Sources` via `backend/server/notes.py`, stores `noteId`, sets `status: "saved"`; emits `insights.updated` |
+| `insights.settings.get` / `insights.settings.set` | — / optional `auto`, `web` (booleans) | `{"auto": bool, "web": bool}` (`auto` defaults `true`, `web` defaults `false`); `set` emits `insights.updated` |
+| `insights.stats` | — | Counts by signal, feedback, status, and memory summaries (for evaluation) |
 | `tools.run` | `query`, optional `approvedWebQuery` | Answer with sources or `approvalRequired` for the exact web query |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
 
@@ -302,6 +323,7 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | `contexts.updated` | a run changed segments or contexts, or the user edited one | the run's counts (as `contexts.refresh` returns), or `edit` (the edit's name); read the lists again |
 | `reminders.updated` | a reminder, suggestion, or reminder setting changed | `action` (e.g. `create`, `update`, `complete`, `delete`, `accept`, `dismiss`, `import`, `settings`, `suggestions.created`) and optional `id`/`count` |
 | `reminders.due` | active reminder(s) reached their `due_at` (or were overdue at startup) | `reminders` (list of due reminders) and `missed` (`true` at startup for overdue reminders, `false` for live due checks) |
+| `insights.updated` | an insight card, feedback, saved note, or insight setting changed | `action` (`auto`, `refresh`, `feedback`, `dismiss`, `save`, `approve_web`, `settings`) and optional `id` |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
 ## Errors
