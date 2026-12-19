@@ -168,10 +168,11 @@ separately when collecting data. [Desktop setup and protocol](desktop/README.md)
 
 ## Local AI
 
-`backend/AI/` exposes a lazy, process-wide CPU model. Download it once using the HF CLI:
+`backend/AI/` exposes a lazy, process-wide model, Gemma 4 E2B (QAT, 4-bit), on the GPU when
+llama.cpp has one (Metal on a Mac). Download it once using the HF CLI:
 
 ```bash
-hf download unsloth/Qwen3.5-2B-GGUF Qwen3.5-2B-Q5_K_M.gguf --local-dir backend/models/qwen3.5-2b
+hf download unsloth/gemma-4-E2B-it-qat-GGUF gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf --local-dir backend/models/gemma-4-e2b
 hf download convaiinnovations/laya --include 'model.safetensors' 'config.json' 'rl_agent_config.json' 'encoder/*' 'tokenizer/*' 'README.md' --local-dir backend/models/laya
 ```
 
@@ -184,9 +185,10 @@ answer = generate_response([
 print(answer)
 ```
 
-Defaults: `n_ctx=4096`, `n_threads=4`, `n_gpu_layers=0`. Set
+Defaults: `n_ctx=4096`, `n_threads=4`, every layer on the GPU (`n_gpu_layers=-1`). Set
 `SECOND_BRAIN_MODEL_PATH` before the first call to use another local GGUF;
-`SECOND_BRAIN_N_CTX` and `SECOND_BRAIN_N_THREADS` override the other defaults.
+`SECOND_BRAIN_N_CTX`, `SECOND_BRAIN_N_THREADS` and `SECOND_BRAIN_GPU_LAYERS` (`0` = CPU only)
+override the other defaults. Why this model: `backend/AI/README.md`.
 One model instance is reused per process, with serialized inference. Nothing is
 downloaded automatically by this module. CPU wheels are available if a source
 build is unsuitable:

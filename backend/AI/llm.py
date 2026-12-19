@@ -4,8 +4,8 @@ from threading import Lock
 from typing import Any, Sequence
 
 
-DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "qwen3.5-2b"
-                            / "Qwen3.5-2B-Q5_K_M.gguf")
+DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "gemma-4-e2b"
+                            / "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf")
 _model: Any = None
 _load_lock = Lock()
 _inference_lock = Lock()
@@ -20,8 +20,11 @@ def _get_model() -> Any:
             path = Path(os.environ.get("SECOND_BRAIN_MODEL_PATH", str(DEFAULT_MODEL_PATH))).expanduser().resolve()
             if not path.is_file():
                 raise FileNotFoundError(f"Download the GGUF first or set SECOND_BRAIN_MODEL_PATH: {path}")
+            # Every layer on the GPU (Metal on a Mac; about 2.5x faster than the CPU on an M2).
+            # A llama.cpp build without GPU support runs them on the CPU; 0 forces the CPU.
             _model = Llama(
-                model_path=str(path), n_gpu_layers=0,
+                model_path=str(path), n_gpu_layers=int(os.environ.get("SECOND_BRAIN_GPU_LAYERS", "-1")),
+                flash_attn=True,
                 n_ctx=int(os.environ.get("SECOND_BRAIN_N_CTX", "4096")),
                 n_threads=int(os.environ.get("SECOND_BRAIN_N_THREADS", "4")),
                 n_threads_batch=int(os.environ.get("SECOND_BRAIN_N_THREADS", "4")),

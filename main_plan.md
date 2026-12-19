@@ -94,7 +94,7 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 
 ### Proposed flow (15 Dec 2026, Recep; to be confirmed with Hakan)
 
-Contexts open automatically as *provisional*; the user confirms, renames, merges them, or moves segments between them. Assignment uses rules first and embeddings second. Qwen only writes names and descriptions: its segment summaries invented details in the earlier experiment.
+Contexts open automatically as *provisional*; the user confirms, renames, merges them, or moves segments between them. Assignment uses rules first and embeddings second. The local LLM only writes names and descriptions: its segment summaries invented details in the earlier experiment.
 
 1. **Clean (rules, no model).**
    - Drop Core's own window, media player windows (music comes from `media_spans`), system apps, titles that say nothing ("New Tab", "YouTube"), and spans shorter than 5 s.
@@ -116,7 +116,7 @@ Contexts open automatically as *provisional*; the user confirms, renames, merges
    - (e) Otherwise the segment stays unassigned.
    - Unassigned segments are reconsidered on every run; those that resemble each other, or share an anchor, open a context together once they reach 10 min.
    - User decisions (`assignment_method = 'user'`) are never overwritten.
-5. **Names.** A context with a project anchor takes the anchor's name. Qwen names the rest from the titles only, and an embedding check rejects names that drift away from the items.
+5. **Names.** A context with a project anchor takes the anchor's name. The local LLM names the rest from the titles only, and an embedding check rejects names that drift away from the items.
 6. **Use.**
    - The Activity page groups by segment and context, with rename, merge, and move.
    - Chat answers "what did I do on X" from segment records, whose links lead back to the desktop activities, browser captures, and file events.
@@ -156,6 +156,10 @@ Contexts open automatically as *provisional*; the user confirms, renames, merges
 - [ ] Run inference only when work exists and avoid unnecessary model reloads.
 
 ## 8. Implement LLM tools and user outputs
+
+> 18 Dec 2026: the local LLM is now Gemma 4 E2B (QAT, 2.62 GB) on the Mac GPU instead of Qwen3.5-2B on
+> the CPU: 13 of 13 test questions right instead of 9, about 1 s per answer instead of 6.5 s
+> (`backend/AI/README.md`, "Model choice").
 
 - [ ] Reuse the existing local LLM module and connect it to the shared queue and communication contract.
 - [ ] Provide tools for retrieving supporting resources and performing explicitly supported actions, including web search where appropriate.

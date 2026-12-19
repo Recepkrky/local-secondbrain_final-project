@@ -285,10 +285,13 @@ class ServerTests(unittest.TestCase):
             general = self.call({"id": 2, "method": "ask", "params": {"query": "Capital of Australia?", "files_only": False}})
         self.assertEqual((general["result"]["answer"], general["result"]["basis"]), ("Canberra.", "general"))
         history = [{"question": "Capital of Australia?", "answer": "Canberra."}]
-        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "About 400,000."]) as generate:
+        # the passage matches strongly (0.81), so the files are asked a second time without the conversation
+        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "NOT_FOUND", "About 400,000."]) as generate:
             follow = self.call({"id": 3, "method": "ask", "params": {
                 "query": "How many people live there?", "files_only": False, "history": history}})
         self.assertEqual(follow["result"]["answer"], "About 400,000.")
+        self.assertEqual([len(call.args[0]) for call in generate.call_args_list], [4, 2, 4])
+        self.assertEqual(generate.call_args_list[0].kwargs["temperature"], 0.0)  # answers from the files
         self.assertEqual(self.search.calls[-1][0], "Capital of Australia?\nHow many people live there?")
         self.assertEqual(generate.call_args.args[0][1:3], [{"role": "user", "content": "Capital of Australia?"},
                                                             {"role": "assistant", "content": "Canberra."}])

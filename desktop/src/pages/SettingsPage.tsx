@@ -766,7 +766,7 @@ export function SettingsPage({
               <div className="section-intro">
                 <h2>Answers</h2>
                 <p>
-                  Choose what Core may answer from. A local model (Qwen3.5 2B)
+                  Choose what Core may answer from. A local model (Gemma 4 E2B)
                   writes the answers on this computer; nothing leaves it.
                 </p>
               </div>

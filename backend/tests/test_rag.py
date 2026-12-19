@@ -7,7 +7,7 @@ import numpy as np
 from backend.AI import rag
 from backend.embedding.search import SearchResult
 
-MODEL = Path(__file__).resolve().parents[1] / "models/qwen3.5-2b/Qwen3.5-2B-Q5_K_M.gguf"
+MODEL = Path(__file__).resolve().parents[1] / "models/gemma-4-e2b/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
 
 
 def hit(text: str, path: str = "/notes/offside.txt", page: int | None = None, heading: str | None = "Rules",
@@ -73,7 +73,8 @@ class RagTests(unittest.TestCase):
         def generate(messages: list[dict[str, str]]) -> str:
             calls.append(messages)
             return "NOT_FOUND" if len(calls) == 1 else "About 900."
-        result = rag.answer("How many goals does he have?", lambda question, k: searched.append(question) or [hit("Offside.")],
+        result = rag.answer("How many goals does he have?",
+                            lambda question, k: searched.append(question) or [hit("Offside.", score=0.5)],
                             generate, files_only=False, history=history)
         self.assertEqual((result["answer"], result["basis"]), ("About 900.", "general"))
         self.assertEqual(searched, ["What about Ronaldo?\nHow many goals does he have?"])
@@ -85,6 +86,26 @@ class RagTests(unittest.TestCase):
             self.assertLessEqual(len(messages[6]["content"]), rag.MAX_HISTORY_ANSWER_CHARS + 2)
         self.assertTrue(calls[0][-1]["content"].endswith("Question: How many goals does he have?"))
         self.assertEqual(calls[1][-1], {"role": "user", "content": "How many goals does he have?"})
+
+    def test_a_follow_up_that_repeats_an_earlier_answer_is_asked_again_alone(self) -> None:
+        history = [{"question": "Ofsayt kuralı nedir?", "answer": "Topa ve sondan ikinci rakibe göre daha yakınsa [1]."}]
+        passage = "Messi is the best player in the world."
+        calls: list[list[dict[str, str]]] = []
+        def generate(messages: list[dict[str, str]]) -> str:
+            calls.append(messages)
+            return "Topa ve sondan ikinci rakibe göre daha yakınsa [1]." if len(calls) == 1 else f"{passage} [1]"
+        embed = lambda texts: np.asarray([[1.0, 0.0] if "Messi" in text else [0.0, 1.0] for text in texts])
+        result = rag.answer("Is Messi the best player?", lambda question, k: [hit(passage, score=0.86)], generate,
+                            embed=embed, history=history)
+        self.assertEqual((result["basis"], result["cited"], len(calls)), ("files", [1], 2))
+        self.assertEqual([m["role"] for m in calls[0]], ["system", "user", "assistant", "user"])
+        self.assertIn(rag.FOLLOW_UP_NOTE, calls[0][-1]["content"])
+        self.assertEqual([m["role"] for m in calls[1]], ["system", "user"])  # the second time without the conversation
+        # a weak match is not asked twice: the files probably do not answer it
+        calls.clear()
+        weak = rag.answer("Capital of Australia?", lambda question, k: [hit("Offside rules.", score=0.45)],
+                          lambda messages: calls.append(messages) or "NOT_FOUND", embed=embed, history=history)
+        self.assertEqual((weak["basis"], len(calls)), ("none", 1))
 
     def test_general_answer_skips_the_files_and_keeps_the_conversation(self) -> None:
         calls: list[list[dict[str, str]]] = []
@@ -125,7 +146,7 @@ class RagTests(unittest.TestCase):
                              files_only=False, embed=embed)
         self.assertEqual((general["answer"], general["basis"]), ("Ankara.", "general"))
 
-    @unittest.skipUnless(MODEL.is_file() or os.environ.get("SECOND_BRAIN_MODEL_PATH"), "needs the local Qwen GGUF")
+    @unittest.skipUnless(MODEL.is_file() or os.environ.get("SECOND_BRAIN_MODEL_PATH"), "needs the local GGUF model")
     def test_real_model_answers_from_the_source_and_cites_it(self) -> None:
         from backend.AI import llm
         passage = ("The offside rule: a player is in an offside position when any part of the head, body or feet "

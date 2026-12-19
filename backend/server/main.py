@@ -618,6 +618,10 @@ class Server:
         def generate(messages: list[dict[str, str]]) -> str:
             return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS)
 
+        def generate_from_files(messages: list[dict[str, str]]) -> str:
+            return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS,
+                                         temperature=rag.ANSWER_TEMPERATURE)
+
         if general:  # only the model's own knowledge, no search
             try:
                 return rag.general_answer(query, generate, turns)
@@ -631,7 +635,7 @@ class Server:
                 return self.search_engine.search(question, count, "chunks")
 
         try:
-            return rag.answer(query, search, generate, k, files_only, self._embedder(), turns)
+            return rag.answer(query, search, generate_from_files, k, files_only, self._embedder(), turns)
         except FileNotFoundError as error:  # the GGUF model is not downloaded
             raise RequestError("unavailable", str(error)) from error
 

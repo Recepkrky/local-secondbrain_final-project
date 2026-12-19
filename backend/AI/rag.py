@@ -41,6 +41,17 @@ GENERAL_PROMPT: str = (
     "in the language of the question."
 )
 NO_MATCH_ANSWER: str = "I could not find anything about this in your indexed files."
+# Answers from the files are not sampled: with a little randomness (0.2) the earlier Qwen3.5 2B model
+# sometimes answered the previous question of the conversation instead and replied NOT_FOUND
+# ("Is Messi the best player?" after "What is the offside rule?": 1 in 10).
+ANSWER_TEMPERATURE: float = 0.0
+# A follow-up that fails although the best passage matches this well is asked once more without
+# the conversation: the earlier Qwen3.5 2B model sometimes repeated its earlier answer. Questions
+# answered by the test files scored 0.63-0.86, questions they do not answer 0.42-0.67.
+STRONG_MATCH: float = 0.70
+# Said before a follow-up question, so the model answers it and not an earlier one.
+FOLLOW_UP_NOTE: str = ('Answer only the question below. The earlier messages are there only to explain '
+                       'words such as "he" or "it" in it.')
 # Earlier turns sent with a question: enough for "he"/"it" to make sense, small enough to
 # leave room for the sources. An earlier answer is cut to this many characters.
 MAX_HISTORY_TURNS: int = 3
@@ -94,7 +105,8 @@ def build_messages(question: str, sources: Sequence[dict[str, Any]],
             item["name"], f"page {item['page']}" if item.get("page") else None, item.get("heading"),
         ) if part)
         blocks.append(f"[{item['number']}] {place}\n{item['text']}")
-    user: str = "Sources:\n\n" + "\n\n".join(blocks) + f"\n\nQuestion: {question.strip()}"
+    note: str = f"{FOLLOW_UP_NOTE}\n" if history else ""
+    user: str = "Sources:\n\n" + "\n\n".join(blocks) + f"\n\n{note}Question: {question.strip()}"
     return ([{"role": "system", "content": SYSTEM_PROMPT}] + history_messages(history)
             + [{"role": "user", "content": user}])
 
@@ -121,8 +133,11 @@ def answer(question: str, search: Callable[[str, int], Sequence[Any]],
     `basis` says what the answer rests on: "files" (the sources), "general" (the model's own
     knowledge; only when files_only is False) or "none" (nothing found)."""
     sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(search(search_text(question, history), k), 1)]
-    if sources:
-        text: str = clean_answer(generate(build_messages(question, sources, history)))
+    attempts: list[Sequence[Turn]] = [history]
+    if sources and history and sources[0]["score"] >= STRONG_MATCH:
+        attempts.append(())
+    for turns in attempts if sources else []:
+        text: str = clean_answer(generate(build_messages(question, sources, turns)))
         cited: list[int] = sorted({int(n) for n in CITATION.findall(text) if 1 <= int(n) <= len(sources)})
         found: bool = bool(text) and NOT_FOUND not in text
         if found and embed is not None:
