@@ -11,7 +11,7 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend.database.main import Activity, BrowserResource, File, initialize_database
+from backend.database.main import BrowserResource, DesktopActivity, File, initialize_database
 from backend.server.desktop import Output, Server
 
 
@@ -40,8 +40,8 @@ class DesktopServerTests(unittest.TestCase):
     def test_status_files_and_existing_activity_schema(self) -> None:
         with self.sessions.begin() as database:
             database.add(File(path='/notes/café.md', hash='hash', index_status='indexed'))
-            database.add(Activity(occurred_at=datetime.now(timezone.utc), type='window:activate',
-                                  application='Code', data={'text': 'Example'}))
+            database.add(DesktopActivity(started_at=datetime.now(timezone.utc), type='window:activate',
+                                         application='Code', data={'text': 'Example'}))
             database.add(BrowserResource(identity_key='item:example', event_id='capture-id', item_id='a'*64,
                                          main_type='item', adapter='medium', type='article_viewed',
                                          occurred_at=datetime(2026, 11, 2, 10, tzinfo=timezone.utc),

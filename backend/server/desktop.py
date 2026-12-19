@@ -14,7 +14,8 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import (
-    Activity, BrowserResource, Chunk, DATABASE_PATH, File, initialize_database,
+    BrowserCaptureRecord, BrowserResource, Chunk, DATABASE_PATH, DesktopActivity, File, FileEvent,
+    initialize_database,
 )
 
 
@@ -156,7 +157,9 @@ class Server:
                 "files": dict(database.execute(select(File.index_status, func.count()).group_by(File.index_status)).all()),
                 "chunks": database.scalar(select(func.count()).select_from(Chunk)),
                 "browserResources": database.scalar(select(func.count()).select_from(BrowserResource)),
-                "activities": database.scalar(select(func.count()).select_from(Activity)),
+                "activities": database.scalar(select(func.count()).select_from(DesktopActivity)),
+                "fileEvents": database.scalar(select(func.count()).select_from(FileEvent)),
+                "browserCaptures": database.scalar(select(func.count()).select_from(BrowserCaptureRecord)),
             }
 
     def list_files(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -204,10 +207,13 @@ class Server:
     def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         limit = count_param(params, "limit", 20, 500)
         with self.sessions() as database:
-            return [{"id": row.id, "occurredAt": iso_time(row.occurred_at), "type": row.type,
-                     "application": row.application, "role": row.role, "name": row.name,
+            # Desktop activities: focus spans and the Linux collector's window events.
+            return [{"id": row.id, "occurredAt": iso_time(row.started_at),
+                     "endedAt": iso_time(row.ended_at) if row.ended_at else None, "type": row.type,
+                     "application": row.application, "name": row.window_title, "fileId": row.file_id,
                      "data": row.data, "segment_id": row.segment_id}
-                    for row in database.scalars(select(Activity).order_by(Activity.occurred_at.desc(), Activity.id.desc()).limit(limit))]
+                    for row in database.scalars(select(DesktopActivity).order_by(
+                        DesktopActivity.started_at.desc(), DesktopActivity.id.desc()).limit(limit))]
 
     def recent_browser(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         limit = count_param(params, "limit", 20, 500)

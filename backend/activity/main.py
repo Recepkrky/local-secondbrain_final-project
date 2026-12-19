@@ -1,18 +1,16 @@
 import argparse
-from datetime import timezone
 import fcntl
 import json
 from pathlib import Path
 from queue import Queue
 from threading import Thread
 import time
-from uuid import uuid4
 
 from sqlalchemy import select, update
-from backend.database.main import Activity as Row, DATABASE_PATH, engine, initialize_database, session
+from backend.database.main import DATABASE_PATH, engine, initialize_database, session
 from .batch import Batch
 from .model import Activity
-from .service import ClassificationService
+from .service import SOURCES, ClassificationService, key_column, time_column, to_activity
 
 
 def test_file(path: Path, service: ClassificationService, count: int, wait: float) -> None:
@@ -60,7 +58,10 @@ def live(service: ClassificationService, count: int, wait: float) -> None:
         except BlockingIOError as error:
             raise RuntimeError('Another classification worker is running') from error
         with sessions.begin() as db:
-            db.execute(update(Row).where(Row.classification_status == 'queued').values(classification_status='pending'))
+            # Work taken by a worker that stopped is pending again.
+            for table in SOURCES.values():
+                db.execute(update(table).where(table.assignment_status == 'processing')
+                           .values(assignment_status='pending'))
         queue = Queue(maxsize=8)
         def worker():
             while True:
@@ -71,8 +72,11 @@ def live(service: ClassificationService, count: int, wait: float) -> None:
                     service.persist(service.classify(snapshot))
                 except Exception as error:
                     with sessions.begin() as db:
-                        db.execute(update(Row).where(Row.capture_id.in_([a.id for a in snapshot])).values(
-                            classification_status='failed', classification_error=str(error)))
+                        for source, table in SOURCES.items():
+                            ids = [a.id for a in snapshot if a.source == source]
+                            if ids:
+                                db.execute(update(table).where(key_column(table).in_(ids)).values(
+                                    assignment_status='error', assignment_error=str(error)))
                     print(f'Classification failed: {error}', flush=True)
                 finally:
                     queue.task_done()
@@ -82,21 +86,16 @@ def live(service: ClassificationService, count: int, wait: float) -> None:
         try:
             while True:
                 with sessions.begin() as db:
-                    rows = list(db.scalars(select(Row).where(Row.classification_status == 'pending')
-                        .order_by(Row.id).limit(count)))
                     observations = []
-                    for row in rows:
-                        if row.capture_id is None:
-                            row.capture_id = str(uuid4())
-                        record = row.data
-                        if isinstance(record, dict) and all(k in record for k in ('id','source','event_type','timestamp','payload')):
-                            activity = Activity.from_record(record)
-                        else:
-                            activity = Activity(id=row.capture_id, source=row.source or 'legacy', event_type=row.type,
-                                timestamp=row.occurred_at.replace(tzinfo=timezone.utc), application=row.application,
-                                title=row.name, payload=row.data)
-                        observations.append(activity)
-                        row.classification_status = 'queued'
+                    for source, table in SOURCES.items():
+                        rows = list(db.scalars(select(table).where(table.assignment_status == 'pending')
+                            .order_by(time_column(table))
+                            .limit(count - len(observations))))
+                        for row in rows:
+                            observations.append(to_activity(source, row))
+                            row.assignment_status = 'processing'
+                        if len(observations) >= count:
+                            break
                 for activity in observations:
                     batch.add(activity)
                     if batch.ready:

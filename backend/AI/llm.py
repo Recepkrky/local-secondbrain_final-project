@@ -31,7 +31,7 @@ def _get_model() -> Any:
 
 
 def generate_response(messages: Sequence[dict[str, str]], *, max_tokens: int = 512,
-                      temperature: float = 0.2) -> str:
+                      temperature: float = 0.2, json_schema: dict | None = None) -> str:
     if not messages or any(message.get("role") not in {"system", "user", "assistant"}
                            or not isinstance(message.get("content"), str) for message in messages):
         raise ValueError("Provide non-empty messages with a role and text content")
@@ -43,5 +43,6 @@ def generate_response(messages: Sequence[dict[str, str]], *, max_tokens: int = 5
         result = model.create_chat_completion(
             messages=[dict(message) for message in messages],
             max_tokens=max_tokens, temperature=temperature,
+            **({"response_format": {"type": "json_object", "schema": json_schema}} if json_schema else {}),
         )
     return result["choices"][0]["message"]["content"] or ""

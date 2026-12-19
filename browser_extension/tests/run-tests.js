@@ -4,6 +4,7 @@ import "./worker.test.js";
 import "./transport.test.js";
 
 import "./youtube.test.js";
+import "./youtube-watch.test.js";
 
 import "./gmail.test.js";
 

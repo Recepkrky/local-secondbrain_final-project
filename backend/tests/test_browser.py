@@ -12,8 +12,8 @@ from sqlalchemy.orm import sessionmaker
 from backend.activity.browser.schema import BrowserCapture
 from backend.activity.browser.storage import save_capture
 from backend.database.main import (
-    Activity, BrowserReceipt, BrowserResource, Context, File, Project, Segment,
-    VirtualFolder, VirtualFolderFile, initialize_database,
+    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, File, Project, Segment,
+    initialize_database,
 )
 from backend.database.projects import find_project_id, register_project
 from backend.server.http import create_app
@@ -56,7 +56,7 @@ class BrowserTests(unittest.TestCase):
         with self.sessions() as database:
             self.assertEqual(len(list(database.scalars(select(BrowserResource)))), 1)
             self.assertEqual(database.get(BrowserResource, first["resourceId"]).data, {"content": "New text"})
-            self.assertEqual(len(list(database.scalars(select(BrowserReceipt)))), 3)
+            self.assertEqual(len(list(database.scalars(select(BrowserCaptureRecord)))), 3)
 
     def test_events_append_but_delivery_ids_are_idempotent_and_conflicts_rejected(self) -> None:
         event = capture(mainType="event")
@@ -98,11 +98,13 @@ class BrowserTests(unittest.TestCase):
             segments = [Segment(context_id=context.id, started_at=now) for _ in range(2)]
             database.add_all(segments)
             database.flush()
-            database.add(Activity(occurred_at=now, type="window:activate", application="Code",
-                                  segment_id=segments[0].id, data={"content": "Example"}))
+            # A segment belongs to one context, so an observation in it names that context too.
+            database.add(DesktopActivity(started_at=now, type="window:activate", application="Code",
+                                         context_id=context.id, segment_id=segments[0].id,
+                                         data={"content": "Example"}))
         with self.sessions() as database:
             self.assertEqual(len(list(database.scalars(select(Segment)))), 2)
-            self.assertIsNotNone(database.scalar(select(Activity)).segment_id)
+            self.assertIsNotNone(database.scalar(select(DesktopActivity)).segment_id)
 
     def test_receiver_and_watcher_can_initialize_together(self) -> None:
         fresh = create_engine(f"sqlite:///{self.root / 'concurrent.db'}")
@@ -127,7 +129,7 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(find_project_id(database, nested.parent / "other.txt"), parent_id)
             self.assertIsNone(find_project_id(database, self.root / "outside.txt"))
 
-    def test_legacy_virtual_folders_and_memberships_are_preserved(self) -> None:
+    def test_legacy_folder_metadata_removed_after_backup(self) -> None:
         legacy = create_engine(f"sqlite:///{self.root / 'legacy.db'}")
         try:
             with legacy.begin() as connection:
@@ -141,10 +143,14 @@ class BrowserTests(unittest.TestCase):
             initialize_database(legacy)
             initialize_database(legacy)
             with sessionmaker(bind=legacy)() as database:
-                self.assertEqual(database.get(VirtualFolder, 3).name, "Research")
-                self.assertIsNotNone(database.get(VirtualFolderFile, (3, 7)))
                 self.assertIsNone(database.get(File, 7).project_id)
-            self.assertNotIn("folders", inspect(legacy).get_table_names())
+            self.assertFalse({"folders", "folder_files", "virtualfolders", "virtualfolderfiles"}
+                             .intersection(inspect(legacy).get_table_names()))
+            [backup] = self.root.glob("legacy.db.before-v4-*.db")
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(backup)) as saved:
+                self.assertEqual(saved.execute("SELECT * FROM folder_files").fetchall(), [(3, 7)])
         finally:
             legacy.dispose()
 

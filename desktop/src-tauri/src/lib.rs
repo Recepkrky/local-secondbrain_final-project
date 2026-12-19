@@ -10,7 +10,8 @@ use backend::{Backend, BackendError};
 
 // The first search may load BGE; keep blocking work off the UI thread.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-// Time for accepted Python requests to finish when the app exits.
+// Time for the backend to finish accepted requests and save the open focus span and
+// pending file results when the app exits.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// The running backend, or why it could not be started.

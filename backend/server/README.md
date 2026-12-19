@@ -1,47 +1,318 @@
 # Backend servers
 
-- `http.py`: browser HTTP ingestion. Run `python -m backend.server.http`.
-- `desktop.py`: Tauri stdin/stdout IPC. Run `python -m backend.server.desktop`.
-- `__main__.py`: preserves `python -m backend.server` as an HTTP launch alias.
+| Entry point | What it is |
+| --- | --- |
+| `python -m backend.server.main` | **The desktop backend** (this document): stdin/stdout JSON lines; runs the watcher, activity and media tracking, and the browser extension's receiver |
+| `python -m backend.server` (`http.py`) | The browser extension's HTTP receiver on `127.0.0.1:8000` (`SECOND_BRAIN_PORT`) alone, without the app; the desktop backend runs the same receiver itself |
+| `python -m backend.server.desktop` | An earlier read-only stdin/stdout server (status, files, search, recent activity and browser items); the desktop app no longer starts it, and it is to be folded into `main.py` |
 
-## Desktop stdin/stdout protocol
+# stdin/stdout backend
 
-Adapted from Recep's Rust/Python JSON-lines implementation for the `hakan` branch.
-The desktop starts `python -m backend.server.desktop`. Browser HTTP ingestion
-continues separately through `python -m backend.server.http`; it runs independently of desktop IPC.
+The desktop app (`desktop/`, Tauri) starts the Python backend as a child process and
+talks to it with **JSON lines**: one JSON object per line, UTF-8, on the process's
+stdin (app → backend) and stdout (backend → app); the app uses no port. (The only port is
+the browser extension's receiver, `127.0.0.1:8000`, which the same process runs.) When the
+app closes the backend's stdin, the backend stops.
 
-Each line is one UTF-8 JSON message:
+One process runs everything: requests, the file watcher (`backend/fileTrack`), activity
+tracking and media tracking (`backend/activity/desktop`), and the browser extension's HTTP
+receiver (`http.py`, on its own thread). Requests are read and answered
+on their own threads; on macOS the main thread runs the run loop that receives what
+Spotify and Music announce.
 
-```json
-{"id":1,"method":"status","params":{}}
-{"id":1,"result":{"files":{},"chunks":0,"browserResources":0,"activities":0}}
+```bash
+python -m backend.server.main                     # what the app starts (from the project root)
+python -m backend.server.client                   # type requests by hand, see every message
+python -m backend.server.client --no-tracking     # client options are passed to the server
 ```
 
-Python emits `{"event":"ready","data":{"protocol":1,"pid":123}}` on startup.
-Errors have `{"id":1,"error":{"code":"invalid_params","message":"..."}}`.
-Rust forwards notifications through Tauri's `backend-event` event. Request IDs
-match replies even when concurrent requests finish in a different order.
+Options: `--database PATH`, `--index-dir PATH`, `--watch FOLDER` (default
+`backend/fileTrack/core/`), `--no-watch`, `--no-tracking` (no window or media tracking),
+`--no-media` (windows only), `--no-browser` (no receiver for the browser extension),
+`--browser-port PORT` (default `SECOND_BRAIN_PORT` or 8000). Run only one watcher at a
+time: the server or `python -m backend.fileTrack.main`, not both.
 
-| Method | Parameters | Result |
+Only one server per database records (watches files, tracks windows and media, receives the
+browser extension's captures): the first one takes a lock, and a second one, say the terminal client next to the app, starts with recording
+off (`status` shows `"state": "off"` and the reason) but still searches, answers and shows the
+recorded history. Two recorders used to write every window span twice.
+
+## Collection and review
+
+Collectors commit accepted source rows before processing. Retried browser delivery IDs
+with identical payload hashes are acknowledged once. Reusing an ID with a different
+payload is an error. Repeated snapshots of an item keep distinct occurrence records.
+The batch worker reads up to 32 pending source IDs, checking at least once a second,
+and flushes at capacity or after 20 seconds. The immutable snapshot and detached
+payloads can be processed while new source rows accumulate. Assignments commit
+atomically. Failed and interrupted batches remain pending for retry.
+
+Processing alone applies these rules.
+
+- Exclude the event types `idle`, `heartbeat`, `collector.heartbeat`, `collector.status`,
+  `collector.error` and `status` from semantic work. Media supplies overlap evidence.
+  There is no duration cutoff. Generic or application-only titles are weak evidence
+  and remain available for review. Collector privacy exclusions still apply.
+- Collapse whitespace and remove three direction marks (U+200E, U+202A, U+202C).
+  Browser titles lose leading numeric notification counts, known browser and site
+  suffixes and trailing audio/camera indicators. Terminal titles lose leading
+  spinner symbols and trailing row/column dimensions. A document's trailing
+  Page or Sayfa number/total is removed. Editor file and folder names are reordered.
+  Originals remain in the source tables.
+- Coalesce consecutive identical desktop spans or identical browser item snapshots
+  within one second. Match source, kind, app, resource, normalized description
+  and adapter data. Retain every occurrence ID. Separate point actions contribute
+  zero measured time. Reuse vectors by model and description hash and give repeated
+  descriptions one centroid vote. Descriptions are titles, subjects, filenames and
+  selected metadata. Full captured bodies are outside this embedding path.
+
+Compare up to five recent eligible segments, using up to 24 representatives per segment.
+For gap in seconds, `w = 0.30 * exp(-gap / 300)`. Combine
+`(1 - w) * centroid_cosine + w * best_item_cosine` with 0.02 for shared resource
+evidence. Require centroid ≥ 0.70, score ≥ 0.79 and lead ≥ 0.055. Conflicting
+folder or repository hints require 0.96. These provisional scores are not probabilities.
+A strong match resumes the same segment ID, including after a 15-minute closed
+status. Only measured spans count toward its time. Ambiguity creates a provisional
+segment. Batch boundaries have no role in assignment.
+
+Hourly review inspects up to 512 changed observations, comparing stored scores and
+current vectors. It requests a structured LLM correction only for selected exceptions
+(up to six), validates IDs, user decisions and similarity, and rebuilds affected
+segments. Classification uses corrected centroids and up to 200 recent segment
+prototypes. Weak or ambiguous evidence can stay unassigned. Provisional contexts can
+be confirmed, renamed or merged. Explicit moves and confirmations survive review.
+
+### Calibration limits
+
+`python -m backend.tests.evaluate_segments` sweeps score, margin, blend and
+decay using the installed English BGE model. In the 17 labeled candidate
+decisions, 0.79 and 0.055 produced zero incorrect merges or splits. At 0.75
+there was one incorrect merge. At 0.82 there was one incorrect split. At a
+0.01 lead there were two incorrect merges and at 0.10 one incorrect split.
+Centroid-only scoring tied the selected blend, as did several decay settings.
+These small in-sample results support the threshold choices provisionally.
+They cannot establish a preferred decay or predict accuracy in real histories.
+
+Temporal proximity shifts the weight toward the best matching item. Its effect
+vanishes if both similarities agree, and it can reduce the score if representatives
+fit worse than the centroid. The centroid floor limits the impact of a single
+accidental match. Reference corroboration can raise a score above 1.
+
+## Queue and schedules
+
+The recorder persists its next deadlines in SQLite. The first opportunities are
+one hour after initialization for review and two hours for opt-in assistance.
+Restart preserves phase, skips missed slots and never runs automatic review on
+startup. Delayed ticks coalesce. Duplicate live jobs share a key. An interrupted
+review leaves dirty evidence for the next opportunity. In-memory requests do not
+replay. Manual refresh is explicit user work. There are no idle or evidence triggers.
+
+One worker runs generative jobs in this order, with aging to protect waiting work.
+
+1. User chat, explicit review and dependent tools.
+2. Segment correction followed by context assignment.
+3. Index-triggered link validation.
+4. Optional local recap drafts.
+
+Cancellation is cooperative between operations. A running model call finishes
+before another starts. Aging raises effective priority one level per minute, with
+a normal priority turn after aged work. Memory budgets are estimates. Background
+work waits for available RAM above `CORE_RESERVE_MIB` (768) plus a 256 MiB margin,
+the unloaded GGUF size and a context cache estimate (`CORE_KV_KIB_PER_TOKEN`, 128).
+`CORE_MAX_RSS_MIB` (0 disables it) checks projected process RSS. Resident allocations
+include loaded models. The model is CPU-only. GPU memory and utilization are unknown.
+These checks do not impose OS limits.
+
+Index completion stores one pending request per file version. Repeated changes replace
+the request. The recorder retrieves candidates and supporting passages from existing
+FAISS vectors. A proposed link needs exact excerpts from both passages, an explanation
+and current source hashes and chunk IDs. Explicit decisions take precedence. Unfinished
+requests are recoverable on restart. Cancellation or failure suppresses further
+automatic attempts for that file version during the current process. Links reference two file IDs. Browser relationships
+would need typed resource endpoints and capture/version references.
+
+Local recaps are disabled by default. Each enabled opportunity checks the last two
+hours of new non-weak evidence, suppresses repeated evidence and duplicate text,
+and stores an unverified draft with source row references. Recaps never send web
+queries or schedule reminders.
+
+## Watched paths
+
+From the watched root down, load each directory's optional `.gitignore`, then
+`.coreignore`. Later matching lines and deeper files take precedence. Negation
+requires traversable parents. Use `assets/*` and `!assets/keep.png` for an exception,
+or `assets/` to exclude the entire tree from Core while leaving Git unchanged.
+Hidden entries, dependency/cache folders, temporary files and unsupported formats
+remain excluded. Startup and rule changes reconcile SQLite and FAISS. Newly
+excluded files lose their active file, chunk, link and vector entries. Physical
+files and historical events remain. Removing the exclusion queues reindexing.
+
+## Messages
+
+| Kind | Direction | Shape |
 | --- | --- | --- |
-| `status` | None | File counts by indexing status, chunk/browser/activity counts |
-| `files.list` | `limit` (1–1000), `offset`, optional `status` | `total`, `files` including `project_id` |
-| `search` | Non-empty `query`, `k` (1–50) | Ranked files with supporting chunks and warnings |
-| `activity.recent` | `limit` (1–500) | Existing Hakan `Activity` rows |
-| `browser.recent` | `limit` (1–500) | Existing `BrowserResource` rows, including payloads |
-| `shutdown` | None | Finishes accepted work, replies, and exits |
+| request | app → backend | `{"id": 1, "method": "search", "params": {"query": "docker"}}` |
+| response | backend → app | `{"id": 1, "result": {...}}` |
+| error | backend → app | `{"id": 1, "error": {"code": "invalid_params", "message": "..."}}` |
+| event | backend → app | `{"event": "file.event", "data": {...}}` (no `id`, nobody asked) |
 
-CLI options: `--database PATH`, `--index-dir PATH`. Defaults match the HTTP server
-and watcher. Search uses Hakan's existing `SearchEngine` and loads BGE lazily. With
-no saved index it returns an empty result plus a warning. It does not invoke Qwen.
+- `id` is a number or a string chosen by the app; the response carries the same `id`.
+  Responses can arrive **in a different order** than the requests (two requests run at
+  once), so match them by `id`. `params` is an object and may be left out.
+- stdout carries only these messages. Logs and errors go to stderr; any stray print is
+  redirected to stderr too, so every stdout line is valid JSON.
+- At most 16 requests wait or run at once; more are answered with `busy`.
+- Times are ISO 8601 in the computer's local time **with its UTC offset**, e.g.
+  `2026-10-28T18:12:01+03:00`. The offset keeps durations and comparisons right across
+  daylight saving or time zone changes; parse them as dates, not as plain strings.
+  (History saved before this change is in UTC, `+00:00`, and parses the same way.)
 
-Two worker threads handle at most 16 accepted requests. Excess requests receive
-`busy`. Stdout is reserved for protocol messages, including when native libraries
-print; logs go to stderr. Closing stdin finishes outstanding requests and exits.
-Rust times out requests after 120 seconds and gives Python 10 seconds to stop when
-the app closes, then kills it if necessary. Timing out a request does not cancel
-its Python work; the late reply is discarded.
+## Methods
 
-The desktop server reads existing indexed data. Continue running the file watcher
-and browser HTTP receiver as separate processes when collection is needed. This
-port does not introduce Recep's macOS trackers, media tables, or focus-span schema.
+| Method | Params | Result |
+| --- | --- | --- |
+| `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`), `contexts` (the segment builder: `state`, `lastRun`, `error`) |
+| `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
+| `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (configurable CPU GGUF, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). `unavailable` if the GGUF model is not downloaded |
+| `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
+| `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
+| `files.ignore.get` | — | `folder`, `path` (`<folder>/.coreignore`), `exists`, `content`, `gitignore` (`path`, `exists`), `defaults`; `unavailable` when file watching is off |
+| `files.ignore.set` | `content` (empty removes `.coreignore`), optional `previous` to reject conflicting edits | same fields as `files.ignore.get`, plus `removed` (indexed files dropped immediately) and `queued` (newly un-ignored files queued for indexing) |
+| `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
+| `media.recent` | `limit` (1–500, default 20) | latest media spans (what Spotify or Music played), newest first |
+| `browser.recent` | `limit` (1–500, default 20) | latest pages and items captured by the browser extension, newest first (times in UTC with `Z`, as the extension sends them) |
+| `media.now` | — | `playing`: what plays right now, one entry per player (title, artist, album, `started_at`, `seconds` so far), empty while paused; `media` |
+| `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
+| `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
+| `contexts.list` | — | `contexts` (not archived, most recent first): `id`, `name`, `nameSource` (`anchor` a project folder or repository, `title`, `model`, `user`), `status` (`provisional` or `active`), `segments`, `seconds`, `days`, `firstAt`, `lastAt`, `anchors` (e.g. `folder:core`), `inProgress`; `unassigned` (`segments`, `seconds`: all segments without a context); `job` (as in `status`) |
+| `contexts.segments` | `contextId`, or `unassigned: true`; `limit` (1–500, default 50) | `segments`, newest first: `id`, `contextId`, `title`, `status` (`active`, `suspended` or `closed`), `startedAt`, `endedAt`, `seconds`, `anchor`, `assignment` (`method`: `rule`, `similarity`, `new`, `user`; `reason`), `items` (the most used windows, pages, and files: `text`, `label`, `seconds`), `music` |
+| `contexts.rename` | `id`, `name` (1–120 characters) | `{id, name}`; the name is the user's from now on |
+| `contexts.confirm` | `id` | `{id, status: "active"}` |
+| `contexts.merge` | `id`, `into` | `{id, moved}`: the segments of `id` move to `into`, and `id` is removed |
+| `segments.move` | `id`, `contextId` (a context, or `null` for a new context of its own) | `{id, contextId}` |
+| `contexts.refresh` | — | Explicit batch flush and review. Returns `changed`, `corrected`, `reviewError` and classification counts when applicable |
+| `jobs.status` | — | Active jobs, recent completions, progress, errors and estimated resources |
+| `jobs.cancel` | `id` | `cancelled` records whether cancellation was requested |
+| `links.list` | — | Up to 200 file relationships with paths, versions, chunk IDs, explanation and decision |
+| `links.passages` | `source`, `target`, `versions` | Re-read both supporting passages with source hash checks |
+| `links.decide` | `source`, `target`, `versions`, `decision` | Accept or reject with `accepted` or `rejected` |
+| `assistance.get` / `assistance.set` | — / boolean `enabled` | Preference and latest ten draft recaps with sources |
+| `tools.run` | `query`, optional `approvedWebQuery` | Answer with sources or `approvalRequired` for the exact web query |
+| `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
+
+Chat's `/tools ` mode allows up to four read-only calls and a final answer.
+Allowed tools retrieve passages, read status and recent file events, or search a
+configured SearXNG JSON endpoint (`CORE_SEARCH_ENDPOINT`, HTTPS or loopback HTTP).
+Web access requires approval of the exact query. Only the approved query and
+format parameter are sent. There is no MCP, shell execution or application write tool.
+
+`watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
+`tracking` is `{"state": "running" | "paused" | "unavailable" | "stopped" | "off", "warnings": [...]}`,
+with a `reason` when it is unavailable (e.g. no Linux source yet). `media` has the same
+states (without `warnings`).
+
+A search result:
+
+```json
+{"file_id": 7, "path": "/Users/me/notes/offside.txt", "name": "offside.txt", "score": 0.8544,
+ "chunk": {"id": 70, "index": 0, "page": null, "heading": null, "text": "The offside rule: ..."}}
+```
+
+`page` is set for PDFs, `heading` for Markdown/DOCX sections. The text is read from the
+file again, so a file changed since indexing is skipped and named in `warnings`.
+
+A file in `files.list` (`{"total": 12, "files": [...]}`; use `offset` for the next page):
+
+```json
+{"id": 6, "path": "/Users/me/notes/offside_rule.txt", "name": "offside_rule.txt", "status": "indexed",
+ "chunks": 1, "error": null, "size": 812, "modified_at": "2026-10-28T13:05:41+03:00"}
+```
+
+`status` is the index status: `indexed`, `pending` (waiting or being processed) or
+`failed` (`error` says why, e.g. an encrypted PDF). `size` and `modified_at` are read from
+the disk and are `null` if the file is gone.
+
+A focus span (`activity.recent`, `activity.span`):
+
+```json
+{"id": 12, "platform": "macos", "app_name": "Preview", "app_id": "com.apple.Preview",
+ "window_title": "report.pdf – Page 3 of 12", "document_path": "/Users/me/report.pdf",
+ "started_at": "2026-10-28T13:31:05+03:00", "ended_at": "2026-10-28T13:38:17+03:00",
+ "duration_seconds": 432, "end_reason": "switch", "kind": "active", "file_id": 7}
+```
+
+`kind` is `active` (input at least every 5 minutes) or `idle`: no input for 5 minutes,
+in the same window, so reading or away (the computer cannot tell). An idle span ends with
+`resume` when input comes back; the next active span starts at that moment. Rules:
+[backend/activity/desktop/README.md](../activity/desktop/README.md).
+
+A file event (`files.recent`, `file.event`):
+
+```json
+{"id": 3, "occurred_at": "2026-10-28T16:17:17+03:00", "status": "moved",
+ "path": "/Users/me/notes/new.md", "old_path": "/Users/me/notes/old.md", "file_id": 6, "error": null}
+```
+
+`status` is `indexed` (new or changed), `moved`, `deleted` or `failed`. Unchanged files
+(checked at every start) and transient states are not stored.
+
+A media span (`media.recent`, `media.span`): one stretch of a track playing, in the
+background or not.
+
+```json
+{"id": 9, "platform": "macos", "app_name": "Spotify", "app_id": "com.spotify.client",
+ "title": "Song", "artist": "Artist", "album": "Album", "track_id": "spotify:track:…",
+ "started_at": "2026-10-29T16:20:05+03:00", "ended_at": "2026-10-29T16:23:41+03:00",
+ "duration_seconds": 216, "end_reason": "track_change"}
+```
+
+`end_reason` is `track_change`, `pause`, `stop`, `quit`, `sleep` or `shutdown`. Rules:
+[backend/activity/desktop/README.md](../activity/desktop/README.md).
+
+Players only announce changes, so a track that was already playing when the backend
+started is unknown (no span, empty `media.now`) until the player's next announcement.
+
+## Events
+
+| Event | When | Data |
+| --- | --- | --- |
+| `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking`, `media` |
+| `file.event` | the watcher indexed, moved or deleted a file, or failed | the stored file event, plus `name` and `chunks` |
+| `activity.span` | a focus span ended | the stored focus span |
+| `media.playing` | a track starts playing (new track, play after pause, resume) | as in `media.now`; not stored, live display only |
+| `media.span` | a media span ended | the stored media span |
+| `browser.capture` | the browser extension sent a new or changed page or video | `resourceId`, `updated` (the item now holds this capture); read it with `browser.recent` |
+| `contexts.updated` | a run changed segments or contexts, or the user edited one | the run's counts (as `contexts.refresh` returns), or `edit` (the edit's name); read the lists again |
+| `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
+
+## Errors
+
+| Code | Meaning |
+| --- | --- |
+| `parse_error` | the line is not JSON (`id` is `null`) |
+| `invalid_request` | not an object, or `id`/`method` missing or of the wrong type |
+| `invalid_params` | a parameter is missing or out of range |
+| `unknown_method` | no such method |
+| `unavailable` | the feature is off or not available here (e.g. tracking on Linux) |
+| `busy` | too many requests waiting, or the backend is shutting down |
+| `internal_error` | an unexpected failure; details are on stderr |
+
+## Lifecycle
+
+1. The app starts `python -m backend.server.main` in the project root, with stdin and
+   stdout piped and stderr shown in its own log.
+2. The backend loads the model, opens the database and sends `ready` (or `fatal`).
+   The watcher's first scan runs in the background; requests are served meanwhile.
+3. Requests and events flow until the app sends `shutdown` or closes stdin. SIGTERM
+   stops it the same way. Either way the open focus span and pending file results are
+   saved before the process exits.
+
+## Stored history
+
+The server records what it reports, in the same SQLite database as the index
+(`my_database.db`, models in `backend/database/main.py`): file events in `file_events`,
+focus spans in `desktop_activities` (`type` is `active` or `idle`), media spans in
+`media_spans`. All writes go through `backend/activity/intake.py`, which stores times in UTC;
+the protocol turns them back into local time. The segment builder fills `segments` and `evidence`, then review
+updates `contexts` and assignment fields. Stand-alone watcher events persist too.
+Stand-alone trackers print observations.

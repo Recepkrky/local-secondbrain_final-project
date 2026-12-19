@@ -346,7 +346,7 @@ Allow recent assignments to be revised as more evidence arrives.
 
 ### 3.3 Physical Projects and Virtual Folders
 
-The existing `Folder` table remains for virtual folders. It should not also represent physical project roots.
+Physical projects use the `Project` table. See `main_plan.md` for the current implementation scope.
 
 Retain `File.path` and introduce a small `Project` record:
 

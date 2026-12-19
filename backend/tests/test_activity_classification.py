@@ -9,7 +9,7 @@ from backend.activity.model import Activity
 from backend.activity.batch import Batch
 from backend.activity.service import ClassificationService
 from backend.activity.intake import insert_activity
-from backend.database.main import Activity as Row, Context, initialize_database
+from backend.database.main import Context, DesktopActivity, FileEvent, initialize_database
 
 
 class Fake:
@@ -38,11 +38,15 @@ class ClassificationTests(unittest.TestCase):
         contexts=[{'id':1,'name':'A'},{'id':2,'name':'B'}]
         activities=(Activity(source='file',event_type='modified'),)
         service=ClassificationService(Fake(),minimum=.7,gap=.15)
-        self.assertIsNone(service.classify(activities,contexts)[0].context_id)
-        self.assertIsNone(service.classify(activities,[])[0].context_id)
-        self.assertEqual(service.classify(activities,contexts[:1])[0].context_id,1)
+        ambiguous=service.classify(activities,contexts)[0]
+        self.assertEqual((ambiguous.context_id,ambiguous.reason),(None,'ambiguous'))
+        empty=service.classify(activities,[])[0]
+        self.assertEqual((empty.context_id,empty.reason),(None,'no_candidates'))
+        confident=service.classify(activities,contexts[:1])[0]
+        self.assertEqual((confident.context_id,confident.reason,confident.source),(1,None,'file'))
         service.minimum=.95
-        self.assertIsNone(service.classify(activities,contexts[:1])[0].context_id)
+        weak=service.classify(activities,contexts[:1])[0]
+        self.assertEqual((weak.context_id,weak.reason),(None,'below_threshold'))
 
     def test_migration_candidates_distinct_and_persistence(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -52,7 +56,7 @@ class ClassificationTests(unittest.TestCase):
             with sessions.begin() as db:
                 for i in range(7):
                     db.add(Context(name=str(i),description='description'))
-                activity=Activity(source='browser',event_type='view')
+                activity=Activity(source='desktop',event_type='window:activate',title='notes.md')
                 insert_activity(db,activity)
             service=ClassificationService(Fake(),sessions)
             candidates=service.candidates()
@@ -60,9 +64,10 @@ class ClassificationTests(unittest.TestCase):
             self.assertEqual(len({c['id'] for c in candidates}),5)
             service.persist(service.classify((activity,),candidates[:1]))
             with sessions() as db:
-                row=db.scalar(select(Row))
+                row=db.scalar(select(DesktopActivity))
                 self.assertEqual(row.context_id,candidates[0]['id'])
-                self.assertEqual(row.classification_status,'classified')
+                self.assertEqual((row.assignment_status,row.assignment_method,row.assignment_revision),
+                                 ('assigned','classifier',1))
             engine.dispose()
 
     def test_test_file_flushes_partial_batch_and_hides_expected_labels(self):
@@ -113,7 +118,7 @@ class ClassificationTests(unittest.TestCase):
             sessions=sessionmaker(bind=engine)
             with sessions.begin() as db:
                 db.add(Context(name='Work'))
-                insert_activity(db,Activity(source='browser',event_type='view'))
+                insert_activity(db,Activity(source='file',event_type='modified',path='/notes.md'))
             polls=0
             def tick(seconds):
                 nonlocal polls
@@ -128,7 +133,7 @@ class ClassificationTests(unittest.TestCase):
             with patch('backend.activity.main.time.sleep',side_effect=tick):
                 live(ClassificationService(Slow(),sessions),1,5)
             with sessions() as db:
-                rows=list(db.scalars(select(Row)))
+                rows=list(db.scalars(select(FileEvent)))+list(db.scalars(select(DesktopActivity)))
                 self.assertEqual(len(rows),2)
-                self.assertTrue(all(row.classification_status=='classified' for row in rows))
+                self.assertTrue(all(row.assignment_status=='assigned' for row in rows))
             engine.dispose()

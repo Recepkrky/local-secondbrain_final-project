@@ -5,10 +5,8 @@ import json
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import BrowserReceipt, BrowserResource, session, utcnow
+from backend.database.main import BrowserCaptureRecord, BrowserResource, session, utcnow
 from .schema import BrowserCapture
-from backend.activity.model import Activity
-from backend.activity.intake import insert_activity
 
 
 class DeliveryConflict(ValueError):
@@ -26,7 +24,8 @@ def save_capture(capture: BrowserCapture, sessions: sessionmaker[Session] = sess
         # Serialize SQLite writers before checking delivery IDs or item state.
         database.connection().exec_driver_sql("BEGIN IMMEDIATE")
         try:
-            receipt = database.get(BrowserReceipt, capture.id)
+            # A capture's ID is its delivery ID: a retried delivery finds the stored capture.
+            receipt = database.get(BrowserCaptureRecord, capture.id)
             if receipt is not None:
                 if receipt.payload_hash != digest:
                     raise DeliveryConflict("This delivery ID already has different content")
@@ -53,10 +52,8 @@ def save_capture(capture: BrowserCapture, sessions: sessionmaker[Session] = sess
                     resource.data = capture.data
                     resource.updated_at = utcnow()
                 database.flush()
-                insert_activity(database, Activity(id=capture.id, timestamp=occurred_at, source="browser",
-                    event_type=capture.type, title=capture.title, url=capture.url, payload=payload),
-                    browser_resource_id=resource.id)
-                database.add(BrowserReceipt(event_id=capture.id, payload_hash=digest, resource_id=resource.id))
+                database.add(BrowserCaptureRecord(id=capture.id, resource_id=resource.id,
+                    occurred_at=occurred_at.astimezone(timezone.utc), payload_hash=digest, data=payload))
                 result = {"ok": True, "id": capture.id, "resourceId": resource.id,
                           "duplicate": False, "updated": updated}
             database.commit()

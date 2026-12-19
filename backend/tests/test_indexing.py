@@ -14,10 +14,10 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import sessionmaker
-from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
+from watchdog.events import DirDeletedEvent, FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 from watchdog.observers import Observer
 
-from backend.database.main import Chunk, File, VirtualFolder, VirtualFolderFile, Link, initialize_database
+from backend.database.main import Chunk, File, Link, initialize_database
 from backend.embedding.main import EmbeddingStore, chunk_text, load_model
 from backend.embedding.search import SearchEngine
 from backend.fileTrack.customHandler import customHandler
@@ -31,7 +31,8 @@ class IndexingTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.root: Path = Path(self.temporary.name)
+        # The pipeline stores resolved paths; on macOS /var is a symlink to /private/var.
+        self.root: Path = Path(self.temporary.name).resolve()
         self.engine = create_engine(f"sqlite:///{self.root / 'test.db'}")
         self.sessions = sessionmaker(bind=self.engine)
         self.store: EmbeddingStore = EmbeddingStore(self.root / 'indexes', self.model)
@@ -46,6 +47,57 @@ class IndexingTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
+    def indexed_paths(self) -> list[str]:
+        with self.sessions() as db:
+            return list(db.scalars(select(File.path).order_by(File.id)))
+
+    def skip_unless_case_insensitive(self) -> None:
+        probe: Path = self.document('CaseProbe.txt')
+        insensitive: bool = (self.root / 'caseprobe.txt').exists()
+        probe.unlink()
+        if not insensitive:
+            self.skipTest('needs a case-insensitive file system (the macOS default)')
+
+    def test_linking_reuses_vectors_checks_versions_and_keeps_user_decisions(self):
+        from backend.AI import background
+        from backend.database.main import LinkRequest
+        from backend.server.jobs import Job
+        from unittest.mock import Mock
+        a = self.document("a.txt", "Docker containers package applications.")
+        b = self.document("b.txt", "Docker containers package applications and dependencies.")
+        source = self.pipeline.process(a)["file_id"]
+        self.pipeline.process(b)
+        search = SearchEngine(self.store, self.sessions)
+        job = Job("test", 2, None, 0)
+        digest = hash_file(a)
+        answer = background.Validation(candidate=1, explanation="Both describe application packaging",
+                                       source_quote="Docker containers", target_quote="Docker containers")
+        def changed(*args, **kwargs):
+            b.write_text("Changed")
+            return answer
+        with patch.object(self.store, "embed_query", side_effect=AssertionError("No re-embedding")):
+            self.assertFalse(background.link(job,self.sessions,search,source,digest,changed))
+            self.document("b.txt", "Docker containers package applications and dependencies.")
+            self.assertTrue(background.link(job,self.sessions,search,source,digest,Mock(return_value=answer)))
+        with self.sessions.begin() as db:
+            edge = db.scalar(select(Link))
+            self.assertEqual(edge.target_hash, hash_file(b))
+            self.assertIsNone(db.get(LinkRequest, source))
+            params = dict(source=edge.source_id, target=edge.target_id, versions=[edge.source_hash, edge.target_hash])
+            edge.decision = "rejected"
+        from backend.server.main import Server, RequestError
+        server = Server(None, self.sessions, search)
+        self.addCleanup(server.close)
+        passages = server.link_passages(params)["passages"]
+        self.assertEqual(passages, [a.read_text(), b.read_text()])
+        a.write_text("Docker containers package applications for Linux.")
+        with self.assertRaises(RequestError):
+            server.link_passages(params)
+        self.pipeline.process(a)
+        background.link(job,self.sessions,search,source,hash_file(a),Mock(side_effect=AssertionError()))
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(Link)).decision, "rejected")
+
     def test_txt_pipeline_ids_hashes_reload_and_no_stored_text(self) -> None:
         path: Path = self.document(text='Docker containers package applications. ' * 100)
         result: dict[str, Any] = self.pipeline.process(path)
@@ -57,8 +109,7 @@ class IndexingTests(unittest.TestCase):
             chunks: list[Chunk] = list(db.scalars(select(Chunk).order_by(Chunk.chunk_index)))
             self.assertEqual([c.chunk_index for c in chunks], list(range(result['chunks'])))
             self.assertEqual([c.id for c in chunks], faiss.vector_to_array(self.store.chunk_index.id_map).tolist())
-            for table in (VirtualFolder, VirtualFolderFile, Link):
-                self.assertEqual(list(db.scalars(select(table))), [])
+            self.assertEqual(list(db.scalars(select(Link))), [])
         self.assertEqual({c['name'] for c in inspect(self.engine).get_columns('chunks')},
                          {'id', 'file_id', 'chunk_index', 'page', 'heading', 'section_index', 'start_char', 'end_char'})
         self.assertNotIn('content', result)
@@ -202,6 +253,19 @@ class IndexingTests(unittest.TestCase):
                              ('/existing.txt', 'pending'))
         old_engine.dispose()
 
+    def test_files_not_changed_recently_are_not_waited_for(self) -> None:
+        path: Path = self.document()
+        changed: float = path.stat().st_ctime
+        pipeline: FilePipeline = FilePipeline(self.store, self.sessions, stable_seconds=2)
+        started: float = monotonic()
+        with patch('backend.fileTrack.pipeline.time', return_value=changed + 60):
+            self.assertEqual(pipeline.process(path)['status'], 'indexed')
+        self.assertLess(monotonic() - started, 1.5)
+        path.write_text('Freshly written content about Kubernetes.')
+        started = monotonic()
+        wait_for_stable_file(path, quiet_seconds=0.5)
+        self.assertGreaterEqual(monotonic() - started, 0.4)
+
     def test_crash_recovery_requeues_incomplete_chunk_metadata(self) -> None:
         path: Path = self.document()
         file_id: int = self.pipeline.process(path)['file_id']
@@ -305,13 +369,10 @@ class IndexingTests(unittest.TestCase):
         self.assertEqual(hits[0].file_id, docker_id)
         self.assertEqual(len({hit.file_id for hit in hits}), 2)
 
-    def test_move_preserves_ids_vectors_and_virtual_memberships(self) -> None:
+    def test_move_preserves_ids_vectors_and_links(self) -> None:
         source = self.document()
         file_id = self.pipeline.process(source)["file_id"]
         with self.sessions.begin() as db:
-            folder = VirtualFolder(name="Virtual")
-            db.add(folder); db.flush()
-            db.add(VirtualFolderFile(folder_id=folder.id, file_id=file_id))
             db.add(Link(source_id=file_id, target_id=file_id))
             old_chunk_ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
         old_vector = self.store.file_index.reconstruct(file_id).copy()
@@ -327,7 +388,6 @@ class IndexingTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(File, file_id).path, str(destination))
             self.assertEqual(list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id))), old_chunk_ids)
-            self.assertEqual(len(list(db.scalars(select(VirtualFolderFile)))), 1)
             self.assertEqual(len(list(db.scalars(select(Link)))), 1)
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))
@@ -441,6 +501,131 @@ class IndexingTests(unittest.TestCase):
                 self.assertEqual(db.get(File, original_id).path, str(final))
                 self.assertIsNotNone(db.scalar(select(File).where(File.path == str(middle))))
         finally:
+            handler.close()
+
+    def test_folder_moved_out_removes_only_its_files(self) -> None:
+        folder: Path = self.root / 'notes'
+        folder.mkdir()
+        (self.root / 'notes2').mkdir()
+        inside: list[Path] = [self.document('notes/a.txt'), self.document('notes/b.txt', 'Plants need sunlight and water.')]
+        kept: Path = self.document('notes2/c.txt', 'Kubernetes schedules containers.')
+        for path in (*inside, kept):
+            self.assertEqual(self.pipeline.process(path)['status'], 'indexed')
+        folder.rename(self.root / 'trash')
+        handler: customHandler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            # Only the folder reports, as when Finder moves it to the Trash.
+            handler.dispatch(DirDeletedEvent(str(folder)))
+            results: list[dict[str, Any]] = handler.flush()
+        finally:
+            handler.close()
+        self.assertEqual([result['status'] for result in results], ['deleted', 'deleted'])
+        self.assertEqual(self.indexed_paths(), [str(kept)])
+        self.assertEqual(self.store.file_index.ntotal, 1)
+
+    def test_real_watchdog_folder_moved_out_of_watched_tree(self) -> None:
+        watched: Path = self.root / 'watched'
+        folder: Path = watched / 'notes'
+        folder.mkdir(parents=True)
+        self.pipeline.process(self.document('watched/notes/a.txt'))
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            folder.rename(self.root / 'trash')
+            deadline: float = monotonic() + 5
+            while self.indexed_paths() and monotonic() < deadline:
+                sleep(0.05)
+            self.assertEqual(self.indexed_paths(), [])
+            self.assertEqual(self.store.file_index.ntotal, 0)
+        finally:
+            observer.stop()
+            observer.join()
+            handler.close()
+
+    def test_case_only_rename_keeps_one_record(self) -> None:
+        self.skip_unless_case_insensitive()
+        source: Path = self.document('notes.md', '# Notes\nDocker containers package applications.')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Notes.md')
+        source.rename(destination)
+        self.assertTrue(source.exists())  # the old spelling still opens the file
+        handler: customHandler = customHandler(buffer_seconds=10, pipeline=self.pipeline)
+        try:
+            handler.dispatch(FileMovedEvent(str(source), str(destination)))
+            with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+                results: list[dict[str, Any]] = handler.flush()
+        finally:
+            handler.close()
+        self.assertEqual([(result['status'], result['file_id']) for result in results], [('moved', file_id)])
+        self.assertEqual(self.indexed_paths(), [str(destination)])
+        hits = SearchEngine(self.store, self.sessions).search('Docker containers', k=5, mode='files')
+        self.assertEqual([hit.path for hit in hits], [str(destination)])
+
+    def test_case_only_rename_while_not_watching_is_adopted(self) -> None:
+        self.skip_unless_case_insensitive()
+        source: Path = self.document('report.txt')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Report.txt')
+        source.rename(destination)
+        with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+            result: dict[str, Any] = self.pipeline.process(destination)
+            self.assertEqual((result['status'], result['file_id']), ('moved', file_id))
+            # A late event with the old spelling reaches the same file.
+            self.assertEqual(self.pipeline.process(source)['status'], 'unchanged')
+        self.assertEqual(self.indexed_paths(), [str(destination)])
+
+    def test_real_watchdog_case_only_rename(self) -> None:
+        self.skip_unless_case_insensitive()
+        watched: Path = self.root / 'watched'
+        watched.mkdir()
+        source: Path = self.document('watched/python_environments.md', '# Python\nA virtual environment isolates packages.')
+        file_id: int = self.pipeline.process(source)['file_id']
+        destination: Path = source.with_name('Python_environments.md')
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            source.rename(destination)
+            deadline: float = monotonic() + 5
+            while self.indexed_paths() != [str(destination)] and monotonic() < deadline:
+                sleep(0.05)
+            sleep(0.5)  # a duplicate record would show up by now
+            self.assertEqual(self.indexed_paths(), [str(destination)])
+            with self.sessions() as db:
+                self.assertEqual(db.scalar(select(File.id)), file_id)
+        finally:
+            observer.stop()
+            observer.join()
+            handler.close()
+
+    def test_real_watchdog_case_only_folder_rename(self) -> None:
+        self.skip_unless_case_insensitive()
+        watched: Path = self.root / 'watched'
+        (watched / 'neww').mkdir(parents=True)
+        for name, text in (('a.txt', 'Docker containers package applications.'), ('b.md', '# Plants\nPlants need sunlight.')):
+            self.pipeline.process(self.document(f'watched/neww/{name}', text))
+        expected: list[str] = [str(watched / 'Neww' / name) for name in ('a.txt', 'b.md')]
+        handler: customHandler = customHandler(buffer_seconds=0.1, pipeline=self.pipeline)
+        observer = Observer()
+        observer.schedule(handler, str(watched), recursive=True)
+        observer.start()
+        try:
+            sleep(0.5)  # FSEvents starts its stream on the observer thread
+            with patch.object(self.store, 'embed', side_effect=AssertionError('Rename must not re-embed')):
+                (watched / 'neww').rename(watched / 'Neww')
+                deadline: float = monotonic() + 5
+                while self.indexed_paths() != expected and monotonic() < deadline:
+                    sleep(0.05)
+                sleep(0.5)  # a duplicate record would show up by now
+            self.assertEqual(self.indexed_paths(), expected)
+        finally:
+            observer.stop()
+            observer.join()
             handler.close()
 
 

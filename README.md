@@ -1,8 +1,6 @@
-# Local Second Brain
+# Core
 
-Local file indexing with BGE, SQLite and FAISS, plus a Chrome extension for website
-captures. File retrieval works locally; browser captures print to the website
-console and are delivered to a local Python HTTP server when its URL is configured.
+Core indexes local files with ONNX BGE, FAISS and SQLite. The Tauri workspace includes chat with numbered sources, Indexed files, activity and context review. The Python child also receives browser captures over loopback HTTP and records supported macOS window and media spans. Linux AT-SPI remains a separate collector.
 
 ## Backend setup
 
@@ -14,16 +12,20 @@ source backend/venv/bin/activate
 python -m pip install -r backend/requirements.txt
 ```
 
-The requirements include indexing, parsing/OCR, tests, and database diagram tools.
-Diagram rendering also needs the system Graphviz executable. On Ubuntu/Debian:
+watchdog 6.0.0 has no Python 3.14 wheel. If `python3` is 3.14 (e.g. Homebrew on
+macOS), create the environment with Python 3.12 instead:
 
 ```bash
-sudo apt install graphviz
+uv venv --python 3.12 backend/.venv
+source backend/.venv/bin/activate
+uv pip install -r backend/requirements.txt
 ```
 
-The Linux activity tracker (`backend/activity/desktop/main.py`) additionally uses
-the system `pyatspi` package. If you want to run that tracker in your new virtual
-environment, install it and create the environment with system package access:
+The desktop app uses `backend/.venv`, or `backend/venv` if there is no `.venv`.
+
+The Linux activity collector (`backend/activity/desktop/main.py`) additionally uses
+the system `pyatspi` package. To run it, install it and create the environment with
+system package access:
 
 ```bash
 sudo apt install python3-pyatspi
@@ -33,17 +35,24 @@ python -m pip install -r backend/requirements.txt
 python -c "import pyatspi"
 ```
 
-Use the system-Python environment above instead of the isolated environment in
-the first example when activity tracking is needed. It is Linux-specific and
-requires an accessible desktop session to collect events.
+It is Linux-specific and needs an accessible desktop session to collect events.
 
-Download the BGE model once (internet required):
+The database diagram (`python -m backend.database.test.main`) is optional: it needs the
+system Graphviz (`brew install graphviz`, or `sudo apt install graphviz libgraphviz-dev`)
+and `pip install -r backend/requirements-diagrams.txt`.
+
+Download the BGE model once (internet required, ~133 MB); the watcher also does
+this on first start if the files are missing:
 
 ```bash
-python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu').save('backend/models/bge-small-en-v1.5')"
+python -c "from backend.embedding.main import load_model; load_model()"
 ```
 
-The model then loads locally. RapidOCR's bundled models are loaded only when an
+BGE runs on ONNX Runtime from the model's ONNX export at a pinned revision: the
+same vectors as sentence-transformers, without PyTorch (PyTorch and faiss-cpu
+each bundle OpenMP and crash together on macOS). An existing
+`backend/models/bge-small-en-v1.5` folder and existing indexes keep working; only
+`onnx/model.onnx` is added. The model then loads locally. RapidOCR's bundled models are loaded only when an
 image or scanned PDF needs OCR. Model files, indexes, databases and watched user
 files are ignored by Git; existing local files are kept.
 
@@ -75,17 +84,48 @@ missing sources are skipped rather than shown as current results.
 The watcher adds location columns to older databases and requeues old chunks
 that lack source offsets. There is no general settings-rebuild command.
 
+## Track the active window (macOS)
+
+```bash
+python -m backend.activity.desktop.tracker
+```
+
+Prints one focus span per stretch of work in a window: app, window title, document
+path, start, end and why it ended (switch, idle, lock, sleep…). Window titles need the
+Accessibility permission for the terminal running Python (System Settings → Privacy &
+Security → Accessibility); without it only app names are recorded. On Linux, the AT-SPI
+collector (`python -m backend.activity.desktop.main`) records window events; focus spans
+are macOS-only for now. See the
+[activity tracking README](backend/activity/desktop/README.md).
+
+## Desktop app and the stdin/stdout backend
+
+The Tauri app in `desktop/` starts the Python backend as a child process and talks to
+it with JSON lines over stdin/stdout. That one process runs search, the file watcher,
+activity tracking and media tracking (what Spotify or Music plays, also in the
+background), and records file events, focus spans and media spans in SQLite.
+
+```bash
+python -m backend.server.client     # try the backend without the app: status, search <text>, files, events, activity, media, now, quit
+cd desktop && npm install && npm run tauri dev
+```
+
+Run either the backend (app or client) or `backend.fileTrack.main`, not both: one
+watcher at a time. Protocol: [backend/server/README.md](backend/server/README.md);
+app setup: [desktop/README.md](desktop/README.md).
+
 ## Chrome extension
 
-Start the receiver in a separate terminal:
+The desktop app's backend runs the receiver, so opening the app is enough. To run the
+receiver alone, without the app:
 
 ```bash
 source backend/venv/bin/activate
 python -m backend.server.http
 ```
 
-The default address is `http://127.0.0.1:8000`; set `SECOND_BRAIN_PORT` to change
-the port. `/health` reports readiness and `/events` accepts browser captures.
+The default address is `http://127.0.0.1:8000`; set `SECOND_BRAIN_PORT` (or the backend's
+`--browser-port`) to change the port. `/health` reports readiness and `/events` accepts browser captures.
 The receiver initializes/migrates the same `my_database.db` used by the watcher.
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
@@ -114,13 +154,10 @@ npm ci
 npm run tauri dev
 ```
 
-Click **Get backend status** to exercise React → Rust → Python → React. Rust and
-Tauri's native platform prerequisites must be installed. The interpreter defaults
-to `backend/venv/bin/python`; set `SECOND_BRAIN_PYTHON` to override it.
-
-The IPC entry point is `backend.server.desktop`. Browser HTTP delivery stays
-on `backend.server.http`, and file watching stays on `backend.fileTrack.main`; run those
-separately when collecting data. [Desktop setup and protocol](desktop/README.md).
+Install Rust and the native Tauri prerequisites first. Set `SECOND_BRAIN_PYTHON` to override the interpreter.
+`backend.server.main` runs the watcher, browser receiver and processing jobs together.
+Run just one watcher per index. See [desktop setup](desktop/README.md) and the
+[backend protocol and processing rules](backend/server/README.md).
 
 ## Local AI
 
@@ -151,13 +188,15 @@ build is unsuitable:
 python -m pip install 'llama-cpp-python>=0.3.36,<0.4' --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 ```
 
-Laya is downloaded only; no router, context assignment, or segmentation jobs are
-implemented. RAG is not wired into the application.
+Laya is optional and unused. The main assignment path uses BGE, with selective
+local LLM correction at review time. File chat uses RAG. Start a question with
+`/tools ` to allow the model to request read-only tools.
 
 ## Schema and physical projects
 
-Virtual grouping uses `VirtualFolder` / `VirtualFolderFile` (`virtualfolders` /
-`virtualfolderfiles`). Existing folder tables are renamed without dropping rows.
+On SQLite upgrades Core backs up the database before removing obsolete folder
+metadata. To recover, stop all writers and restore the matching `.before-v4-*.db`
+snapshot to a separate path for inspection. Backups may contain private history.
 `Project` represents a real directory and `File.project_id` preserves membership:
 
 ```python
@@ -169,8 +208,8 @@ project_id = register_project(Path("/absolute/path/to/project"))
 
 Registration links existing file rows and future indexing/moves choose the most
 specific registered ancestor directory. It does not add watcher roots or change
-supported file formats. `Context`, `Segment`, and `Activity` are storage models
-only at this stage; the AT-SPI collector is not automatically persisted or routed.
+supported file formats. Segments and contexts are filled by `backend/context` (see
+`backend/server/README.md`); the AT-SPI collector is not automatically persisted or routed.
 See [the integration report](md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 
 ## Tests
@@ -178,6 +217,7 @@ See [the integration report](md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 ```bash
 python -m unittest discover -s backend/tests -v
 npm test --prefix browser_extension
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 Backend integration tests use the local BGE model and temporary databases/indexes.
@@ -186,14 +226,15 @@ with Recep's code and the metadata-only retrieval design.
 
 ## Experimental activity classification
 
-Collectors save shared observations; run the single classifier worker separately:
+To evaluate the current BGE assignment parameters against the small labeled
+calibration set, run `python -m backend.tests.evaluate_segments` using a locally
+installed model. These scores are provisional and need held-out evaluation.
+
+ModernBERT is a separate experiment. Use its fixture mode to avoid modifying
+live assignments.
 
 ```bash
-backend/venv/bin/python -m backend.activity.main
-backend/venv/bin/python -m backend.activity.main --test-file backend/activity/examples/classification.json
+python -m backend.activity.main --test-file backend/activity/examples/classification.json
 ```
 
-The experimental ModernBERT INT8 ONNX classifier uses context names/descriptions,
-not the generative LLM. Weak/ambiguous activities remain unassigned. Test mode
-prints scores and evaluation without writing user history. Setup, thresholds and
-future work: [activity classification](md_files/09_ACTIVITY_CLASSIFICATION.md).
+See [the roadmap](main_plan.md) for remaining work. Files under `md_files/` are historical.

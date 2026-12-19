@@ -14,7 +14,9 @@ from backend.activity.browser.storage import DeliveryConflict, save_capture
 from backend.database.main import initialize_database, session
 
 
-def create_app(sessions: sessionmaker[Session] = session) -> FastAPI:
+def create_app(sessions: sessionmaker[Session] = session,
+               on_saved: Callable[[dict[str, object]], None] | None = None) -> FastAPI:
+    """`on_saved` hears about every new or changed capture (the desktop backend tells the app)."""
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         initialize_database(sessions.kw["bind"])
@@ -45,9 +47,12 @@ def create_app(sessions: sessionmaker[Session] = session) -> FastAPI:
     @app.post("/events")
     def receive_capture(capture: BrowserCapture) -> dict[str, object]:
         try:
-            return save_capture(capture, sessions)
+            result: dict[str, object] = save_capture(capture, sessions)
         except DeliveryConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        if on_saved is not None and not result.get("duplicate"):
+            on_saved(result)
+        return result
 
     return app
 
@@ -55,10 +60,14 @@ def create_app(sessions: sessionmaker[Session] = session) -> FastAPI:
 app = create_app()
 
 
+# The desktop backend (main.py) runs this receiver itself; this command is for running it alone.
+PORT: int = int(os.environ.get("SECOND_BRAIN_PORT", "8000"))
+
+
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("SECOND_BRAIN_PORT", "8000")))
+    uvicorn.run(app, host="127.0.0.1", port=PORT)
 
 
 if __name__ == "__main__":

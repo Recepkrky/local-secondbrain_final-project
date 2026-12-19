@@ -1,34 +1,42 @@
 # Core — Main Implementation Plan
 
-This document records the agreed roadmap. Checkboxes represent work to verify or complete, not a claim that every component is missing. Reuse and adapt existing modules before adding replacements. Each phase should leave a working, testable application.
+The current desktop uses JSON lines over stdin/stdout and receives browser captures
+over local HTTP. [Backend protocol and operating rules](backend/server/README.md)
+describe the implementation. The REST/SSE appendix remains a design draft.
+
+The Swiss workspace exposes Activity → Contexts and Indexed files. Chat animates
+a completed response. Managed Markdown notes under `core/`, backend artifacts,
+calendar scheduling, conversation storage, token streaming, Ollama and an MCP
+client are future work. MCP cards are examples. Leave the reminder UI as it is
+until product behavior is decided.
 
 ## 1. Restore database and application compatibility
 
-- [ ] Audit the current database schema against collector, indexing, server, and retrieval code.
-- [ ] Resolve outdated model names, imports, queries, and relationships left by the schema changes.
-- [ ] Verify migrations preserve existing data and provide a backup/recovery path.
-- [ ] Confirm the backend starts and the existing acquisition and indexing paths still work.
+- [x] Audit the current database schema against collector, indexing, server, and retrieval code.
+- [x] Resolve outdated model names, imports, queries, and relationships left by the schema changes.
+- [x] Verify migrations preserve existing data and provide a backup/recovery path.
+- [x] Confirm the backend starts and the existing acquisition and indexing paths still work.
 
 ## 2. Design the frontend–backend communication contract
 
 **Draft v0.1:** The supplied endpoint catalog is preserved in [Appendix A](#appendix-a--api-endpoint-design-draft-v01). It is a suitable initial resource/operation design, not a finalized wire contract or implemented API. The review items below must be resolved before implementation.
 
-- [ ] Inspect and build on the existing Tauri/Rust–Python stdin/stdout bridge. Keep the browser extension's HTTP ingestion path distinct.
+- [x] Inspect and build on the existing Tauri/Rust–Python stdin/stdout bridge. Keep the browser extension's HTTP ingestion path distinct.
 - [ ] Define requests, responses, identifiers, validation, errors, and compatibility/versioning rules.
 - [ ] Define streaming chat responses, background job progress, cancellation, and completion notifications.
-- [ ] Cover notes, resources, virtual directories, file connections, generated artifacts, reminders, calendar operations, settings, and future tool/plugin management.
+- [ ] Cover notes, resources, indexed files, file connections, generated artifacts, reminders, calendar operations, settings, and future tool/plugin management.
 - [ ] Define how users inspect, edit, and undo automatic organization and connections.
 - [ ] Make database adjustments where the agreed contract requires them; avoid unrelated schema expansion.
 - [ ] Separate internal context/segment processing from user-facing resources and features.
 
 ### Draft v0.1 review items
 
-- [ ] **Transport:** The catalog proposes HTTP `/api/v1` routes and SSE, while the desktop currently uses JSON lines over stdin/stdout and Tauri events. Decide whether to map the same operations/events onto the existing bridge or deliberately introduce desktop HTTP/SSE. This draft does not authorize a transport migration. Browser ingestion remains separate.
-- [ ] **Ignore rules:** Extend tracked-root behavior to include `.coreignore`, optional `.gitignore`, default exclusions, and reconciliation after rule changes. Missing ignore files must not block registration.
+- [x] **Transport:** The catalog proposes HTTP `/api/v1` routes and SSE, while the desktop currently uses JSON lines over stdin/stdout and Tauri events. Keep the existing desktop bridge. Browser ingestion remains separate.
+- [x] **Ignore rules:** Extend tracked-root behavior to include `.coreignore`, optional `.gitignore`, default exclusions, and reconciliation after rule changes. Missing ignore files must not block registration.
 - [ ] **Concrete contract:** Specify request/response schemas, error codes, pagination and graph snapshot behavior, version-conflict responses, idempotency for retried creates/jobs/messages, event envelopes, replay limits, and cancellation outcomes.
 - [ ] **Resource coverage:** Define how search, source references, artifacts, and tools access captured browser resources as well as local files; the current catalog is primarily file-oriented. This does not require exposing raw internal activities or segments.
 - [ ] **Project model:** Reconcile the proposed project-to-multiple-roots relationship, nested roots, and project assignment rules with the current database before changing it.
-- [ ] **Undo and organization:** Specify reversible folder/link changes, provenance, and remembered rejected AI proposals. Include how automatic organization/linking is requested or scheduled; it is not listed among the draft's supported job types.
+- [ ] **Undo and organization:** Specify reversible link changes, provenance, and remembered rejected AI proposals. Include how automatic organization/linking is requested or scheduled; it is not listed among the draft's supported job types.
 - [ ] **Artifact storage:** Confirm which generated files are editor-managed notes and how draft files, acceptance, deletion, indexing, and source versions interact. File-backed text is a proposal, not a universal requirement for every artifact type.
 - [ ] **Availability and scope:** Distinguish untracked resources, missing originals, stale indexes, and retained history; define what remains retrievable after removing a tracked root.
 - [ ] **Capability scope:** Treat keyword/hybrid search, graph pagination, and other unimplemented capabilities as planned work. Return explicit unsupported-capability errors until they exist.
@@ -39,19 +47,19 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 
 ### Project exclusion rules
 
-- [ ] Implement optional project-level `.coreignore` files using familiar `.gitignore` syntax.
-- [ ] Respect project `.gitignore` rules as well as Core-specific exclusions.
-- [ ] Define precedence, nested rules, negation, and the relationship with default exclusions.
-- [ ] Allow projects without either ignore file; use defaults and offer a nonblocking explanation.
-- [ ] Support excluding expensive image/OCR directories such as `assets/` without requiring users to exclude them from Git.
-- [ ] Decide how ignore-rule changes affect already indexed resources and how reconciliation runs.
+- [x] Implement optional project-level `.coreignore` files using familiar `.gitignore` syntax.
+- [x] Respect project `.gitignore` rules as well as Core-specific exclusions.
+- [x] Define precedence, nested rules, negation, and the relationship with default exclusions.
+- [x] Allow projects without either ignore file; use defaults and offer a nonblocking explanation.
+- [x] Support excluding expensive image/OCR directories such as `assets/` without requiring users to exclude them from Git.
+- [x] Decide how ignore-rule changes affect already indexed resources and how reconciliation runs.
 
 ### Reliability and user control
 
-- [ ] Verify create, modify, delete, rename, and move handling without breaking the current indexing pipeline.
+- [x] Verify create, modify, delete, rename, and move handling without breaking the current indexing pipeline.
 - [ ] Handle application restarts, interrupted indexing, stale results, and SQLite/FAISS consistency.
 - [ ] Let users control tracked roots and captured resources and stop tracking them.
-- [ ] Verify unchanged files avoid unnecessary parsing and embedding work.
+- [x] Verify unchanged files avoid unnecessary parsing and embedding work.
 
 ## 4. Add the notes editor
 
@@ -69,32 +77,29 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 - [ ] Include interruptions, returns to earlier work, brief meaningful task changes, long sessions, and idle periods.
 - [ ] Measure classification quality, CPU/RAM use, and latency before deciding whether to replace the experimental model.
 
-## 6. Define and implement the context/segment flow
+## 6. Assign activities to segments and contexts
 
-- [ ] Agree on the full acquisition → batching → decision → storage → retrieval flow before extending it.
-- [ ] Adapt existing batching so new activities continue collecting while an immutable batch is processed.
-- [ ] Define how the decision model supports segment assignment, boundaries, suspension, and resumption; validate this rather than assuming the existing context classifier already solves it.
-- [ ] Keep batch boundaries independent of segment boundaries and exclude unrelated interruptions from segment content.
-- [ ] Treat contexts as long-running goals and segments as episodes of work toward those goals.
-- [ ] Evaluate prolonged computer idle time as a trigger for reviewing segments and assigning them to contexts.
-- [ ] Define additional review triggers so context assignment does not depend entirely on idle periods.
-- [ ] Define how unassigned activities/segments are reconsidered and establish retention/cleanup rules.
-- [ ] Preserve access from segments and contexts to their underlying browser resources, file changes, and desktop activities.
-- [ ] Reduce duplicate/noisy data and browser–desktop overlap while preserving meaningful task switches.
+- [x] Snapshot durable observations at 32 items or 20 seconds while collection continues.
+- [x] Score up to five recent segments. Resume the same segment on a strong, distinct match and count only its observed active spans.
+- [x] Preserve short and ambiguous actions, original payloads and occurrence references. Resources support scoring and never define a goal.
+- [x] Review selected exceptions hourly before classifying changed segments. Protect user edits and allow unassigned results.
+- [ ] Expand held-out, multilingual and long-history evaluation before treating thresholds as stable.
 
 ## 7. Implement a shared job queue
 
-- [ ] Coordinate user chat, background classification, and LLM jobs through a shared scheduling policy.
-- [ ] Prioritize user chat and define concurrency, CPU/RAM limits, and background processing budgets.
-- [ ] Define cancellation, failures, retries, shutdown, and recovery behavior for queued and running jobs.
-- [ ] Explicitly distinguish priority from interruption: a high-priority job does not automatically stop inference already running.
-- [ ] Run inference only when work exists and avoid unnecessary model reloads.
+- [x] Coordinate user chat, background classification, and LLM jobs through a shared scheduling policy.
+- [x] Prioritize user chat and define concurrency, CPU/RAM limits, and background processing budgets.
+- [x] Define cancellation, failures, retries, shutdown, and recovery behavior for queued and running jobs.
+- [x] Explicitly distinguish priority from interruption: a high-priority job does not automatically stop inference already running.
+- [x] Run inference only when work exists and avoid unnecessary model reloads.
 
 ## 8. Implement LLM tools and user outputs
 
-- [ ] Reuse the existing local LLM module and connect it to the shared queue and communication contract.
-- [ ] Provide tools for retrieving supporting resources and performing explicitly supported actions, including web search where appropriate.
-- [ ] Define tool inputs, validated outputs, execution limits, and approval requirements for actions that need user consent.
+- [x] Reuse the existing local LLM module and connect it to the shared queue and communication contract.
+- [x] Provide tools for retrieving supporting resources and performing explicitly supported actions, including web search where appropriate.
+- [x] Define tool inputs, validated outputs, execution limits, and approval requirements for actions that need user consent.
+- [x] Offer opt-in, source-linked local recap drafts every two hours when useful new evidence exists.
+- [x] Queue related-file validation on successful indexing and recheck passage versions before saving.
 - [ ] Generate artifacts, summaries, suggested tasks, and reminders grounded in captured resources.
 - [ ] Implement semantic organization and linking using retrieval evidence, validated proposals, and inspect/edit/undo controls.
 - [ ] Preserve source references so users can inspect the evidence behind generated outputs.
@@ -103,12 +108,12 @@ This document records the agreed roadmap. Checkboxes represent work to verify or
 
 ## 9. Build the Tauri interface using the approved design
 
-- [ ] Keep the approved standalone design as the visual reference and implement it in the Tauri frontend.
-- [ ] Build the main chat page with the second-brain orb and approved menu treatment.
-- [ ] Add the notes editor, virtual directories, resources/connections, generated outputs, reminders/calendar, and required settings screens.
+- [x] Keep the approved standalone design as the visual reference and implement it in the Tauri frontend.
+- [x] Build the main chat page with the second-brain orb and approved menu treatment.
+- [ ] Add the notes editor, indexed files, resources/connections, generated outputs, reminders/calendar, and required settings screens.
 - [ ] Connect screens to real backend operations and streamed progress instead of dummy data.
 - [ ] Include useful loading, empty, error, cancellation, and recovery states.
-- [ ] Keep internal activity classification and segment processing out of the main user-facing interface.
+- [x] Keep the existing Activity → Contexts review and editing controls.
 
 ## 10. Run end-to-end tests
 
@@ -154,7 +159,6 @@ This document describes the proposed endpoints between Core’s frontend and bac
 - Data is exchanged as JSON, except for file uploads, original file downloads, and the live event stream.
 - List endpoints support pagination through `limit` and `cursor`. Filters are supplied as query parameters.
 - Timestamps include a time zone; backend responses use UTC.
-- Virtual folders organize files without moving them on disk.
 - Editor notes are real Markdown files stored in the configured Core directory. A note’s ID is its file ID.
 - An **artifact** is a persistent AI output, such as a generated note, summary, or recommendation. A **job** is the background operation that produces or updates something.
 - Text artifacts reference their underlying files through `file_id`; their full content is not duplicated in SQLite.
@@ -180,34 +184,19 @@ A tracked root can represent a project, a collection of independent files, or a 
 | PATCH | `/projects/{id}` | Update the project’s name or description. |
 | DELETE | `/projects/{id}` | Remove the project record and clear its associations without deleting files. Associated tracked roots remain watched as collections. |
 
-One project may have multiple tracked directories. A project record is separate from a physical folder or a virtual folder.
+One project may have multiple tracked directories. A project record is separate from a physical folder.
 
 ### 3. Files and imports
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| GET | `/files` | List files in the active tracking scope. Support filtering by project, virtual folder, filename, and indexing status. |
+| GET | `/files` | List files in the active tracking scope. Support filtering by project, filename, and indexing status. |
 | GET | `/files/{id}` | Retrieve file metadata, including its name, path, type, availability, version, and indexing status. |
 | GET | `/files/{id}/content` | Retrieve extracted text for preview or the original file. Use `representation=text` or `representation=original`. Text previews can be limited to a section or range. |
 | GET | `/files/{id}/links` | Retrieve the files directly connected to the selected file, together with relationship types, explanations, and link IDs. |
 | POST | `/imports` | Upload a file into Core’s managed directory and register it for normal file processing. Return its file information and indexing job ID. |
 
 Import completion means the file was saved, not that embedding and indexing have finished. Retrieving links reads existing relationships; it does not invoke AI on each request. Opening a file in the user’s default application belongs to the desktop integration layer.
-
-### 4. Virtual folders
-
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| GET | `/folders` | List virtual folders. Filter by parent folder or project when needed. Use `parent_id=root` for top-level folders. |
-| POST | `/folders` | Create a virtual folder with a name and optional parent or project association. |
-| GET | `/folders/{id}` | Retrieve the folder’s details, parent ID, and direct file count. |
-| PATCH | `/folders/{id}` | Rename the folder or change its parent or project association. |
-| DELETE | `/folders/{id}` | Remove the virtual folder and its file memberships while preserving physical files. Move or remove child folders first. |
-| GET | `/folders/{id}/files` | List files directly assigned to the virtual folder. Descendant folders are browsed separately. |
-| PUT | `/folders/{id}/files/{file_id}` | Add a file to the virtual folder. Repeating the operation does not create duplicate membership. |
-| DELETE | `/folders/{id}/files/{file_id}` | Remove a file from this virtual folder without deleting the file or its memberships in other folders. |
-
-The API supports manual organization even if the initial UI only displays AI-generated organization. A file can belong to multiple virtual folders.
 
 ### 5. File relationships and network
 
@@ -276,7 +265,7 @@ The live event stream delivers answer fragments. The message endpoint remains th
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| POST | `/search` | Search files, notes, artifacts, or all supported content. Accept a query, search mode, optional project or folder filters, and a result limit. Return relevant passages with source IDs, locations, and scores. |
+| POST | `/search` | Search files, notes, artifacts, or all supported content. Accept a query, search mode, optional project filters, and a result limit. Return relevant passages with source IDs, locations, and scores. |
 
 Supported modes are semantic, keyword, and hybrid. Search retrieves evidence without generating an LLM answer. Answer generation happens through conversations. Results pointing to the same underlying file passage should be deduplicated.
 
@@ -323,7 +312,6 @@ The Core directory is read-only in this initial settings contract; moving it req
 | Event | Purpose |
 | --- | --- |
 | `file.created`, `file.updated`, `file.deleted` | Refresh affected file lists, editor content, or previews. |
-| `folders.updated` | Refresh virtual folder organization. |
 | `links.updated` | Refresh related-file lists and the network view. |
 | `artifact.created`, `artifact.updated`, `artifact.deleted` | Update AI output views. |
 | `reminder.created`, `reminder.updated`, `reminder.deleted` | Update reminder lists and details. |
@@ -338,8 +326,8 @@ Events identify the affected resource. The frontend retrieves full updated detai
 
 ### Important boundaries
 
-- Removing a virtual folder, membership, relationship, project, or tracked root does not delete physical files.
+- Removing a relationship, project, or tracked root does not delete physical files.
 - Deleting a managed note does delete its file; removing an artifact record alone does not.
 - There is no general endpoint for deleting arbitrary user files in this design.
-- Contexts, segments, batches, and individual classification operations remain internal. The frontend receives their useful outputs and overall status.
+- Activity → Contexts exposes segments and existing edit controls. Batch internals remain private.
 - Browser-extension event ingestion is a separate collector connection, not part of this frontend endpoint catalog.

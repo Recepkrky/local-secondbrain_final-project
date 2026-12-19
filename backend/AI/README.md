@@ -29,5 +29,34 @@ Set these environment variables **before the first call**:
 
 Download/reuse commands are in the root README. All model files are ignored by Git.
 `backend/models/laya/` is reserved for the downloaded router model; its repository
-is not imported or executed. Context/segment routing and RAG orchestration are
-outside this implementation.
+is not imported or executed. The recorder batches activity using cached BGE vectors.
+Hourly review can ask the local model about uncertain assignments. It then classifies
+changed segments using context centroids. ModernBERT stays in the evaluation path.
+`tools.py` handles bounded read-only tool calls and validates structured responses.
+`background.py` validates file links and drafts opt-in local recaps.
+See [scheduling and permissions](../server/README.md).
+
+## Answers from the user's files (RAG)
+
+`rag.py` answers a question from the indexed files: the best passages from the semantic search
+(`embedding/search.py`, chunk mode) become numbered sources, and `llm.py` writes an answer from
+them, citing them as `[1]`. If no passage matches, the model is not called. The desktop
+backend exposes it as the `ask` request (`backend/server/README.md`); in the terminal client:
+`ask <question>`.
+
+- **Files only** (default): when the passages do not answer the question, the model replies
+  `NOT_FOUND` and the answer is "not found" (`basis: "none"`).
+- **Files, then general knowledge** (`files_only: false`): the same first step; if the files do
+  not answer, a second call answers from the model's own knowledge (`basis: "general"`), and the
+  app marks it as not from the user's files.
+- **Also from general knowledge** (`general: true`): no search, only the model's own answer;
+  the app offers it under an answer from the files (or a "not found"), as a separate part.
+- **Grounding check:** a 2B model sometimes answers from its own knowledge anyway, even with a
+  made-up `[n]`. The answer is embedded with the search model and compared with the passages;
+  below `GROUNDED_MIN` (0.6 cosine) it does not count as from the files. Answers that forgot to
+  cite get their closest passage as the source.
+- **Follow-up questions:** the app sends the earlier turns (`history`); the last 3 go to the
+  model before the new question, and the previous question is searched together with the new
+  one, so "how many goals does he have?" still knows who "he" is.
+- **Known limit:** bge-small is an English model, so Turkish questions find their files less
+  reliably (lower scores, sometimes a wrong passage). A multilingual embedding model would fix it.

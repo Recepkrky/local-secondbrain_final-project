@@ -78,22 +78,24 @@ test("homepage extracts title/channel and prints one selected playlist addition"
 });
 
 
-test("playlist removal, opening picker, navigation links and unconfirmed saves stay silent", async () => {
+test("a removal is recorded; opening the picker and unconfirmed saves stay silent", async () => {
   const f = fixture();
   f.menu();
   f.item("Save to playlist");
   f.mutation();
+  assert.equal(f.logs.length, 0);
   const row = f.row("Watch later", true);
   row.click();
   row.select(false);
   await f.settle();
-  assert.equal(f.logs.length, 0);
+  assert.deepEqual(f.logs.map(([message, record]) => [message, record.type, record.data.playlistName]),
+    [["[Second Brain][YouTube] Video removed", "watch_later_removed", "Watch later"]]);
   f.item("Save to Watch later");
   [...f.timers.values()][0]();
   f.notifications.push({ textContent: "Added to Watch later", getClientRects: () => [{}] });
   f.mutation();
   await f.settle();
-  assert.equal(f.logs.length, 0);
+  assert.equal(f.logs.length, 1);
 });
 
 
@@ -149,4 +151,171 @@ test("SPA navigation cancels old video context; repeated injection adds no liste
   const handler = f.listeners.click;
   vm.runInContext(sources[1], f.context);
   assert.equal(f.listeners.click, handler);
+});
+
+
+test("the one-click save sheet is confirmed by its notification while the row stays unchanged", async () => {
+  const f = fixture();
+  f.menu();
+  f.item("Save to playlist");
+  f.row("daw").click();               // the sheet closes at once; aria-pressed stays "false"
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);
+  f.notifications.push({ textContent: "Saved to daw", getClientRects: () => [{}] });
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 1);
+  const record = f.logs[0][1];
+  assert.equal(record.type, "playlist_saved");
+  assert.equal(record.data.playlistName, "daw");
+  assert.equal(f.timers.size, 0);
+});
+
+
+test("removal, other playlists' and stale notifications do not confirm a save", async () => {
+  const f = fixture();
+  const stale = { textContent: "Saved to daw", getClientRects: () => [{}] };
+  f.notifications.push(stale);        // still showing from an earlier save
+  f.menu();
+  f.item("Save to playlist");
+  f.row("daw").click();
+  f.mutation();
+  stale.textContent = "Removed from daw";
+  f.mutation();
+  stale.textContent = "Saved to dawn";      // a different playlist whose name starts the same way
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);
+  stale.textContent = "Saved to daw";       // a new notification for this save
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);           // same text as before the click: could be the old one
+});
+
+
+test("playlist names with special characters and Turkish notifications confirm saves", async () => {
+  const f = fixture();
+  const toast = { textContent: "", getClientRects: () => [{}] };
+  f.notifications.push(toast);
+  f.menu();
+  f.item("Save to playlist");
+  f.row("C++ (notes)").click();
+  toast.textContent = "Saved to C++ (notes)";
+  f.mutation();
+  await f.settle();
+  f.menu();
+  f.item("Save to playlist");
+  f.row("Daha sonra izle").click();
+  toast.textContent = "Daha sonra izle listesine kaydedildi";
+  f.mutation();
+  await f.settle();
+  assert.deepEqual(f.logs.map(([, record]) => [record.type, record.data.playlistName]),
+    [["playlist_saved", "C++ (notes)"], ["watch_later_saved", "Daha sonra izle"]]);
+});
+
+
+test("a video by several channels takes the first channel's name", () => {
+  const f = fixture();
+  const selectors = f.context.SecondBrainYouTubeSelectors;
+  const card = {
+    querySelector: (selector) => ({
+      [selectors.title]: { textContent: "Joint video", getAttribute: () => "/watch?v=abcdefghijk" },
+      [selectors.channelText]: { textContent: " Anna Cramling " },
+    })[selector] ?? null,
+  };
+  const video = f.context.SecondBrainYouTube.readVideo(card);
+  assert.equal(video.channelName, "Anna Cramling");
+  assert.equal(video.videoTitle, "Joint video");
+});
+
+
+test("a removal in the one-click sheet is confirmed by its notification, not by a save notification", async () => {
+  const f = fixture();
+  const toast = { textContent: "", getClientRects: () => [{}] };
+  f.notifications.push(toast);
+  f.menu();
+  f.item("Save to playlist");
+  f.row("Study notes", true).click();  // selected: this click removes the video
+  toast.textContent = "Saved to Study notes";
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);
+  toast.textContent = "Removed from Study notes";
+  f.mutation();
+  await f.settle();
+  assert.deepEqual(f.logs.map(([, record]) => [record.type, record.data.playlistName]),
+    [["playlist_removed", "Study notes"]]);
+});
+
+
+test("Remove from Watch later in the card menu is recorded", async () => {
+  const f = fixture();
+  const toast = { textContent: "", getClientRects: () => [{}] };
+  f.notifications.push(toast);
+  f.menu();
+  f.item("Remove from Watch later");
+  toast.textContent = "Removed from Watch later";
+  f.mutation();
+  await f.settle();
+  assert.deepEqual(f.logs.map(([, record]) => record.type), ["watch_later_removed"]);
+});
+
+
+test("saving to a new playlist takes the typed title and YouTube's \"Playlist created\"", async () => {
+  const f = fixture();
+  const selectors = f.context.SecondBrainYouTubeSelectors;
+  const toast = { textContent: "", getClientRects: () => [{}] };
+  f.notifications.push(toast);
+  const click = (entries) => f.listeners.click({ target: { closest: (selector) => entries[selector] ?? null }, isTrusted: true });
+  const dialog = { querySelectorAll: () => [
+    { value: "", getClientRects: () => [] },                            // a hidden field
+    { value: "  Ders notları 2026 ", getClientRects: () => [{}] },       // the title
+  ] };
+  f.menu();
+  f.item("Save to playlist");
+  click({ [selectors.button]: { textContent: " New playlist " }, [selectors.popup]: dialog });
+  click({ [selectors.popup]: dialog });                                  // the title field
+  click({ [selectors.button]: { textContent: "Create" }, [selectors.popup]: dialog });
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);
+  toast.textContent = "Playlist created";
+  f.mutation();
+  await f.settle();
+  assert.deepEqual(f.logs.map(([, record]) => [record.type, record.data.playlistName]),
+    [["playlist_saved", "Ders notları 2026"]]);
+  assert.equal(f.timers.size, 0);
+});
+
+
+test("a new playlist confirmed by \"Saved to <name>\" takes the name from it", async () => {
+  const f = fixture();
+  const selectors = f.context.SecondBrainYouTubeSelectors;
+  const toast = { textContent: "", getClientRects: () => [{}] };
+  f.notifications.push(toast);
+  const click = (entries) => f.listeners.click({ target: { closest: (selector) => entries[selector] ?? null }, isTrusted: true });
+  f.menu();
+  f.item("Save to playlist");
+  click({ [selectors.button]: { textContent: "New playlist" }, [selectors.popup]: {} });
+  toast.textContent = "Saved to Study notes";
+  f.mutation();
+  await f.settle();
+  assert.deepEqual(f.logs.map(([, record]) => record.data.playlistName), ["Study notes"]);
+});
+
+
+test("a cancelled new playlist records nothing and gives up quietly", async () => {
+  const f = fixture();
+  const selectors = f.context.SecondBrainYouTubeSelectors;
+  const click = (entries) => f.listeners.click({ target: { closest: (selector) => entries[selector] ?? null }, isTrusted: true });
+  f.menu();
+  f.item("Save to playlist");
+  click({ [selectors.button]: { textContent: "New playlist" }, [selectors.popup]: {} });
+  click({ [selectors.button]: { textContent: "Cancel" } });
+  [...f.timers.values()][0]();       // 60 s later
+  f.notifications.push({ textContent: "Saved to Something else", getClientRects: () => [{}] });
+  f.mutation();
+  await f.settle();
+  assert.equal(f.logs.length, 0);
 });

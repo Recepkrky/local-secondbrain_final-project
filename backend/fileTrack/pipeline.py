@@ -1,17 +1,21 @@
 
+import fcntl
+import os
 from _thread import LockType
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from typing import Any
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import Activity, Chunk, File, VirtualFolderFile, Link, initialize_database, session
+from backend.database.main import Chunk, File, LinkRequest, Link, initialize_database, session
+from backend.activity.intake import link_document
 from backend.database.projects import find_project_id
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
+from backend.fileTrack.ignore import IGNORE_FILES, IgnoreMatcher
 from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
 from backend.parser.text import parse_markdown, parse_text
 
@@ -22,7 +26,32 @@ class FileChanged(Exception):
     pass
 
 
-def is_supported_file(path: Path, excluded_folders: tuple[Path, ...] = ()) -> bool:
+def is_ignore_file(path: Path, watch_root: Path | None) -> bool:
+    if watch_root is None or path.name not in IGNORE_FILES:
+        return False
+    resolved: Path = path.resolve()
+    if not resolved.is_relative_to(watch_root):
+        return False
+    parent_parts: tuple[str, ...] = resolved.parent.relative_to(watch_root).parts
+    return not any(part in EXCLUDED_NAMES or part.startswith(".") for part in parent_parts)
+
+
+def is_excluded_directory(
+    directory: Path, excluded_folders: tuple[Path, ...] = (), ignore: IgnoreMatcher | None = None,
+) -> bool:
+    name: str = directory.name
+    if name in EXCLUDED_NAMES or name.startswith("."):
+        return True
+    resolved: Path = directory.resolve()
+    if any(resolved == folder.resolve() or folder.resolve() in resolved.parents
+           for folder in excluded_folders):
+        return True
+    return ignore is not None and ignore.is_ignored(resolved, is_dir=True)
+
+
+def is_supported_file(
+    path: Path, excluded_folders: tuple[Path, ...] = (), ignore: IgnoreMatcher | None = None,
+) -> bool:
     path = path.absolute()
 
     if path.suffix.lower() not in SUPPORTED_SUFFIXES:
@@ -39,8 +68,34 @@ def is_supported_file(path: Path, excluded_folders: tuple[Path, ...] = ()) -> bo
         return False
 
     resolved: Path = path.resolve()
-    return not any(resolved == folder.resolve() or folder.resolve() in resolved.parents
-                   for folder in excluded_folders)
+    if any(resolved == folder.resolve() or folder.resolve() in resolved.parents
+           for folder in excluded_folders):
+        return False
+    return ignore is None or (resolved.is_relative_to(ignore.root) and not ignore.is_ignored(resolved))
+
+
+def disk_path(path: Path) -> Path:
+    # macOS disks ignore case: "notes.md" still opens "Notes.md". F_GETPATH gives the
+    # stored spelling, so each file keeps one database path. Linux has no F_GETPATH.
+    path = path.resolve()
+    if not hasattr(fcntl, "F_GETPATH"):
+        return path
+    try:
+        descriptor: int = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return path
+    try:
+        stored: bytes = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+    except OSError:
+        return path
+    finally:
+        os.close(descriptor)
+    return Path(os.fsdecode(stored.split(b"\0", 1)[0]))
+
+
+def exists_as_spelled(path: Path) -> bool:
+    # After a rename that only changes case, the old spelling still exists() on macOS.
+    return path.exists() and disk_path(path) == path.resolve()
 
 
 def file_signature(path: Path) -> tuple[int, int, int, int]:
@@ -51,7 +106,9 @@ def file_signature(path: Path) -> tuple[int, int, int, int]:
 def wait_for_stable_file(path: Path, quiet_seconds: float = 2, timeout: float = 30) -> None:
     deadline: float = monotonic() + timeout
     previous: tuple[int, int, int, int] = file_signature(path)
-    stable_since: float = monotonic()
+    # Count the quiet time since the last change, so files untouched for a while (e.g. at
+    # startup) are not waited for. ctime, not mtime: Finder copies keep the old mtime.
+    stable_since: float = monotonic() - max(0.0, time() - previous[3] / 1e9)
 
     while monotonic() < deadline:
         if monotonic() - stable_since >= quiet_seconds:
@@ -95,11 +152,14 @@ class FilePipeline:
         self, embeddings: EmbeddingStore | None = None,
         sessions: sessionmaker[Session] = session,
         excluded_folders: tuple[Path, ...] = (), stable_seconds: float = 2,
+        watch_root: Path | None = None,
     ) -> None:
         self.embeddings: EmbeddingStore = embeddings or EmbeddingStore()
         self.sessions: sessionmaker[Session] = sessions
         self.excluded_folders: tuple[Path, ...] = excluded_folders
         self.stable_seconds: float = stable_seconds
+        self.watch_root: Path | None = watch_root.resolve() if watch_root is not None else None
+        self.ignore: IgnoreMatcher | None = IgnoreMatcher(self.watch_root) if self.watch_root is not None else None
 
         self._lock: LockType = Lock()
 
@@ -107,14 +167,47 @@ class FilePipeline:
             initialize_database(database.get_bind())
 
 
+    def set_watch_root(self, watch_root: Path) -> None:
+        resolved: Path = watch_root.resolve()
+        if self.watch_root == resolved and self.ignore is not None:
+            return
+        self.watch_root = resolved
+        self.ignore = IgnoreMatcher(resolved)
+
+
+    def is_supported(self, path: Path) -> bool:
+        return is_supported_file(path, self.excluded_folders, self.ignore)
+
+
+    def tracked_paths(self) -> set[str]:
+        with self.sessions() as database:
+            return set(database.scalars(select(File.path)))
+
+
+    def iter_watch_files(self, directory: Path) -> list[Path]:
+        root: Path = directory.resolve()
+        found: list[Path] = []
+        for current, dirnames, filenames in os.walk(root):
+            current_path: Path = Path(current)
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if not is_excluded_directory(current_path / name, self.excluded_folders, self.ignore)
+            )
+            for filename in sorted(filenames):
+                candidate: Path = current_path / filename
+                if self.is_supported(candidate):
+                    found.append(candidate)
+        return found
+
+
     def process(self, path: Path) -> dict[str, Any]:
         with self._lock:
-            return self._process(path.resolve())
+            return self._process(disk_path(path))
 
 
     def _process(self, path: Path) -> dict[str, Any]:
         info: dict[str, Any] = {"name": path.name, "path": str(path)}
-        if not is_supported_file(path, self.excluded_folders):
+        if not self.is_supported(path):
             return {**info, "status": "ignored"}
 
         file_id: int | None = None
@@ -140,6 +233,7 @@ class FilePipeline:
             # Commit the file ID before model work.
             with self.sessions.begin() as database:
                 file: File | None = database.scalar(select(File).where(File.path == str(path)))
+                is_new: bool = file is None
                 if file is None:
                     file = File(path=str(path), hash=digest)
                     database.add(file)
@@ -149,6 +243,9 @@ class FilePipeline:
                 file.last_error = None
                 database.flush()
                 file_id = file.id
+                if is_new:
+                    # Windows that showed this document before it was indexed.
+                    link_document(database, file_id, str(path))
 
 
             document: Document = read_document(path)
@@ -179,6 +276,7 @@ class FilePipeline:
             # Mark indexed after both indexes are saved.
             with self.sessions.begin() as database:
                 database.get(File, file_id).index_status = "indexed"
+                database.merge(LinkRequest(file_id=file_id, digest=digest))
             return {**info, "file_id": file_id, "chunks": len(chunks), "status": "indexed",
                     "warnings": document.warnings}
 
@@ -210,7 +308,7 @@ class FilePipeline:
                 return None
             candidates: list[File] = [file for file in database.scalars(select(File).where(
                 File.hash == digest, File.index_status == "indexed"
-            )) if not Path(file.path).exists() and Path(file.path).suffix.lower() == path.suffix.lower()]
+            )) if not exists_as_spelled(Path(file.path)) and Path(file.path).suffix.lower() == path.suffix.lower()]
         if len(candidates) != 1:
             return None
         file: File = candidates[0]
@@ -220,7 +318,7 @@ class FilePipeline:
 
 
     def _relocate(self, file_id: int, source: Path, destination: Path, digest: str) -> dict[str, Any]:
-        if source.exists() or hash_file(destination) != digest:
+        if exists_as_spelled(source) or hash_file(destination) != digest:
             raise FileChanged("File changed while moving")
         with self.sessions.begin() as database:
             file: File = database.get(File, file_id)
@@ -238,10 +336,10 @@ class FilePipeline:
 
     def move(self, source: Path, destination: Path) -> dict[str, Any]:
         with self._lock:
-            source, destination = source.resolve(), destination.resolve()
-            if not is_supported_file(destination, self.excluded_folders):
+            source, destination = source.resolve(), disk_path(destination)
+            if not self.is_supported(destination):
                 return self._delete(source)
-            if source.exists() or not destination.exists():
+            if exists_as_spelled(source) or not destination.exists():
                 return self._process(destination)
             try:
                 wait_for_stable_file(destination, self.stable_seconds)
@@ -292,6 +390,15 @@ class FilePipeline:
             return self._delete(path.resolve())
 
 
+    def paths_under(self, directory: Path) -> list[Path]:
+        # Exact prefix: LIKE ignores case in SQLite and treats "_" as a wildcard.
+        prefix: str = str(directory.resolve()) + os.sep
+        with self.sessions() as database:
+            return [Path(path) for path in database.scalars(
+                select(File.path).where(func.substr(File.path, 1, len(prefix)) == prefix)
+            )]
+
+
     def _delete(self, path: Path) -> dict[str, Any]:
         info: dict[str, Any] = {"name": path.name, "path": str(path)}
         try:
@@ -307,9 +414,7 @@ class FilePipeline:
 
             with self.sessions.begin() as database:
                 database.execute(delete(Chunk).where(Chunk.file_id == file_id))
-                database.execute(delete(VirtualFolderFile).where(VirtualFolderFile.file_id == file_id))
                 database.execute(delete(Link).where(or_(Link.source_id == file_id, Link.target_id == file_id)))
-                database.execute(update(Activity).where(Activity.file_id == file_id).values(file_id=None))
                 database.execute(delete(File).where(File.id == file_id))
             return {**info, "status": "deleted"}
         except Exception as error:

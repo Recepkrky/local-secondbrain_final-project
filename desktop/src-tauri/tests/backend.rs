@@ -1,5 +1,5 @@
-//! Tests for the stdin/stdout bridge. They need the project's Python (backend/venv, or
-//! SECOND_BRAIN_PYTHON). The real-server test does not need a downloaded model.
+//! Tests for the stdin/stdout bridge. They need the project's Python (backend/.venv or
+//! backend/venv, or SECOND_BRAIN_PYTHON); the indexing test also needs the local BGE model.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -77,15 +77,66 @@ fn matches_responses_by_id_and_fails_requests_when_the_process_exits() {
 }
 
 #[test]
-fn real_hakan_backend_reports_status_and_shuts_down() {
+fn indexes_and_searches_with_the_real_backend() {
+    if python().is_none() {
+        return;
+    }
+    let model = project_root().join("backend/models/bge-small-en-v1.5/onnx/model.onnx");
+    if !model.exists() {
+        eprintln!("skipped: no BGE model at {}", model.display());
+        return;
+    }
+    // Not under a hidden folder: the watcher skips those.
+    let root = std::env::temp_dir().join(format!("desktop-backend-test-{}", std::process::id()));
+    let watch = root.join("watch");
+    std::fs::create_dir_all(&watch).unwrap();
+    let root = root.canonicalize().unwrap();
+    std::fs::write(
+        watch.join("offside.txt"),
+        "The offside rule: an attacker is offside when nearer to the goal line than both the ball \
+         and the second-last defender.\n",
+    )
+    .unwrap();
+
+    let mut command = server_command();
+    command.args(["--database", root.join("test.db").to_str().unwrap()]);
+    command.args(["--index-dir", root.join("indexes").to_str().unwrap()]);
+    command.args(["--watch", root.join("watch").to_str().unwrap(), "--no-tracking", "--no-browser"]);
+    let (sender, events) = mpsc::channel();
+    let backend = Backend::spawn(command, move |message| {
+        let _ = sender.send(message);
+    })
+    .expect("spawn");
+
+    wait_for_event(&events, "ready");
+    let indexed = wait_for_event(&events, "file.event");
+    assert_eq!(indexed["data"]["status"], "indexed");
+
+    let found = backend
+        .request("search", json!({"query": "when is a player offside", "k": 3}), Duration::from_secs(60))
+        .expect("search");
+    assert_eq!(found["results"][0]["name"], "offside.txt");
+    let invalid = backend.request("search", json!({}), Duration::from_secs(10)).unwrap_err();
+    assert_eq!(invalid.code, "invalid_params");
+
+    backend.shutdown(Duration::from_secs(15));
+    wait_for_event(&events, "backend.exited");
+    assert_eq!(backend.request("status", json!({}), Duration::from_secs(1)).unwrap_err().code, "backend_exited");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn real_backend_reports_status_and_shuts_down() {
     if python().is_none() {
         panic!("Set SECOND_BRAIN_PYTHON to the backend interpreter");
     }
-    let root = std::env::temp_dir().join(format!("hakan-ipc-test-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("desktop-status-test-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let mut command = server_command();
     command.args(["--database", root.join("test.db").to_str().unwrap()]);
     command.args(["--index-dir", root.join("indexes").to_str().unwrap()]);
+    // No watching, window tracking or media tracking while testing.
+    command.args(["--no-watch", "--no-tracking", "--no-media", "--no-browser"]);
     let (sender, events) = mpsc::channel();
     let backend = Backend::spawn(command, move |message| { let _ = sender.send(message); }).expect("spawn");
     wait_for_event(&events, "ready");

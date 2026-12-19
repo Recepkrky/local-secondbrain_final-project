@@ -123,7 +123,8 @@ export function assertRecord(record, adapter, mainType) {
     google_docs: JSON.stringify([data.documentId, data.tabId]),
     medium: data.articleId?.toLowerCase(),
     arxiv: data.paperId?.replace(/v\d+$/i, "").toLowerCase(),
-    youtube: data.videoId,
+    // A watched video is one item per viewing; saves use the video alone.
+    youtube: data.sessionId ? `${data.videoId}:${data.sessionId}` : data.videoId,
     trello: data.boardId,
     github: data.repositoryId,
   }[adapter];

@@ -11,7 +11,8 @@
 
   function readVideo(card) {
     const link = card?.querySelector(selectors.title);
-    const channelName = clean(card?.querySelector(selectors.channel)?.textContent);
+    const channelName = clean(card?.querySelector(selectors.channel)?.textContent)
+      || clean(card?.querySelector(selectors.channelText)?.textContent);
     const videoTitle = clean(link?.textContent);
     const url = link && new URL(link.getAttribute("href"), location.origin);
     const videoId = url?.searchParams.get("v");
@@ -37,32 +38,82 @@
   }
 
 
-  function expectSave(action) {
-    clearPending();
-    pending = action;
-    timeout = setTimeout(() => {
-      SecondBrainLogger.warn("[YouTube] Save was clicked, but its UI confirmation was not detected.", {
-        videoTitle: action.video.videoTitle, playlistName: action.playlistName,
-      });
-      clearPending();
-    }, 10000);
+  // Notifications shown right now, so that only a new one confirms a save.
+  function visibleNotifications() {
+    return new Map([...document.querySelectorAll(selectors.notification)]
+      .map((toast) => [toast, toast.getClientRects().length ? clean(toast.textContent) : null]));
   }
 
 
-  async function printSave(action) {
+  // The playlist's name as a pattern that must end there: "Saved to My lists" is not "My list".
+  function namePattern(playlistName) {
+    const name = watchLater.test(playlistName)
+      ? "(?:watch later|daha sonra izle)"
+      : playlistName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return `${name}(?![\\p{L}\\p{N}])`;
+  }
+
+
+  // "Saved to My list", "Added to Watch later" (or Turkish "... kaydedildi"); never "Removed from ...".
+  function confirmsSave(text, playlistName) {
+    const name = namePattern(playlistName);
+    return new RegExp(`(?:added to|saved to)\\s+${name}|${name}.*(?:eklendi|kaydedildi)`, "iu").test(text);
+  }
+
+
+  // "Removed from My list" (or Turkish "... kaldırıldı").
+  function confirmsRemoval(text, playlistName) {
+    const name = namePattern(playlistName);
+    return new RegExp(`removed from\\s+${name}|${name}.*(?:kaldırıldı|çıkarıldı)`, "iu").test(text);
+  }
+
+
+  // A playlist created from the save sheet: YouTube only says "Playlist created" (the video is
+  // in it); some versions say "Saved to <name>". The name is taken from the title field.
+  function confirmsCreation(text) {
+    return /^(?:playlist created|oynatma listesi oluşturuldu)/i.test(text)
+      || /^(?:saved to|added to)\s+\S|\s+listesine\s+(?:kaydedildi|eklendi)/i.test(text);
+  }
+
+
+  // The title typed in the "New playlist" dialog: its first visible, filled-in text field.
+  function typedTitle(dialog) {
+    const field = [...(dialog?.querySelectorAll("textarea, input:not([type]), input[type='text']") ?? [])]
+      .find((element) => element.getClientRects().length && clean(element.value));
+    return field ? clean(field.value) : null;
+  }
+
+
+  // A save or removal waits for YouTube to confirm it. Creating a playlist waits longer, as
+  // its name is typed first; giving up there is no error (the dialog may have been cancelled).
+  function expect(action) {
+    clearPending();
+    pending = { previousNotifications: visibleNotifications(), ...action };
+    timeout = setTimeout(() => {
+      if (!action.newPlaylist) {
+        SecondBrainLogger.warn(`[YouTube] ${action.kind === "remove" ? "Removal" : "Save"} was clicked, but its UI confirmation was not detected.`, {
+          videoTitle: action.video.videoTitle, playlistName: action.playlistName,
+        });
+      }
+      clearPending();
+    }, action.newPlaylist ? 60000 : 10000);
+  }
+
+
+  async function printRecord(action) {
     try {
       const url = location.href;
       const title = document.title ?? "";
       const itemId = await SecondBrainEvents.createItemId("youtube", action.video.videoId);
       const record = SecondBrainEvents.createEvent({
         mainType: "event", itemId, adapter: "youtube", url, title,
-        type: watchLater.test(action.playlistName) ? "watch_later_saved" : "playlist_saved",
+        type: `${watchLater.test(action.playlistName) ? "watch_later" : "playlist"}_${action.kind === "remove" ? "removed" : "saved"}`,
         data: { ...action.video, playlistName: action.playlistName },
       });
       const settings = await SecondBrainEvents.getSettings();
       if (!settings.adapters.youtube) return;
 
-      console.log("[Second Brain][YouTube] Video saved", record);
+      console.log(`[Second Brain][YouTube] Video ${action.kind === "remove" ? "removed" : "saved"}`, record);
       await SecondBrainEvents.sendEvent(record);
     } catch (error) {
       SecondBrainLogger.warn("YouTube settings could not be read. Reload the tab after reloading the extension.", error.message);
@@ -74,21 +125,30 @@
     const action = pending;
     if (!action || location.pathname !== "/") return;
 
-    // Confirm a selection change or a newly updated save notification.
-    const rowConfirmed = action.row && !action.wasSelected && selected(action.row);
-    const toastConfirmed = !action.row && [...document.querySelectorAll(selectors.notification)].some((toast) => {
+    // Confirm a changed selection or a new notification for this playlist. YouTube's
+    // one-click "Save to..." sheet closes at once and leaves its row unchanged, so there the
+    // notification ("Saved to My list", "Removed from My list") is the only confirmation.
+    const rowConfirmed = Boolean(action.row) && selected(action.row) !== action.wasSelected;
+    let createdName = null;
+    const toastConfirmed = [...document.querySelectorAll(selectors.notification)].some((toast) => {
       const text = clean(toast.textContent);
       if (!toast.getClientRects().length) {
         action.previousNotifications.set(toast, null);
         return false;
       }
-      return text !== action.previousNotifications.get(toast)
-        && /(?:added to|saved to).*watch later|daha sonra izle.*(?:eklendi|kaydedildi)/i.test(text);
+      if (text === action.previousNotifications.get(toast)) return false;
+      if (action.kind === "remove") return confirmsRemoval(text, action.playlistName);
+      if (action.newPlaylist) {
+        if (!confirmsCreation(text)) return false;
+        createdName = /^(?:saved to|added to)\s+(.+)$/i.exec(text)?.[1] ?? null;
+        return true;
+      }
+      return confirmsSave(text, action.playlistName);
     });
 
     if (rowConfirmed || toastConfirmed) {
       clearPending();
-      void printSave(action);
+      void printRecord({ ...action, playlistName: action.playlistName ?? createdName ?? "New playlist" });
     }
   }
 
@@ -109,10 +169,25 @@
     const row = target.closest(selectors.playlistRow);
     if (row && target.closest(selectors.popup) && video) {
       clearPending();
-      if (!selected(row)) {
-        const playlistName = clean(row.querySelector(selectors.playlistTitle)?.textContent);
-        if (playlistName) expectSave({ video: { ...video }, playlistName, row, wasSelected: false });
+      const playlistName = clean(row.querySelector(selectors.playlistTitle)?.textContent);
+      const wasSelected = selected(row);
+      // A selected playlist's row removes the video; any other row saves it.
+      if (playlistName) expect({ kind: wasSelected ? "remove" : "save", video: { ...video }, playlistName, row, wasSelected });
+      return;
+    }
+
+    // Creating a playlist: its name is typed in a dialog; "Create" fixes it.
+    if (pending?.newPlaylist) {
+      const create = target.closest(selectors.button);
+      if (create && /^(create|oluştur)$/i.test(clean(create.textContent))) {
+        pending.playlistName = typedTitle(target.closest(selectors.popup)) ?? pending.playlistName;
       }
+      return;
+    }
+    const button = target.closest(selectors.button);
+    if (button && target.closest(selectors.popup) && video
+        && /^\+?\s*(new playlist|yeni oynatma listesi)$/i.test(clean(button.textContent))) {
+      expect({ kind: "save", video: { ...video }, playlistName: null, newPlaylist: true });
       return;
     }
 
@@ -120,11 +195,9 @@
     if (item && target.closest(selectors.popup) && video) {
       const label = clean(item.textContent);
       if (/^(save to watch later|daha sonra izle(?: listesine)? kaydet)$/i.test(label)) {
-        expectSave({
-          video: { ...video }, playlistName: "Watch later",
-          previousNotifications: new Map([...document.querySelectorAll(selectors.notification)]
-            .map((toast) => [toast, toast.getClientRects().length ? clean(toast.textContent) : null])),
-        });
+        expect({ kind: "save", video: { ...video }, playlistName: "Watch later" });
+      } else if (/^(remove from watch later|daha sonra izle(?: listesinden)? kaldır)$/i.test(label)) {
+        expect({ kind: "remove", video: { ...video }, playlistName: "Watch later" });
       } else {
         clearPending();
       }
@@ -153,7 +226,7 @@
 
   globalThis.SecondBrainYouTube = Object.freeze({ readVideo });
 
-  console.info("[Second Brain][YouTube] Adapter loaded (homepage saves).");
+  console.info("[Second Brain][YouTube] Adapter loaded (homepage saves and removals).");
   SecondBrainEvents.getSettings().then((settings) => {
     console.info(`[Second Brain][YouTube] Adapter ${settings.adapters.youtube ? "enabled" : "disabled"}.`);
   }).catch((error) => {
