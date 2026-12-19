@@ -38,6 +38,7 @@ from backend.server.history import (
     local_time, record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
 )
 
+NOTES_FOLDER: Path = Path(os.environ.get("CORE_NOTES_DIR", "~/Documents/Core/Notes")).expanduser()
 PROTOCOL_VERSION: int = 1
 WORKERS: int = 2
 MAX_PENDING: int = 16  # requests waiting or running; more are answered with "busy"
@@ -529,6 +530,8 @@ class Server:
         self._attempted = {}
         self._ignore_lock = Lock()
         self._links_pending = Event()
+        # Manual notes (backend/server/notes.py): one fixed folder, not whichever location is watched first.
+        self.notes_folder: Path = NOTES_FOLDER
         self.recording: bool = False
         self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         self._email_generate: Callable[..., Any] | None = None
@@ -553,6 +556,8 @@ class Server:
             "media.recent": self.recent_media,
             "media.now": self.media_now,
             "browser.recent": self.recent_browser,
+            **{f"notes.{operation}": lambda params, op=operation: self.notes(op, params)
+               for operation in ("list", "count", "save", "delete")},
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "files.watch.list": self.list_watch_paths,
@@ -732,6 +737,35 @@ class Server:
                         raise RequestError("invalid_params", "File changed. Refresh the file list.")
             edge.decision = choice
         return {"decision": choice}
+
+    def notes(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.server.notes import handle
+        try:
+            result = handle(self.notes_folder, self.sessions, operation, params)
+        except (OSError, ValueError) as exc:
+            raise RequestError("invalid_params", str(exc)) from exc
+        if operation == "save":
+            self._watch_notes_folder()
+        return result
+
+
+    def _watch_notes_folder(self) -> None:
+        """Notes are indexed like other files: the notes folder joins the watched locations once,
+        unless a watched folder already holds it. Without a watcher (another backend records) the
+        note is still saved."""
+        watcher = self.watcher
+        folder = self.notes_folder.resolve()
+        if watcher is None or not folder.is_dir():
+            return
+        with self._ignore_lock:
+            with watcher._lock:
+                roots, files = list(watcher.roots), list(watcher.files)
+            if any(folder == root or folder.is_relative_to(root) for root in roots):
+                return
+            roots.append(folder)
+            save_watch_paths(self.sessions, roots, files)
+            watcher.update_targets(roots, files)
+
 
     def assistance(self, params):
         with self.sessions() as db:

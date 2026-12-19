@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   ArrowRightIcon,
   CloseIcon,
@@ -12,12 +12,10 @@ import {
   WorkspaceIcon,
 } from "../components/Icons";
 import { Topbar, type TopbarSharedProps } from "../components/Topbar";
-import {
-  loadNotes,
-  saveNotes,
-  type GeneratedNote,
-  type NoteCategory,
-} from "../storage";
+import { request } from "../backend";
+import { toBackendError } from "../utils";
+import { legacyNotes, STORAGE_KEYS } from "../storage";
+import type { Note, NoteCategory } from "../notes";
 
 type NoteFilter = "all" | NoteCategory | "pinned";
 
@@ -27,13 +25,13 @@ interface NotesPageProps {
   onAskCoreWithDraft: (draftText: string) => void;
 }
 
-function formatNoteMarkdown(note: GeneratedNote): string {
+function formatNoteMarkdown(note: Note): string {
   return [
     `# ${note.title}`,
     "",
-    `_${note.category} · ${note.updated}_`,
+    `_${note.category} · ${new Date(note.updated).toLocaleDateString()}_`,
     "",
-    ...note.body.flatMap((paragraph) => [paragraph, ""]),
+    note.body, "",
     ...(note.takeaways.length
       ? [
           "## Key takeaways",
@@ -51,12 +49,30 @@ export function NotesPage({
   onNotify,
   onAskCoreWithDraft,
 }: NotesPageProps) {
-  const [notes, setNotes] = useState<GeneratedNote[]>(() => loadNotes());
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [oldCount, setOldCount] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [format, setFormat] = useState<Note["format"]>("md");
+  const [deleting, setDeleting] = useState<string | null>(null);
+  async function reload() {
+    setBusy(true);
+    try {
+      const result = await request<{notes: Note[]; warnings: string[]}>("notes.list");
+      setNotes(result.notes);
+      setError(result.warnings.join(" "));
+      setOldCount(legacyNotes().length);
+    } catch (cause) {
+      setError(toBackendError(cause).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => { void reload(); }, []);
   const [activeFilter, setActiveFilter] = useState<NoteFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(
-    () => loadNotes()[0]?.id ?? null,
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
 
   const [editTitle, setEditTitle] = useState("");
@@ -88,7 +104,7 @@ export function NotesPage({
           note.title,
           note.category,
           note.source,
-          ...note.body,
+          note.body,
           ...note.takeaways,
         ]
           .join(" ")
@@ -102,76 +118,72 @@ export function NotesPage({
     ? selectedId
     : filteredNotes[0]?.id ?? null;
 
-  const selectedNote =
-    notes.find((note) => note.id === effectiveSelectedId) ?? null;
+  const selectedNote = creating ? null : notes.find(n => n.id === effectiveSelectedId) ?? null;
 
-  function persistNotes(nextNotes: GeneratedNote[]) {
-    setNotes(nextNotes);
-    saveNotes(nextNotes);
+  async function save(fields: Record<string, unknown>, previous: Note | null) {
+    setBusy(true);
+    setError("");
+    try {
+      const note = await request<Note>("notes.save", {id: previous?.id, version: previous?.version, ...fields});
+      setNotes(prev => [note, ...prev.filter(n => n.id !== previous?.id)]);
+      setSelectedId(note.id);
+      setActiveFilter("all");
+      setSearchQuery("");
+      setIsEditing(false);
+      setCreating(false);
+      setDeleting(null);
+      onNotify(`Saved ${note.id}`);
+    } catch (cause) {
+      setError(toBackendError(cause).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function startEditing(note: GeneratedNote) {
-    setEditTitle(note.title);
-    setEditCategory(note.category);
-    setEditBody(note.body.join("\n\n"));
-    setEditTakeaways(note.takeaways.join("\n"));
+  async function importOld() {
+    setBusy(true);
+    try {
+      const old = legacyNotes();
+      for (const note of old) {
+        const title = (note.title + " - " + note.id).replace(/[/\\\x00-\x1f]/g, "-").trim().replace(/^[.#~]+/, "-");
+        const body = note.body.join("\n\n");
+        const existing = notes.find(n => n.id === title + ".note.md");
+        if (existing && existing.body === body &&
+            JSON.stringify(existing.takeaways) === JSON.stringify(note.takeaways)) continue;
+        await request("notes.save", {
+          title, body, format: "md", pinned: note.pinned,
+          category: note.category, takeaways: note.takeaways,
+        });
+      }
+      if (JSON.stringify(legacyNotes()) === JSON.stringify(old)) {
+        localStorage.removeItem(STORAGE_KEYS.legacyNotes);
+      }
+      await reload();
+    } catch (cause) {
+      await reload();
+      setError(toBackendError(cause).message);
+    }
+  }
+
+  function edit(note: Note | null) {
+    setCreating(!note);
+    setDeleting(null);
+    setEditTitle(note?.title ?? "");
+    setFormat(note?.format ?? "md");
+    setEditCategory(note?.category ?? "Ideas");
+    setEditBody(note?.body ?? "");
+    setEditTakeaways(note?.takeaways.join("\n") ?? "");
     setIsEditing(true);
     window.setTimeout(() => titleInputRef.current?.focus(), 0);
   }
 
-  function handleSelectNote(note: GeneratedNote) {
-    setSelectedId(note.id);
-    setIsEditing(false);
-  }
-
-  function handleTogglePin() {
-    if (!selectedNote) {
-      return;
-    }
-    const nextPinned = !selectedNote.pinned;
-    persistNotes(
-      notes.map((note) =>
-        note.id === selectedNote.id ? { ...note, pinned: nextPinned } : note,
-      ),
-    );
-    onNotify(nextPinned ? "Note pinned to top." : "Note unpinned.");
-  }
-
-  function handleToggleEdit() {
-    if (!selectedNote) {
-      return;
-    }
-    if (isEditing) {
-      setIsEditing(false);
-    } else {
-      startEditing(selectedNote);
-    }
-  }
-
   function handleSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedNote) {
-      return;
-    }
-    const updated: GeneratedNote = {
-      ...selectedNote,
-      title: editTitle.trim() || "Untitled note",
-      category: editCategory,
-      body: editBody
-        .split(/\n\s*\n/)
-        .map((p) => p.trim())
-        .filter(Boolean),
-      takeaways: editTakeaways
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean),
-      updated: "Just now",
-    };
-    persistNotes(
-      notes.map((note) => (note.id === selectedNote.id ? updated : note)),
-    );
-    setIsEditing(false);
-    onNotify("Changes saved.");
+    void save({
+      title: editTitle, format, category: editCategory, body: editBody,
+      pinned: selectedNote?.pinned ?? false,
+      takeaways: editTakeaways.split("\n").map(line => line.trim()).filter(Boolean),
+    }, selectedNote);
   }
 
   async function handleCopyMarkdown() {
@@ -199,62 +211,38 @@ export function NotesPage({
     onAskCoreWithDraft(markdown);
   }
 
-  function handleDeleteNote() {
-    if (!selectedNote) {
-      return;
+  async function handleDeleteNote() {
+    if (!selectedNote) return;
+    const {id, version} = selectedNote;
+    setBusy(true);
+    try {
+      await request("notes.delete", {id, version});
+      setNotes(prev => prev.filter(n => n.id !== id));
+      setDeleting(null);
+      setError("");
+      onNotify(`Deleted ${id}`);
+    } catch (cause) {
+      setError(toBackendError(cause).message);
+    } finally {
+      setBusy(false);
     }
-    const removedTitle = selectedNote.title;
-    const remaining = notes.filter((note) => note.id !== selectedNote.id);
-    persistNotes(remaining);
-    setIsEditing(false);
-    setSelectedId(remaining[0]?.id ?? null);
-    onNotify(`Deleted "${removedTitle}".`);
   }
 
-  function handleNewNote() {
-    const category: NoteCategory =
-      activeFilter !== "all" && activeFilter !== "pinned"
-        ? activeFilter
-        : "Ideas";
-    const created: GeneratedNote = {
-      id: `note-${Date.now()}`,
-      title: "Untitled note",
-      category,
-      source: "Manual capture · Workspace",
-      updated: "Just now",
-      pinned: false,
-      body: [""],
-      takeaways: [],
-    };
-    const nextNotes = [created, ...notes];
-    persistNotes(nextNotes);
-    setActiveFilter("all");
-    setSearchQuery("");
-    setSelectedId(created.id);
-    startEditing(created);
-    window.setTimeout(() => titleInputRef.current?.select(), 0);
-    onNotify("New note created.");
-  }
-
-  const wordCount = selectedNote
-    ? [...selectedNote.body, ...selectedNote.takeaways]
-        .join(" ")
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean).length
-    : 0;
+  const wordCount = [isEditing ? editBody : selectedNote?.body,
+    isEditing ? editTakeaways : selectedNote?.takeaways.join(" ")].join(" ").split(/\s+/).filter(Boolean).length;
+  const frozen = busy || isEditing;
 
   return (
     <>
       <Topbar
         {...topbar}
-        pageTitle="Generated notes"
+        pageTitle="Notes"
         actions={
           <button
             type="button"
             id="new-note-btn"
             className="btn-primary"
-            onClick={handleNewNote}
+            disabled={frozen} onClick={() => edit(null)}
           >
             <PlusIcon />
             <span>New note</span>
@@ -263,12 +251,16 @@ export function NotesPage({
       />
 
       <main id="main" className="page-main">
+        {error && <div className="error-box" role="alert">{error}</div>}
+        {oldCount > 0 && <button className="btn-secondary" disabled={frozen} onClick={importOld}>
+          Import {oldCount} previous notes as Markdown into the notes folder
+        </button>}
         <section className="toolbar-row" aria-label="Filter notes">
           <div className="toolbar-left">
             <label className="search-field" htmlFor="notes-search">
               <SearchIcon />
               <input
-                ref={searchInputRef}
+                disabled={frozen} ref={searchInputRef}
                 id="notes-search"
                 type="search"
                 placeholder="Search notes or takeaways…"
@@ -280,7 +272,7 @@ export function NotesPage({
                 <button
                   type="button"
                   className="search-clear"
-                  aria-label="Clear search"
+                  disabled={frozen} aria-label="Clear search"
                   onClick={() => {
                     setSearchQuery("");
                     searchInputRef.current?.focus();
@@ -306,7 +298,7 @@ export function NotesPage({
                 ] as [NoteFilter, string][]
               ).map(([value, label]) => (
                 <button
-                  key={value}
+                  disabled={frozen} key={value}
                   type="button"
                   role="tab"
                   aria-selected={activeFilter === value}
@@ -322,6 +314,7 @@ export function NotesPage({
             </div>
           </div>
 
+          <button className="btn-secondary btn-xs" disabled={frozen} onClick={() => void reload()}>Refresh</button>
           <span className="result-count" aria-live="polite">
             {filteredNotes.length}{" "}
             {filteredNotes.length === 1 ? "note" : "notes"}
@@ -332,15 +325,14 @@ export function NotesPage({
           <div
             className="notes-rail"
             role="list"
-            aria-label="Generated notes list"
+            aria-label="Notes list"
           >
             {notes.length === 0 ? (
               <div className="empty-state">
                 <SearchIcon />
                 <h3>No notes yet</h3>
                 <p>
-                  Notes generated from your activity will appear here. Until
-                  then, write one with New note.
+                  Use New note to write a note. Choose Markdown or plain text and save it in the notes folder (Documents/Core/Notes), where Core indexes it like your other files.
                 </p>
               </div>
             ) : filteredNotes.length === 0 ? (
@@ -352,7 +344,7 @@ export function NotesPage({
             ) : (
               filteredNotes.map((note) => {
                 const selected = note.id === effectiveSelectedId;
-                const excerpt = note.body[0] || note.takeaways[0] || "Empty note";
+                const excerpt = note.body.slice(0, 140) || note.takeaways[0] || "Empty note";
                 return (
                   <button
                     key={note.id}
@@ -360,10 +352,10 @@ export function NotesPage({
                     role="listitem"
                     className={selected ? "note-card is-selected" : "note-card"}
                     aria-pressed={selected}
-                    onClick={() => handleSelectNote(note)}
+                    disabled={frozen} onClick={() => { setSelectedId(note.id); setDeleting(null); }}
                   >
                     <div className="note-card-top">
-                      <h3 className="note-card-title">{note.title}</h3>
+                      <h3 className="note-card-title">{note.title}.{note.format}</h3>
                       {note.pinned && (
                         <span className="note-pin-mark" aria-label="Pinned">
                           <PinIcon />
@@ -373,7 +365,7 @@ export function NotesPage({
                     <p className="note-card-excerpt">{excerpt}</p>
                     <div className="note-card-meta">
                       <span className="badge badge-muted">{note.category}</span>
-                      <span>{note.updated}</span>
+                      <span>{new Date(note.updated).toLocaleDateString()}</span>
                     </div>
                   </button>
                 );
@@ -389,7 +381,7 @@ export function NotesPage({
                   {selectedNote ? selectedNote.source : "Workspace notes"}
                 </span>
               </div>
-              {selectedNote && (
+              {selectedNote && !frozen && (
                 <div className="note-sheet-actions">
                   <button
                     type="button"
@@ -400,7 +392,7 @@ export function NotesPage({
                     }
                     aria-label={selectedNote.pinned ? "Unpin note" : "Pin note"}
                     title={selectedNote.pinned ? "Unpin note" : "Pin note"}
-                    onClick={handleTogglePin}
+                    onClick={() => void save({...selectedNote, pinned: !selectedNote.pinned}, selectedNote)}
                   >
                     <PinIcon />
                   </button>
@@ -411,7 +403,7 @@ export function NotesPage({
                     }
                     aria-label="Edit note"
                     title="Edit note"
-                    onClick={handleToggleEdit}
+                    onClick={() => edit(selectedNote)}
                   >
                     <EditIcon />
                   </button>
@@ -429,7 +421,7 @@ export function NotesPage({
                     className="icon-button is-danger"
                     aria-label="Delete note"
                     title="Delete note"
-                    onClick={handleDeleteNote}
+                    onClick={() => setDeleting(selectedNote.id)}
                   >
                     <TrashIcon />
                   </button>
@@ -437,18 +429,27 @@ export function NotesPage({
               )}
             </div>
 
-            {!selectedNote ? (
+            {selectedNote && deleting === selectedNote.id && (
+              <div className="error-box" role="alert">
+                Delete {selectedNote.id} from disk? This permanently deletes the file.
+                <div className="editor-actions">
+                  <button className="btn-secondary" disabled={busy} onClick={() => setDeleting(null)}>Cancel</button>
+                  <button className="btn-danger-ghost" disabled={busy} onClick={handleDeleteNote}>Delete file</button>
+                </div>
+              </div>
+            )}
+            {!selectedNote && !isEditing ? (
               <div className="note-sheet-body">
                 <div className="empty-state">
                   <WorkspaceIcon name="notes" />
                   <h3>No note selected</h3>
                   <p>
-                    Choose a generated note from the list or create a fresh one
+                    Choose a note from the list or create a fresh one
                     to capture a thought.
                   </p>
                 </div>
               </div>
-            ) : isEditing ? (
+            ) : isEditing || !selectedNote ? (
               <form
                 className="note-sheet-body note-editor"
                 onSubmit={handleSaveEdit}
@@ -459,7 +460,7 @@ export function NotesPage({
                   </label>
                   <input
                     ref={titleInputRef}
-                    id="edit-title"
+                    id="edit-title" disabled={busy}
                     className="field-input field-input-title"
                     type="text"
                     required
@@ -469,12 +470,21 @@ export function NotesPage({
                     onChange={(event) => setEditTitle(event.target.value)}
                   />
                 </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="note-format">File format</label>
+                  <select id="note-format" disabled={busy} className="field-select" value={format}
+                    onChange={event => setFormat(event.target.value as Note["format"])}>
+                    <option value="md">Markdown (.md)</option>
+                    <option value="txt">Plain text (.txt)</option>
+                  </select>
+                  <small>{editTitle.trim() || "Title"}.note.{format}</small>
+                </div>
                 <div className="field-group" style={{ maxWidth: 220 }}>
                   <label className="field-label" htmlFor="edit-category">
                     Category
                   </label>
                   <select
-                    id="edit-category"
+                    id="edit-category" disabled={busy}
                     className="field-select"
                     value={editCategory}
                     onChange={(event) =>
@@ -491,9 +501,9 @@ export function NotesPage({
                     Body
                   </label>
                   <textarea
-                    id="edit-body"
+                    id="edit-body" disabled={busy}
                     className="field-textarea"
-                    placeholder="Write or refine the generated summary…"
+                    placeholder={format === "md" ? "# Heading" : "Write plain text…"}
                     value={editBody}
                     onChange={(event) => setEditBody(event.target.value)}
                   />
@@ -503,7 +513,7 @@ export function NotesPage({
                     Key takeaways (one per line)
                   </label>
                   <textarea
-                    id="edit-takeaways"
+                    id="edit-takeaways" disabled={busy}
                     className="field-textarea field-textarea-sm"
                     placeholder={"First key takeaway\nSecond key takeaway"}
                     value={editTakeaways}
@@ -514,12 +524,12 @@ export function NotesPage({
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={() => setIsEditing(false)}
+                    disabled={busy} onClick={() => { setCreating(false); setIsEditing(false); }}
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn-primary">
-                    Save changes
+                  <button type="submit" className="btn-primary" disabled={busy || !editTitle.trim()}>
+                    {busy ? "Saving…" : "Save file"}
                   </button>
                 </div>
               </form>
@@ -527,16 +537,11 @@ export function NotesPage({
               <div className="note-sheet-body">
                 <div className="note-doc-meta">
                   <span className="badge">{selectedNote.category}</span>
-                  <span>Updated {selectedNote.updated}</span>
+                  <span>Updated {new Date(selectedNote.updated).toLocaleString()}</span>
                 </div>
                 <h2 className="note-doc-title">{selectedNote.title}</h2>
                 <div className="note-prose">
-                  {(selectedNote.body.length > 0
-                    ? selectedNote.body
-                    : ["No body content yet. Click Edit to add notes."]
-                  ).map((paragraph, index) => (
-                    <p key={index}>{paragraph}</p>
-                  ))}
+                  <p style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{selectedNote.body || "Empty note"}</p>
                 </div>
                 {selectedNote.takeaways.length > 0 && (
                   <div className="takeaways-box">
@@ -555,12 +560,12 @@ export function NotesPage({
               <span className="footer-status">
                 <span className="status-dot" aria-hidden="true" />
                 <span>
-                  {selectedNote
-                    ? `${wordCount} ${wordCount === 1 ? "word" : "words"} · Saved in workspace`
+                  {isEditing ? `${wordCount} words · Unsaved draft` : selectedNote
+                    ? `${wordCount} ${wordCount === 1 ? "word" : "words"} · Saved on disk`
                     : "0 words"}
                 </span>
               </span>
-              {selectedNote && (
+              {selectedNote && !frozen && (
                 <button
                   type="button"
                   className="btn-secondary"

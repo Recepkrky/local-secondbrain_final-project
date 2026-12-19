@@ -18,7 +18,7 @@ interface MenuEntry {
 const MENU_ENTRIES: MenuEntry[] = [
   { page: "activity", label: "Activity", icon: "activity" },
   { page: "indexed-files", label: "Indexed files", icon: "folders" },
-  { page: "notes", label: "Generated notes", icon: "notes" },
+  { page: "notes", label: "Notes", icon: "notes" },
   { page: "reminders", label: "Reminders", icon: "reminders" },
   { page: "tools", label: "Plugins / tools", icon: "tools" },
   { page: "settings", label: "Settings", icon: "settings" },
