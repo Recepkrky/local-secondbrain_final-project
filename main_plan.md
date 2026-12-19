@@ -121,8 +121,8 @@ decisions afterwards.
 - [ ] Generate artifacts, summaries, suggested tasks, and reminders grounded in captured resources.
 - [ ] Implement semantic organization and linking using retrieval evidence, validated proposals, and inspect/edit/undo controls.
 - [ ] Preserve source references so users can inspect the evidence behind generated outputs.
-- [ ] Store reminders and expose them on a calendar page.
-- [ ] Decide reminder behavior when Core is closed or the computer was off at the scheduled time, including missed-reminder handling.
+- [x] Store reminders and expose them on a calendar page.
+- [x] Decide reminder behavior when Core is closed or the computer was off at the scheduled time, including missed-reminder handling.
 
 ## 9. Build the Tauri interface using the approved design
 

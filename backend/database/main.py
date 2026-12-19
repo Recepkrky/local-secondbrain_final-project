@@ -288,6 +288,66 @@ class MediaSpanRecord(Base):
     data: Mapped[dict[str, Any]] = mapped_column(alchemy.JSON, default=dict)
 
 
+class Reminder(Base):
+    __tablename__ = "reminders"
+    __table_args__ = (
+        alchemy.CheckConstraint("length(trim(title)) > 0 AND length(title) <= 200"),
+        alchemy.CheckConstraint("length(note) <= 2000"),
+        alchemy.CheckConstraint("repeat IN ('once','daily','weekly')"),
+        alchemy.CheckConstraint("status IN ('active','done')"),
+        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import')"),
+        alchemy.CheckConstraint("source_quote IS NULL OR length(source_quote) <= 300"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(alchemy.String(200))
+    note: Mapped[str] = mapped_column(alchemy.String(2000), default="", server_default="")
+    due_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True, index=True)
+    all_day: Mapped[bool] = mapped_column(default=False, server_default="0")
+    repeat: Mapped[str] = mapped_column(default="once", server_default="once")
+    status: Mapped[str] = mapped_column(default="active", server_default="active", index=True)
+    done_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    notified_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    source_kind: Mapped[str] = mapped_column(default="manual", server_default="manual")
+    source_ref: Mapped[dict[str, Any] | None] = mapped_column(alchemy.JSON, nullable=True)
+    source_quote: Mapped[str | None] = mapped_column(alchemy.String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+
+
+class ReminderSuggestion(Base):
+    __tablename__ = "reminder_suggestions"
+    __table_args__ = (
+        alchemy.CheckConstraint("length(trim(title)) > 0 AND length(title) <= 200"),
+        alchemy.CheckConstraint("length(note) <= 2000"),
+        alchemy.CheckConstraint("repeat IN ('once','daily','weekly')"),
+        alchemy.CheckConstraint("kind IN ('deadline','meeting','todo','commitment','watch_later','continue')"),
+        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import')"),
+        alchemy.CheckConstraint("source_quote IS NULL OR length(source_quote) <= 300"),
+        alchemy.CheckConstraint("status IN ('pending','accepted','dismissed')"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(alchemy.String(200))
+    note: Mapped[str] = mapped_column(alchemy.String(2000), default="", server_default="")
+    due_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    all_day: Mapped[bool] = mapped_column(default=False, server_default="0")
+    repeat: Mapped[str] = mapped_column(default="once", server_default="once")
+    kind: Mapped[str] = mapped_column(alchemy.String(32))
+    source_kind: Mapped[str] = mapped_column(alchemy.String(32))
+    source_ref: Mapped[dict[str, Any] | None] = mapped_column(alchemy.JSON, nullable=True)
+    source_quote: Mapped[str | None] = mapped_column(alchemy.String(300), nullable=True)
+    status: Mapped[str] = mapped_column(default="pending", server_default="pending", index=True)
+    decided_at: Mapped[datetime | None] = mapped_column(alchemy.DateTime(timezone=True), nullable=True)
+    dedupe_key: Mapped[str] = mapped_column(alchemy.String, unique=True)
+    reminder_id: Mapped[int | None] = mapped_column(
+        alchemy.ForeignKey("reminders.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(alchemy.DateTime(timezone=True), default=utcnow)
+
+
 def initialize_database(database_engine: alchemy.Engine = engine) -> None:
     from .migrations import migrate
     migrate(database_engine)

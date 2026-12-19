@@ -33,6 +33,7 @@ def _time(value: Any) -> datetime | None:
 
 
 RUNTIME_REVISION = "file_links_and_review_v4"
+REMINDERS_REVISION = "reminders_v5"
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -65,20 +66,34 @@ def migrate(engine: Engine) -> None:
     _migrate_context_flow(engine)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,)).first():
+        if not conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,)).first():
+            Base.metadata.create_all(conn)
+            columns = {col["name"] for col in inspect(conn).get_columns("links")}
+            for name, kind in {"decision": "TEXT NOT NULL DEFAULT 'accepted'", "explanation": "TEXT",
+                               "source_hash": "TEXT", "target_hash": "TEXT", "source_chunk": "INTEGER",
+                               "target_chunk": "INTEGER"}.items():
+                if name not in columns:
+                    conn.exec_driver_sql(f'ALTER TABLE links ADD COLUMN "{name}" {kind}')
+            for table in FOLDER_TABLES:
+                conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
+            if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+                raise RuntimeError("Broken references during runtime migration")
+            conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
+    _migrate_reminders(engine)
+
+
+def _migrate_reminders(engine: Engine) -> None:
+    """Additive reminders_v5 migration: adds `reminders` and `reminder_suggestions`."""
+    from .main import Base
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_REVISION,)).first():
             return
         Base.metadata.create_all(conn)
-        columns = {col["name"] for col in inspect(conn).get_columns("links")}
-        for name, kind in {"decision": "TEXT NOT NULL DEFAULT 'accepted'", "explanation": "TEXT",
-                           "source_hash": "TEXT", "target_hash": "TEXT", "source_chunk": "INTEGER",
-                           "target_chunk": "INTEGER"}.items():
-            if name not in columns:
-                conn.exec_driver_sql(f'ALTER TABLE links ADD COLUMN "{name}" {kind}')
-        for table in FOLDER_TABLES:
-            conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
         if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
-            raise RuntimeError("Broken references during runtime migration")
-        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
+            raise RuntimeError("Broken references during reminders migration")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (REMINDERS_REVISION,))
 
 
 def _migrate_source_history(engine: Engine) -> None:

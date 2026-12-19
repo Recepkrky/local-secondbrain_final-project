@@ -1107,7 +1107,167 @@
 .suggestion-mini-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.suggestion-mini-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.suggestion-meta {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.suggestion-source {
+  font-size: 11px;
+  color: var(--caption);
+  overflow-wrap: anywhere;
+}
+
+.suggestion-quote {
+  margin: 0;
+  padding: 5px 8px;
+  border-left: 2px solid var(--line-blue);
+  background: var(--surface-subtle);
+  border-radius: 0 6px 6px 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.suggestion-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.suggestion-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.suggestion-edit-input {
+  font-size: 12px;
+  padding: 5px 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.suggestion-allday-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.reminder-source-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--badge-bg);
+  color: var(--badge-ink);
+  font-size: 10px;
+  font-weight: 550;
+  vertical-align: middle;
+}
+
+.reminder-settings-card {
+  margin-top: 16px;
+}
+
+.reminder-settings-toggles {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.reminder-toggle-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.due-banner-stack {
+  position: fixed;
+  top: 68px;
+  right: 20px;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 360px;
+  width: calc(100vw - 40px);
+}
+
+.due-banner {
+  background: var(--surface-solid);
+  border: 1px solid var(--line-blue);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.due-banner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.due-banner-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.due-banner-title-row strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.due-banner-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.due-banner-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--caption);
+  line-height: 1.4;
+}
+
+.due-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge-missed {
+  background: var(--danger-card-bg);
+  color: var(--danger);
 }
 
 .check-circle {

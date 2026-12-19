@@ -279,6 +279,68 @@ export interface ContextList {
   job: ComponentStatus;
 }
 
+export type ReminderRepeat = "once" | "daily" | "weekly";
+export type ReminderStatus = "active" | "done";
+export type ReminderSourceKind = "manual" | "email" | "email_sent" | "video" | "import";
+export type ReminderSuggestionKind =
+  | "deadline"
+  | "meeting"
+  | "todo"
+  | "commitment"
+  | "watch_later"
+  | "continue";
+
+export interface ReminderRecord {
+  id: number;
+  title: string;
+  note: string;
+  due: string | null;
+  allDay: boolean;
+  repeat: ReminderRepeat;
+  status: ReminderStatus;
+  doneAt: string | null;
+  notifiedAt: string | null;
+  sourceKind: ReminderSourceKind;
+  sourceRef: Record<string, unknown> | null;
+  sourceQuote: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReminderSuggestionRecord {
+  id: number;
+  title: string;
+  note: string;
+  due: string | null;
+  allDay: boolean;
+  repeat: ReminderRepeat;
+  kind: ReminderSuggestionKind;
+  sourceKind: ReminderSourceKind;
+  sourceRef: Record<string, unknown> | null;
+  sourceQuote: string | null;
+  sourceTitle: string;
+  status: "pending" | "accepted" | "dismissed";
+  decidedAt: string | null;
+  reminderId: number | null;
+  createdAt: string;
+}
+
+export interface ReminderSettings {
+  fromEmail: boolean;
+  fromVideos: boolean;
+}
+
+export interface LegacyReminderImportItem {
+  title: string;
+  date?: string;
+  time?: string;
+  due?: string | null;
+  allDay?: boolean;
+  repeat?: string;
+  note?: string;
+  done?: boolean;
+}
+
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
@@ -287,6 +349,8 @@ export type BackendEvent =
   | { event: "media.span"; data: MediaSpan }
   | { event: "browser.capture"; data: { resourceId: number; updated: boolean } }
   | { event: "contexts.updated"; data: Record<string, unknown> }
+  | { event: "reminders.updated"; data: Record<string, unknown> }
+  | { event: "reminders.due"; data: { reminders: ReminderRecord[]; missed: boolean } }
   | { event: "fatal"; data: { message: string } }
   | { event: "backend.exited"; data: Record<string, never> };
 
@@ -372,6 +436,51 @@ export const mergeContexts = (id: number, into: number) =>
 export const moveSegment = (id: number, contextId: number | null) =>
   request<{ id: number; contextId: number }>("segments.move", { id, contextId });
 export const refreshContexts = () => request<Record<string, unknown>>("contexts.refresh");
+
+export const listReminders = (
+  options: { from?: string; to?: string; includeDone?: boolean } = {},
+) => request<{ reminders: ReminderRecord[] }>("reminders.list", options);
+export const createReminder = (params: {
+  title: string;
+  note?: string;
+  due?: string | null;
+  allDay?: boolean;
+  repeat?: ReminderRepeat;
+}) => request<{ reminder: ReminderRecord }>("reminders.create", params);
+export const updateReminder = (params: {
+  id: number;
+  title?: string;
+  note?: string;
+  due?: string | null;
+  allDay?: boolean;
+  repeat?: ReminderRepeat;
+}) => request<{ reminder: ReminderRecord }>("reminders.update", params);
+export const completeReminder = (id: number, done: boolean) =>
+  request<{ reminder: ReminderRecord }>("reminders.complete", { id, done });
+export const deleteReminder = (id: number) =>
+  request<{ deleted: boolean; id: number }>("reminders.delete", { id });
+export const importReminders = (items: LegacyReminderImportItem[]) =>
+  request<{ imported: number; skipped: number }>("reminders.import", { items });
+export const listReminderSuggestions = () =>
+  request<{ suggestions: ReminderSuggestionRecord[] }>("reminders.suggestions");
+export const acceptReminderSuggestion = (params: {
+  id: number;
+  title?: string;
+  note?: string;
+  due?: string | null;
+  allDay?: boolean;
+  repeat?: ReminderRepeat;
+}) =>
+  request<{ reminder: ReminderRecord; suggestion: ReminderSuggestionRecord }>(
+    "reminders.accept",
+    params,
+  );
+export const dismissReminderSuggestion = (id: number) =>
+  request<{ suggestion: ReminderSuggestionRecord }>("reminders.dismiss", { id });
+export const getReminderSettings = () =>
+  request<ReminderSettings>("reminders.settings.get");
+export const setReminderSettings = (params: Partial<ReminderSettings>) =>
+  request<ReminderSettings>("reminders.settings.set", params);
 
 
 export interface ToolResult {

@@ -91,7 +91,7 @@ One worker runs generative jobs in this order, with aging to protect waiting wor
 
 1. User chat, explicit review and dependent tools.
 2. Segment correction followed by context assignment.
-3. Index-triggered link validation.
+3. Index-triggered link validation and email reminder extraction (`LINK`).
 4. Optional local recap drafts.
 
 Cancellation is cooperative between operations. A running model call finishes
@@ -117,6 +117,18 @@ Local recaps are disabled by default. Each enabled opportunity takes the segment
 the last two hours (their titles and a few source rows), skips a set it has already drafted
 from and duplicate text, and stores an unverified draft with source row references. Recaps never send web
 queries or schedule reminders.
+
+## Reminders and suggestions
+
+Reminders (`reminders`) and pending/decided suggestions (`reminder_suggestions`) are stored in SQLite (UTC timestamps in the database, local ISO 8601 with UTC offset on the wire). Two settings live in `runtime_state`: `reminders.fromEmail` and `reminders.fromVideos` (both default `true`).
+
+- **Due and missed reminders.** In the recording backend, a 30-second check finds active reminders with `due_at <= now` and `notified_at IS NULL`, stamps `notified_at`, and emits `reminders.due` with `"missed": false`. At startup, reminders that became due while Core was closed are emitted once as `reminders.due` with `"missed": true`. Completing a repeating reminder (`daily` +1 day, `weekly` +7 days) advances `due_at` to the next occurrence and clears `notified_at` instead of marking it `done`.
+- **Email suggestions (local LLM, queued).** When `reminders.fromEmail` is enabled, each new `gmail/email_viewed` (`source_kind: "email"`) or `gmail/email_send_clicked` (`source_kind: "email_sent"`) capture queues a job on the shared queue with key `reminder-email-<captureId>` and priority `LINK` (after user chat and segment review). At startup, unprocessed Gmail captures from the last 14 days are queued the same way. Each call runs Gemma 4 E2B via `backend/AI/tools.py` (`structured`, ~2–5 s per call on the Mac GPU) with a body trimmed to ~2500 characters and the capture's local reference date/weekday. Every extracted item (at most 3) is validated in Python: overly long fields are clipped before validation, `quote` must be an exact whitespace-normalized substring of subject + body, dates must parse and fall between the reference date and +400 days, and times must parse if present. Each capture is recorded once in `runtime_state` under `reminders.email:<captureId>` (`ok` or `error`) so failed or invalid model responses are never retried on every tick. Valid items become pending suggestions deduplicated by `dedupe_key`; accepted or dismissed suggestions are never recreated.
+- **YouTube suggestions (rules, no LLM).** In the recording backend, when `reminders.fromVideos` is enabled, two rule checks run once at startup and every 6 hours:
+  - *Watch later backlog:* if ≥ 2 videos were saved to Watch later in the last 30 days and not watched afterwards (`completed: true` or `watchedSeconds >= 80%` of `durationSeconds`), one weekly suggestion (`watch_later:<ISO week>`) is created ("N saved videos are waiting", titles in the note, default due coming Saturday 10:00 local).
+  - *Continue watching:* a `video_watched` capture with 20%–80% progress and no later viewing of the same `videoId` within 2 days (and not completed later) creates one suggestion per video (`continue:<videoId>`, `"Continue: <title> (stopped at mm:ss)"`).
+- **Privacy.** All reminder extraction and rules run locally on this computer; nothing leaves the machine.
+- **TODO (OS notifications).** `reminders.due` is currently surfaced as an in-app banner/toast in the desktop UI. Native OS notifications (via a Tauri notification plugin or macOS UserNotifications bridge) are left as a follow-up.
 
 ## Watched paths
 
@@ -185,6 +197,16 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | `links.passages` | `source`, `target`, `versions` | Re-read both supporting passages with source hash checks |
 | `links.decide` | `source`, `target`, `versions`, `decision` | Accept or reject with `accepted` or `rejected` |
 | `assistance.get` / `assistance.set` | — / boolean `enabled` | Preference and latest ten draft recaps with sources |
+| `reminders.list` | optional `from`, `to` (local ISO dates `YYYY-MM-DD`), `includeDone` (bool, default `false`) | `reminders` (local ISO times with UTC offset, `sourceKind`, `sourceRef`, `sourceQuote`) |
+| `reminders.create` | `title` (1–200 chars), optional `note` (≤ 2000), `due` (local ISO datetime or `YYYY-MM-DD`, or `null`), `allDay` (bool), `repeat` (`once` \| `daily` \| `weekly`) | `reminder`; emits `reminders.updated` |
+| `reminders.update` | `id` + any of `title`, `note`, `due`, `allDay`, `repeat` | `reminder` (changing `due` clears `notified_at`); emits `reminders.updated` |
+| `reminders.complete` | `id`, `done` (bool) | `reminder` (repeating reminders advance `due` by +1 day or +7 days and clear `notified_at`); emits `reminders.updated` |
+| `reminders.delete` | `id` | `{"id": ..., "deleted": true}`; emits `reminders.updated` |
+| `reminders.import` | `items` (legacy localStorage list) | `{"imported": n, "skipped": m}` (creates with `sourceKind: "import"`, skips exact duplicates); emits `reminders.updated` if any imported |
+| `reminders.suggestions` | — | `suggestions` (pending suggestions, newest first, with `kind`, `sourceKind`, `sourceTitle`, `sourceQuote`, `sourceRef`) |
+| `reminders.accept` | `id` + optional edited `title`, `note`, `due`, `allDay`, `repeat` | `{"reminder": ..., "suggestion": ...}` (links `reminder_id` and marks suggestion `accepted`); emits `reminders.updated` |
+| `reminders.dismiss` | `id` | `{"suggestion": ...}` (marks suggestion `dismissed`; `dedupe_key` prevents recreation); emits `reminders.updated` |
+| `reminders.settings.get` / `reminders.settings.set` | — / optional `fromEmail`, `fromVideos` (booleans) | `{"fromEmail": bool, "fromVideos": bool}`; `set` emits `reminders.updated` |
 | `tools.run` | `query`, optional `approvedWebQuery` | Answer with sources or `approvalRequired` for the exact web query |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
 
@@ -271,6 +293,8 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | `media.span` | a media span ended | the stored media span |
 | `browser.capture` | the browser extension sent a new or changed page or video | `resourceId`, `updated` (the item now holds this capture); read it with `browser.recent` |
 | `contexts.updated` | a run changed segments or contexts, or the user edited one | the run's counts (as `contexts.refresh` returns), or `edit` (the edit's name); read the lists again |
+| `reminders.updated` | a reminder, suggestion, or reminder setting changed | `action` (e.g. `create`, `update`, `complete`, `delete`, `accept`, `dismiss`, `import`, `settings`, `suggestions.created`) and optional `id`/`count` |
+| `reminders.due` | active reminder(s) reached their `due_at` (or were overdue at startup) | `reminders` (list of due reminders) and `missed` (`true` at startup for overdue reminders, `false` for live due checks) |
 | `fatal` | the backend could not start (e.g. the model is missing); the process exits with code 1 | `message` |
 
 ## Errors

@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.main import Context, DesktopActivity, Segment, initialize_database
-from backend.database.migrations import CONTEXT_FLOW_REVISION, REVISION, RUNTIME_REVISION
+from backend.database.migrations import CONTEXT_FLOW_REVISION, REMINDERS_REVISION, REVISION, RUNTIME_REVISION
 
 # The three tables as source_history_v2 created them.
 OLD_TABLES = {
@@ -91,7 +91,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual((context.status, context.name_source), ("active", "user"))  # 'paused' is not a status
         with self.engine.connect() as db:
             revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
-            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION})
+            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION, REMINDERS_REVISION})
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
 
@@ -177,6 +177,42 @@ class RuntimeMigrationTest(unittest.TestCase):
                 self.assertEqual(copy.execute("SELECT * FROM links").fetchall(), [(1, 1)])
                 self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
             self.assertEqual(original.read_text(), "keep")
+            engine.dispose()
+
+
+class RemindersMigrationTest(unittest.TestCase):
+    def test_v4_database_gets_reminder_tables_and_keeps_existing_rows(self) -> None:
+        from backend.database.main import File, Reminder, ReminderSuggestion
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v4.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            with sessionmaker(engine).begin() as db:
+                db.add(Context(id=1, name="Thesis"))
+                db.add(File(id=1, path="/tmp/notes.md", hash="h1", index_status="indexed"))
+            # Simulate an existing v4 database before reminders_v5 existed.
+            with engine.begin() as db:
+                db.exec_driver_sql("DROP TABLE reminder_suggestions")
+                db.exec_driver_sql("DROP TABLE reminders")
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (REMINDERS_REVISION,))
+
+            initialize_database(engine)
+            initialize_database(engine)  # idempotent
+
+            with sessionmaker(engine)() as db:
+                self.assertEqual(db.get(Context, 1).name, "Thesis")
+                self.assertEqual(db.get(File, 1).path, "/tmp/notes.md")
+                self.assertEqual(list(db.scalars(select(Reminder))), [])
+                self.assertEqual(list(db.scalars(select(ReminderSuggestion))), [])
+
+            with engine.connect() as db:
+                revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
+                self.assertIn(REMINDERS_REVISION, revisions)
+                self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+            # Verify CHECK constraints are active on the migrated tables.
+            with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
+                db.add(Reminder(title="x", repeat="yearly"))
             engine.dispose()
 
 

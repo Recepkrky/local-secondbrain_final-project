@@ -353,6 +353,14 @@ export function saveRemindersState(state: RemindersState) {
   }
 }
 
+export function clearLegacyRemindersStorage() {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.reminders);
+  } catch {
+    // ignore
+  }
+}
+
 /* ---------- Profile ---------- */
 export type AvatarTint = "cobalt" | "sky" | "indigo" | "slate";
 

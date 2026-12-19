@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 import tempfile
+import time as time_mod
 import traceback
 from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
@@ -29,6 +30,7 @@ from backend.activity.desktop.spans import FocusSpan
 from backend.context import queries as context_queries
 from backend.context.job import ContextJob
 from backend.server.jobs import Queue, Schedule, USER, LINK
+from backend.server import reminders as reminder_store
 from backend.database.main import Link, LinkRequest, RuntimeState, Recap
 from backend.AI import background, tools
 from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
@@ -527,6 +529,13 @@ class Server:
         self._attempted = {}
         self._ignore_lock = Lock()
         self._links_pending = Event()
+        self.recording: bool = False
+        self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+        self._email_generate: Callable[..., Any] | None = None
+        self._due_interval: float = reminder_store.DUE_CHECK_INTERVAL
+        self._video_interval: float = reminder_store.VIDEO_SCAN_INTERVAL
+        self._last_due_check: float = 0.0
+        self._last_video_scan: float = 0.0
 
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
@@ -563,6 +572,17 @@ class Server:
             "contexts.merge": self.merge_contexts,
             "contexts.refresh": self.refresh_contexts,
             "segments.move": self.move_segment,
+            "reminders.list": self.list_reminders,
+            "reminders.create": self.create_reminder,
+            "reminders.update": self.update_reminder,
+            "reminders.complete": self.complete_reminder,
+            "reminders.delete": self.delete_reminder,
+            "reminders.import": self.import_reminders,
+            "reminders.suggestions": self.list_reminder_suggestions,
+            "reminders.accept": self.accept_reminder_suggestion,
+            "reminders.dismiss": self.dismiss_reminder_suggestion,
+            "reminders.settings.get": self.get_reminder_settings,
+            "reminders.settings.set": self.set_reminder_settings,
         }
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="request")
         self._slots: BoundedSemaphore = BoundedSemaphore(max_pending)
@@ -587,19 +607,50 @@ class Server:
             self._schedule = Schedule(self.sessions, self.jobs, self.contexts.review,
                                       lambda job: background.assist(job, self.sessions))
             self._links_pending.set()
+        self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
+        if self.recording:
+            self._start_reminders()
+        if self.contexts is not None or self.recording:
             self._automatic = Thread(target=self._tick, daemon=True, name="opportunities")
             self._automatic.start()
-        self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
+
+
+    def _start_reminders(self) -> None:
+        now_mono = time_mod.monotonic()
+        self._last_due_check = now_mono
+        self._last_video_scan = now_mono
+        try:
+            self.check_due_reminders(missed=True)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            self.run_video_suggestions()
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            for capture_id in reminder_store.unprocessed_email_capture_ids(self.sessions, now=self._now()):
+                self.queue_email_capture(capture_id)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
 
 
     def _tick(self):
         while not self._stop_automatic.wait(1):
             try:
-                self._schedule.tick()
+                if self._schedule is not None:
+                    self._schedule.tick()
                 if (self.link_search and self.watcher and self.watcher.state == "running"
                         and self._links_pending.is_set()):
                     self._links_pending.clear()
                     self._enqueue_links()
+                if self.recording:
+                    now_mono = time_mod.monotonic()
+                    if now_mono - self._last_due_check >= self._due_interval:
+                        self._last_due_check = now_mono
+                        self.check_due_reminders(missed=False)
+                    if now_mono - self._last_video_scan >= self._video_interval:
+                        self._last_video_scan = now_mono
+                        self.run_video_suggestions()
             except Exception:
                 traceback.print_exc(file=sys.stderr)
 
@@ -988,6 +1039,108 @@ class Server:
 
     def on_contexts_updated(self, result: dict[str, Any]) -> None:
         self.output.event("contexts.updated", result)
+
+
+    # --- reminders and suggestions (backend/server/reminders.py) ---
+
+    def _run_reminder_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except reminder_store.ReminderValidationError as error:
+            raise RequestError("invalid_params", str(error)) from error
+
+    def list_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._run_reminder_call(reminder_store.list_reminders, self.sessions, params)
+
+    def create_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.create_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "create", "id": result["reminder"]["id"]})
+        return result
+
+    def update_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.update_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "update", "id": result["reminder"]["id"]})
+        return result
+
+    def complete_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.complete_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "complete", "id": result["reminder"]["id"]})
+        return result
+
+    def delete_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.delete_reminder, self.sessions, params)
+        self.output.event("reminders.updated", {"action": "delete", "id": result["id"]})
+        return result
+
+    def import_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.import_reminders, self.sessions, params, now=self._now())
+        if result["imported"] > 0:
+            self.output.event("reminders.updated", {"action": "import", "imported": result["imported"]})
+        return result
+
+    def list_reminder_suggestions(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.list_suggestions(self.sessions)
+
+    def accept_reminder_suggestion(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.accept_suggestion, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "accept", "id": result["reminder"]["id"]})
+        return result
+
+    def dismiss_reminder_suggestion(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.dismiss_suggestion, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "dismiss", "id": result["suggestion"]["id"]})
+        return result
+
+    def get_reminder_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.get_settings(self.sessions)
+
+    def set_reminder_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.set_settings, self.sessions, params)
+        self.output.event("reminders.updated", {"action": "settings"})
+        if self.recording:
+            if params.get("fromVideos") is True:
+                try:
+                    self.run_video_suggestions()
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+            if params.get("fromEmail") is True:
+                try:
+                    for capture_id in reminder_store.unprocessed_email_capture_ids(self.sessions, now=self._now()):
+                        self.queue_email_capture(capture_id)
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+        return result
+
+    def check_due_reminders(self, *, missed: bool = False) -> list[dict[str, Any]]:
+        due = reminder_store.check_due_reminders(self.sessions, now=self._now())
+        if due:
+            self.output.event("reminders.due", {"reminders": due, "missed": missed})
+        return due
+
+    def run_video_suggestions(self) -> int:
+        created = reminder_store.generate_video_suggestions(self.sessions, now=self._now())
+        if created > 0:
+            self.output.event("reminders.updated", {"action": "video_suggestions", "created": created})
+        return created
+
+    def queue_email_capture(self, capture_id: str) -> Any:
+        if not self.recording or self._closed:
+            return None
+        if not reminder_store.is_email_capture(self.sessions, capture_id):
+            return None
+        generate = self._email_generate or tools.structured
+
+        def work(job: Any, cid: str = capture_id) -> dict[str, Any]:
+            result = reminder_store.extract_email_suggestions(
+                job, self.sessions, cid, generate=generate, now=self._now(),
+            )
+            if result.get("created", 0) > 0:
+                self.output.event("reminders.updated", {
+                    "action": "email_suggestions", "created": result["created"],
+                })
+            return result
+
+        return self.jobs.submit(f"reminder-email-{capture_id}", LINK, work)
 
 
     def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1466,6 +1619,12 @@ class Server:
         if self.contexts:
             self.contexts.trigger()
         self.output.event("browser.capture", {key: result.get(key) for key in ("resourceId", "updated")})
+        capture_id = result.get("id")
+        if self.recording and not result.get("duplicate") and isinstance(capture_id, str) and capture_id:
+            try:
+                self.queue_email_capture(capture_id)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
 
 
     def on_file_result(self, info: dict[str, Any]) -> None:
@@ -1582,6 +1741,7 @@ def main() -> None:
         if lock is not None or (records and not elsewhere):  # the recording backend builds segments
             from backend.embedding.main import MODEL_NAME
 
+            server.recording = True
             server.contexts = ContextJob(sessions, model.encode, MODEL_NAME,
                                          ongoing=server.tracking.ongoing if server.tracking is not None else None,
                                          on_update=server.on_contexts_updated)

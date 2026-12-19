@@ -9,15 +9,18 @@ import {
 import {
   ask,
   askGeneral,
+  completeReminder,
   runTools,
   onBackendEvent,
   status,
+  updateReminder,
   type AskTurn,
   type BackendError,
+  type ReminderRecord,
   type Status,
 } from "./backend";
 import { ChatMessage, type ChatTurn } from "./components/ChatMessage";
-import { ContextIcon, SendIcon } from "./components/Icons";
+import { CloseIcon, ContextIcon, SendIcon } from "./components/Icons";
 import { ParticleOrb } from "./components/ParticleOrb";
 import {
   Topbar,
@@ -80,6 +83,11 @@ function App() {
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<BackendError | null>(null);
   const [fileEventVersion, setFileEventVersion] = useState(0);
+  const [remindersVersion, setRemindersVersion] = useState(0);
+  const [dueAlerts, setDueAlerts] = useState<
+    Array<{ reminder: ReminderRecord; missed: boolean }>
+  >([]);
+  const [dueBusyId, setDueBusyId] = useState<number | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [inputValue, setInputValue] = useState("");
@@ -211,6 +219,24 @@ function App() {
         case "browser.capture": // the count of captured pages in the status
           void refreshStatus();
           break;
+        case "reminders.updated":
+          setRemindersVersion((version) => version + 1);
+          break;
+        case "reminders.due": {
+          const incoming = message.data.reminders ?? [];
+          const missed = Boolean(message.data.missed);
+          if (incoming.length > 0) {
+            setDueAlerts((prev) => {
+              const map = new Map(prev.map((item) => [item.reminder.id, item]));
+              for (const reminder of incoming) {
+                map.set(reminder.id, { reminder, missed });
+              }
+              return Array.from(map.values());
+            });
+            setRemindersVersion((version) => version + 1);
+          }
+          break;
+        }
         case "fatal":
           setStatusError({ code: "fatal", message: message.data.message });
           setConnectionState("disconnected");
@@ -454,6 +480,56 @@ function App() {
     }
   }
 
+  const handleDueComplete = useCallback(
+    async (reminder: ReminderRecord) => {
+      setDueBusyId(reminder.id);
+      try {
+        await completeReminder(reminder.id, true);
+        setDueAlerts((prev) =>
+          prev.filter((item) => item.reminder.id !== reminder.id),
+        );
+        notify(
+          reminder.repeat === "once"
+            ? "Reminder completed."
+            : "Moved to next occurrence.",
+        );
+      } catch (cause) {
+        notify(toBackendError(cause).message);
+      } finally {
+        setDueBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const handleDueSnooze = useCallback(
+    async (reminder: ReminderRecord) => {
+      setDueBusyId(reminder.id);
+      try {
+        const next = new Date(Date.now() + 10 * 60 * 1000);
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const offsetMin = -next.getTimezoneOffset();
+        const sign = offsetMin >= 0 ? "+" : "-";
+        const absOff = Math.abs(offsetMin);
+        const localIso = `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T${pad(next.getHours())}:${pad(next.getMinutes())}:${pad(next.getSeconds())}${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`;
+        await updateReminder({ id: reminder.id, due: localIso, allDay: false });
+        setDueAlerts((prev) =>
+          prev.filter((item) => item.reminder.id !== reminder.id),
+        );
+        notify("Snoozed 10 minutes.");
+      } catch (cause) {
+        notify(toBackendError(cause).message);
+      } finally {
+        setDueBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const handleDueDismiss = useCallback((id: number) => {
+    setDueAlerts((prev) => prev.filter((item) => item.reminder.id !== id));
+  }, []);
+
   const hasMessages = turns.length > 0;
   const canSend = inputValue.trim().length > 0;
 
@@ -631,6 +707,7 @@ function App() {
         <RemindersPage
           key={`reminders-${workspaceResetKey}`}
           topbar={topbarShared}
+          remindersVersion={remindersVersion}
           onNotify={notify}
         />
       )}
@@ -670,6 +747,54 @@ function App() {
         onSelectPage={handleSelectPage}
         onChangeTheme={handleChangeTheme}
       />
+
+      {dueAlerts.length > 0 && (
+        <aside
+          className="due-banner-stack"
+          aria-label="Due reminders"
+          role="region"
+        >
+          {dueAlerts.map(({ reminder, missed }) => (
+            <div key={reminder.id} className="due-banner" role="alert">
+              <div className="due-banner-head">
+                <div className="due-banner-title-row">
+                  <strong>{reminder.title}</strong>
+                  {missed && <span className="badge badge-missed">Missed</span>}
+                </div>
+                <button
+                  type="button"
+                  className="icon-button due-banner-close"
+                  aria-label={`Dismiss notification for ${reminder.title}`}
+                  onClick={() => handleDueDismiss(reminder.id)}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+              {reminder.note && (
+                <p className="due-banner-note">{reminder.note}</p>
+              )}
+              <div className="due-banner-actions">
+                <button
+                  type="button"
+                  className="btn-primary btn-xs"
+                  disabled={dueBusyId === reminder.id}
+                  onClick={() => void handleDueComplete(reminder)}
+                >
+                  Done
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  disabled={dueBusyId === reminder.id}
+                  onClick={() => void handleDueSnooze(reminder)}
+                >
+                  Snooze 10 min
+                </button>
+              </div>
+            </div>
+          ))}
+        </aside>
+      )}
 
       <div
         id="notice"
