@@ -573,6 +573,7 @@ class Server:
             "contexts.refresh": self.refresh_contexts,
             "segments.move": self.move_segment,
             "reminders.list": self.list_reminders,
+            "reminders.overdue": self.overdue_reminders,
             "reminders.create": self.create_reminder,
             "reminders.update": self.update_reminder,
             "reminders.complete": self.complete_reminder,
@@ -1051,6 +1052,9 @@ class Server:
 
     def list_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
         return self._run_reminder_call(reminder_store.list_reminders, self.sessions, params)
+
+    def overdue_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.overdue_reminders(self.sessions, now=self._now())
 
     def create_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
         result = self._run_reminder_call(reminder_store.create_reminder, self.sessions, params, now=self._now())

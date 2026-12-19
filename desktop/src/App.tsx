@@ -10,6 +10,7 @@ import {
   ask,
   askGeneral,
   completeReminder,
+  listOverdueReminders,
   runTools,
   onBackendEvent,
   status,
@@ -479,6 +480,32 @@ function App() {
       }
     }
   }
+
+  // Overdue reminders announced before this window listened (startup, reload): asked once
+  // per connection and shown with the live ones.
+  const overdueAskedRef = useRef(false);
+  useEffect(() => {
+    if (connectionState !== "connected") {
+      overdueAskedRef.current = false;
+      return;
+    }
+    if (overdueAskedRef.current) return;
+    overdueAskedRef.current = true;
+    listOverdueReminders()
+      .then(({ reminders }) => {
+        if (!mountedRef.current || reminders.length === 0) return;
+        setDueAlerts((prev) => {
+          const map = new Map(prev.map((item) => [item.reminder.id, item]));
+          for (const reminder of reminders) {
+            if (!map.has(reminder.id)) map.set(reminder.id, { reminder, missed: true });
+          }
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {
+        // An older backend without reminders.overdue: the live events still work.
+      });
+  }, [connectionState]);
 
   const handleDueComplete = useCallback(
     async (reminder: ReminderRecord) => {

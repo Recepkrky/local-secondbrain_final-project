@@ -440,6 +440,9 @@ export const refreshContexts = () => request<Record<string, unknown>>("contexts.
 export const listReminders = (
   options: { from?: string; to?: string; includeDone?: boolean } = {},
 ) => request<{ reminders: ReminderRecord[] }>("reminders.list", options);
+/** Announced but not done; asked once on connect (the startup reminders.due event can come first). */
+export const listOverdueReminders = () =>
+  request<{ reminders: ReminderRecord[] }>("reminders.overdue");
 export const createReminder = (params: {
   title: string;
   note?: string;

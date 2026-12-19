@@ -19,7 +19,7 @@ import re
 from typing import Any, Literal
 
 from pydantic import Field, ValidationError, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.AI.tools import Strict, structured
@@ -42,6 +42,17 @@ EMAIL_BACKFILL_DAYS = 14
 VIDEO_WINDOW_DAYS = 30
 MAX_AHEAD_DAYS = 400
 MAX_IMPORT_ITEMS = 500
+# An all-day reminder is announced in the morning, not at midnight.
+ALL_DAY_NOTIFY_HOUR = 9
+# A half-watched video is suggested only after this long without coming back to it.
+CONTINUE_AFTER = timedelta(days=2)
+# Sign-in and verification mails ask for nothing worth a reminder; the model does not always
+# skip them, so they are not sent to it.
+CODE_MAIL = re.compile(
+    r"verification code|security code|sign[- ]?in code|log[- ]?in code|one[- ]time (?:pass)?code|"
+    r"\botp\b|2fa|two[- ]factor|doğrulama kodu|güvenlik kodu|giriş kodu|tek kullanımlık",
+    re.IGNORECASE,
+)
 
 VALID_REPEATS: tuple[str, ...] = ("once", "daily", "weekly")
 WEEKDAYS: tuple[str, ...] = (
@@ -381,6 +392,9 @@ def _advance_repeat(due_at: datetime | None, repeat: str, now: datetime, local_t
     base_local = _utc(due_at or now).astimezone(tz)
     delta_days = 1 if repeat == "daily" else 7
     next_date = base_local.date() + timedelta(days=delta_days)
+    # Completed late (e.g. a daily reminder after five days): skip the occurrences already past.
+    while datetime.combine(next_date, base_local.time(), tzinfo=tz) <= _utc(now).astimezone(tz):
+        next_date += timedelta(days=delta_days)
     next_local = datetime.combine(next_date, base_local.time(), tzinfo=tz)
     return next_local.astimezone(timezone.utc)
 
@@ -599,18 +613,42 @@ def check_due_reminders(
     stamp = _utc(now or datetime.now(timezone.utc))
     with sessions.begin() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        due_rows = list(db.scalars(
+        due_rows = [row for row in db.scalars(
             select(Reminder)
             .where(Reminder.status == "active", Reminder.due_at.is_not(None),
                    Reminder.due_at <= stamp, Reminder.notified_at.is_(None))
             .order_by(Reminder.due_at.asc(), Reminder.id.asc())
-        ))
+        ) if _announce_at(row) <= stamp]
         if not due_rows:
             return []
         for row in due_rows:
             row.notified_at = stamp
         db.flush()
         return [reminder_dict(row, local_tz) for row in due_rows]
+
+
+def _announce_at(row: Reminder) -> datetime:
+    due = _utc(row.due_at)
+    return due + timedelta(hours=ALL_DAY_NOTIFY_HOUR) if row.all_day else due
+
+
+def overdue_reminders(
+    sessions: sessionmaker[Session],
+    *,
+    now: datetime | None = None,
+    local_tz: tzinfo | None = None,
+) -> dict[str, Any]:
+    """Announced but not done: the app shows these when it connects, since the reminders.due
+    event of startup may come before the window listens (or the window was reloaded)."""
+    stamp = _utc(now or datetime.now(timezone.utc))
+    with sessions() as db:
+        rows = [row for row in db.scalars(
+            select(Reminder)
+            .where(Reminder.status == "active", Reminder.due_at.is_not(None),
+                   Reminder.due_at <= stamp, Reminder.notified_at.is_not(None))
+            .order_by(Reminder.due_at.asc(), Reminder.id.asc())
+        ) if _announce_at(row) <= stamp]
+        return {"reminders": [reminder_dict(row, local_tz) for row in rows]}
 
 
 # --- Email extraction (LLM, queued) ---
@@ -672,9 +710,11 @@ def unprocessed_email_capture_ids(
 
 def _record_email_processed(
     db: Session, capture_id: str, *, status: str, stamp: datetime,
-    created: int = 0, error: str | None = None,
+    created: int = 0, error: str | None = None, message_id: str | None = None,
 ) -> None:
     value: dict[str, Any] = {"status": status, "at": stamp.isoformat(timespec="seconds"), "created": created}
+    if message_id:
+        value["messageId"] = message_id
     if error:
         value["error"] = error[:200]
     db.merge(RuntimeState(key=f"{PROCESSED_EMAIL_PREFIX}{capture_id}", value=value))
@@ -717,6 +757,22 @@ def extract_email_suggestions(
         with sessions.begin() as db:
             _record_email_processed(db, capture_id, status="ok", stamp=stamp, created=0)
         return {"processed": True, "created": 0}
+    if CODE_MAIL.search(subject):
+        with sessions.begin() as db:
+            _record_email_processed(db, capture_id, status="skipped", stamp=stamp, error="verification mail")
+        return {"processed": True, "created": 0, "skipped": "verification_mail"}
+    # The same mail opened again is a new capture: one model call per message is enough.
+    if message_id != capture_id:
+        with sessions() as db:
+            seen = db.scalar(select(RuntimeState.key).where(
+                RuntimeState.key.like(f"{PROCESSED_EMAIL_PREFIX}%"),
+                func.json_extract(RuntimeState.value, "$.messageId") == message_id,
+            ).limit(1))
+        if seen is not None:
+            with sessions.begin() as db:
+                _record_email_processed(db, capture_id, status="skipped", stamp=stamp,
+                                        error="message already read", message_id=message_id)
+            return {"processed": True, "created": 0, "skipped": "same_message"}
 
     ref_local = occurred_utc.astimezone(tz)
     payload = {
@@ -740,7 +796,7 @@ def extract_email_suggestions(
         with sessions.begin() as db:
             _record_email_processed(
                 db, capture_id, status="error", stamp=stamp,
-                error=f"{type(error).__name__}: {error}",
+                error=f"{type(error).__name__}: {error}", message_id=message_id,
             )
         return {"processed": True, "created": 0, "error": type(error).__name__}
 
@@ -770,7 +826,8 @@ def extract_email_suggestions(
             except ValueError:
                 continue
             delta_days = (parsed_date - ref_local.date()).days
-            if delta_days < 0 or delta_days > MAX_AHEAD_DAYS:
+            # Not before the mail was read, nor before today (the backfill reads older mails).
+            if delta_days < 0 or delta_days > MAX_AHEAD_DAYS or parsed_date < stamp.astimezone(tz).date():
                 continue
 
         parsed_time: time | None = None
@@ -786,6 +843,8 @@ def extract_email_suggestions(
             if parsed_time is not None:
                 due_at = datetime.combine(parsed_date, parsed_time, tzinfo=tz).astimezone(timezone.utc)
                 all_day = False
+                if due_at <= stamp:  # earlier today: already over
+                    continue
             else:
                 due_at = datetime.combine(parsed_date, time(0, 0), tzinfo=tz).astimezone(timezone.utc)
                 all_day = True
@@ -832,7 +891,8 @@ def extract_email_suggestions(
                 created_at=stamp,
             ))
             created += 1
-        _record_email_processed(db, capture_id, status="ok", stamp=stamp, created=created)
+        _record_email_processed(db, capture_id, status="ok", stamp=stamp, created=created,
+                                message_id=message_id)
     return {"processed": True, "created": created}
 
 
@@ -978,7 +1038,11 @@ def generate_video_suggestions(
                 chosen = None
                 break
             if 0.20 <= ratio <= 0.80:
-                window_end = view["occurredAt"] + timedelta(days=2)
+                window_end = view["occurredAt"] + CONTINUE_AFTER
+                if window_end > stamp:
+                    # Left off recently: the user may still come back without a reminder.
+                    chosen = None
+                    break
                 later_within_2d = any(
                     view["occurredAt"] < nxt["occurredAt"] <= window_end
                     for nxt in viewings[idx + 1:]

@@ -264,6 +264,73 @@ class RemindersServerTests(unittest.TestCase):
         fired_again = self.server.check_due_reminders(missed=False)
         self.assertEqual([r["id"] for r in fired_again], [upcoming["id"]])
 
+    def test_late_repeat_all_day_morning_overdue_list_and_past_or_code_mails(self) -> None:
+        # A daily reminder completed five days late moves to its next occurrence after now.
+        daily = reminder_store.create_reminder(
+            self.sessions, {"title": "Water plants", "due": "2026-12-14T10:00:00+03:00", "repeat": "daily"},
+            now=self.now, local_tz=TZ_PLUS3,
+        )["reminder"]
+        late = reminder_store.complete_reminder(
+            self.sessions, {"id": daily["id"], "done": True}, now=self.now, local_tz=TZ_PLUS3,
+        )["reminder"]
+        self.assertEqual(late["due"], "2026-12-20T10:00:00+03:00")  # now is 19 Dec 12:00 +03:00
+
+        # An all-day reminder is announced at 09:00 local, not at midnight.
+        all_day = reminder_store.create_reminder(
+            self.sessions, {"title": "Submit form", "due": "2026-12-20"}, now=self.now, local_tz=TZ_PLUS3,
+        )["reminder"]
+        early = datetime(2026, 12, 20, 8, 59, tzinfo=TZ_PLUS3)
+        morning = datetime(2026, 12, 20, 9, 0, tzinfo=TZ_PLUS3)
+        self.assertNotIn(all_day["id"], [r["id"] for r in reminder_store.check_due_reminders(
+            self.sessions, now=early, local_tz=TZ_PLUS3)])
+        self.assertEqual(reminder_store.overdue_reminders(self.sessions, now=early)["reminders"], [])
+        self.assertIn(all_day["id"], [r["id"] for r in reminder_store.check_due_reminders(
+            self.sessions, now=morning, local_tz=TZ_PLUS3)])
+        # Announced and not done: listed for the app when it connects, until done.
+        self.assertIn(all_day["id"], [r["id"] for r in reminder_store.overdue_reminders(
+            self.sessions, now=morning)["reminders"]])
+        self.now = morning.astimezone(timezone.utc)  # the server method, at the same clock
+        self.assertIn(all_day["id"], [r["id"] for r in self.call("reminders.overdue")["result"]["reminders"]])
+        reminder_store.complete_reminder(self.sessions, {"id": all_day["id"], "done": True}, now=morning)
+        self.assertNotIn(all_day["id"], [r["id"] for r in reminder_store.overdue_reminders(
+            self.sessions, now=morning)["reminders"]])
+
+        # The backfill reads a mail viewed four days ago: its "today 19:00" is over now.
+        viewed = datetime(2026, 12, 15, 9, 45, tzinfo=TZ_PLUS3)
+        body = "Our training will take place online today at 19:00."
+        _add_capture(self.sessions, capture_id="cap-old", adapter="gmail", ctype="email_viewed",
+                     occurred_at=viewed, data={"messageId": "m-old", "subject": "Training", "body": body})
+        _add_capture(self.sessions, capture_id="cap-code", adapter="gmail", ctype="email_viewed",
+                     occurred_at=viewed, data={"messageId": "m-code", "subject": "Your verification code",
+                                               "body": "Enter the verification code 123456 today."})
+        calls: list[dict[str, Any]] = []
+
+        def generate(prompt: str, payload: dict[str, Any], schema: Any, tokens: int = 256) -> Any:
+            calls.append(payload)
+            return reminder_store.Extraction(items=[reminder_store.ExtractedItem(
+                title="Online training", kind="meeting", date="2026-12-15", time="19:00",
+                quote="online today at 19:00")])
+
+        old = reminder_store.extract_email_suggestions(
+            _dummy_job(), self.sessions, "cap-old", generate=generate, now=self.now, local_tz=TZ_PLUS3)
+        self.assertEqual(old, {"processed": True, "created": 0})
+        code = reminder_store.extract_email_suggestions(
+            _dummy_job(), self.sessions, "cap-code", generate=generate, now=self.now, local_tz=TZ_PLUS3)
+        self.assertEqual(code["skipped"], "verification_mail")
+        self.assertEqual(len(calls), 1)  # the code mail never reached the model
+        self.assertEqual(reminder_store.list_suggestions(self.sessions)["suggestions"], [])
+
+    def test_continue_waits_until_the_video_was_left_for_two_days(self) -> None:
+        watched = self.now - timedelta(hours=8)
+        _add_capture(self.sessions, capture_id="v1", adapter="youtube", ctype="video_watched",
+                     occurred_at=watched, data={"videoId": "abc", "videoTitle": "Talk", "durationSeconds": 1000,
+                                                "watchedSeconds": 400, "completed": False})
+        self.assertEqual(reminder_store.generate_video_suggestions(self.sessions, now=self.now), 0)
+        later = watched + timedelta(days=2, minutes=1)
+        self.assertEqual(reminder_store.generate_video_suggestions(self.sessions, now=later), 1)
+        titles = [s["title"] for s in reminder_store.list_suggestions(self.sessions)["suggestions"]]
+        self.assertEqual(titles, ["Continue: Talk (stopped at 06:40)"])
+
     def test_import_deduplicates_legacy_reminders(self) -> None:
         legacy = [
             {"title": "Dentist", "date": "2026-12-22", "time": "14:00", "repeat": "Once", "note": "Clinic", "done": False},
@@ -373,7 +440,7 @@ class RemindersServerTests(unittest.TestCase):
         self.assertEqual(res2["skipped"], "already_processed")
         self.assertEqual(len(seen_payloads), calls_before)
 
-        # Even a SECOND capture of the same messageId deduplicates via dedupe_key.
+        # A SECOND capture of the same messageId (the mail opened again) does not call the model.
         _add_capture(
             self.sessions,
             capture_id="cap-email-1b",
@@ -391,7 +458,8 @@ class RemindersServerTests(unittest.TestCase):
             _dummy_job(), self.sessions, "cap-email-1b",
             generate=fake_generate, now=self.now, local_tz=TZ_PLUS3,
         )
-        self.assertEqual(res3, {"processed": True, "created": 0})
+        self.assertEqual(res3, {"processed": True, "created": 0, "skipped": "same_message"})
+        self.assertEqual(len(seen_payloads), calls_before)
         self.assertEqual(len(reminder_store.list_suggestions(self.sessions)["suggestions"]), 1)
 
         # Far future (>400 days) and invalid time are dropped.
