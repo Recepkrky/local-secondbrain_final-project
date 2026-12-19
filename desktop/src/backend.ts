@@ -12,6 +12,8 @@ export interface BackendError {
 export interface ComponentStatus {
   state: string;
   folder?: string;
+  folders?: string[];
+  files?: string[];
   error?: string;
   reason?: string;
   warnings?: string[];
@@ -92,19 +94,92 @@ export interface IndexedFile {
   modified_at: string | null;
 }
 
-/** Optional `.coreignore` rules for the watched directory, plus whether `.gitignore` is present. */
+export interface WatchedRoot {
+  path: string;
+  name: string;
+  kind: "dir";
+  exists: boolean;
+  indexedCount: number;
+  hasGitignore: boolean;
+  gitignoreInheritedFrom: string | null;
+  hasCoreignore: boolean;
+  coreignoreRuleCount: number;
+}
+
+export interface WatchedFile {
+  path: string;
+  name: string;
+  kind: "file";
+  exists: boolean;
+  status: string | null;
+}
+
+export interface WatchList {
+  roots: WatchedRoot[];
+  files: WatchedFile[];
+}
+
+export interface AddWatchResult extends WatchList {
+  added: Array<{ path: string; kind: "dir" | "file" }>;
+  removedFiles: number;
+  queued: number;
+}
+
+export interface RemoveWatchResult extends WatchList {
+  removedFiles: number;
+  queued: number;
+}
+
+export interface IgnoreRuleEntry {
+  line: number;
+  pattern: string;
+  negated: boolean;
+}
+
+/** Optional `.coreignore` rules for a watched directory, plus whether `.gitignore` is active. */
 export interface IgnoreRules {
   folder: string;
   path: string;
   exists: boolean;
   content: string;
-  gitignore: { path: string; exists: boolean };
+  rules: IgnoreRuleEntry[];
+  gitignore: { path: string; exists: boolean; inheritedFrom?: string | null };
   defaults: string[];
 }
 
 export interface SaveIgnoreRulesResult extends IgnoreRules {
   removed: number;
   queued: number;
+}
+
+export interface IgnoredEntry {
+  path: string;
+  root: string;
+  relativePath: string;
+  name: string;
+  kind: "file" | "dir";
+  source: string;
+  sourcePath: string;
+  pattern: string;
+  line: number;
+}
+
+export interface IgnoredList {
+  items: IgnoredEntry[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface IgnorePathResult {
+  path: string;
+  root: string;
+  removed: number;
+  queued: number;
+  ignore: IgnoreRules;
+}
+
+export interface UnignorePathResult extends IgnorePathResult {
+  action: "removed_rule" | "added_negation" | "already_tracked";
 }
 
 /** A track playing right now (media.now, media.playing). */
@@ -239,11 +314,38 @@ export const ask = (query: string, k = 5, filesOnly = true, history: AskTurn[] =
 // Only the model's own knowledge, no search: offered under an answer from the files.
 export const askGeneral = (query: string, history: AskTurn[] = []) =>
   request<Answer>("ask", { query, general: true, history });
+export async function pickPaths(kind: "folder" | "file"): Promise<string[]> {
+  if (!("__TAURI_INTERNALS__" in window)) {
+    throw { code: "unavailable", message: "Native file picker requires the desktop app." };
+  }
+  return invoke<string[]>("pick_paths", { kind });
+}
+
 export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
-export const getIgnoreRules = () => request<IgnoreRules>("files.ignore.get");
-export const setIgnoreRules = (content: string, previous: string) =>
-  request<SaveIgnoreRulesResult>("files.ignore.set", { content, previous });
+export const listWatchPaths = () => request<WatchList>("files.watch.list");
+export const addWatchPaths = (paths: string[]) =>
+  request<AddWatchResult>("files.watch.add", { paths });
+export const removeWatchPath = (path: string) =>
+  request<RemoveWatchResult>("files.watch.remove", { path });
+export const getIgnoreRules = (root?: string) =>
+  request<IgnoreRules>("files.ignore.get", root ? { root } : {});
+export const setIgnoreRules = (content: string, previous: string, root?: string) =>
+  request<SaveIgnoreRulesResult>("files.ignore.set", root ? { content, previous, root } : { content, previous });
+export const addIgnorePath = (path: string, root?: string, kind?: "file" | "dir") =>
+  request<IgnorePathResult>("files.ignore.add", {
+    path,
+    ...(root ? { root } : {}),
+    ...(kind ? { kind } : {}),
+  });
+export const unignorePath = (path: string, root?: string, kind?: "file" | "dir") =>
+  request<UnignorePathResult>("files.ignore.unignore", {
+    path,
+    ...(root ? { root } : {}),
+    ...(kind ? { kind } : {}),
+  });
+export const listIgnoredFiles = (root?: string, limit = 500) =>
+  request<IgnoredList>("files.ignored.list", root ? { root, limit } : { limit });
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
 export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
 export const nowPlaying = () => request<{ playing: NowPlaying[]; media: ComponentStatus }>("media.now");

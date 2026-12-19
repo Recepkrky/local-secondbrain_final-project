@@ -13,7 +13,7 @@ import signal
 import sys
 import tempfile
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +43,7 @@ MAX_RESULTS: int = 50
 MAX_LIMIT: int = 500
 MAX_FILES: int = 1000  # per files.list page
 MAX_IGNORE_BYTES: int = 100_000
+WATCH_PATHS_KEY: str = "watch_paths"
 
 
 def log(message: str) -> None:
@@ -161,18 +162,68 @@ def recorder_lock(database: Path) -> tuple[TextIO | None, str | None]:
     return handle, None
 
 
+def load_watch_paths(sessions: sessionmaker[Session], default_folder: Path) -> tuple[list[Path], list[Path]]:
+    """Read saved watched folders and files from `runtime_state`, seeding the default on first run."""
+    with sessions() as database:
+        row = database.get(RuntimeState, WATCH_PATHS_KEY)
+        saved = row.value if row is not None else None
+    if isinstance(saved, list):
+        roots: list[Path] = []
+        files: list[Path] = []
+        for entry in saved:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            path = Path(entry["path"]).expanduser().resolve()
+            if entry.get("kind") == "file":
+                files.append(path)
+            elif entry.get("kind") == "dir":
+                roots.append(path)
+        return list(dict.fromkeys(roots)), list(dict.fromkeys(files))
+    default_resolved = default_folder.resolve()
+    default_resolved.mkdir(parents=True, exist_ok=True)
+    return [default_resolved], []
+
+
+def save_watch_paths(sessions: sessionmaker[Session], roots: list[Path], files: list[Path]) -> None:
+    payload = (
+        [{"path": str(root.resolve()), "kind": "dir"} for root in roots]
+        + [{"path": str(file_path.resolve()), "kind": "file"} for file_path in files]
+    )
+    with sessions.begin() as database:
+        database.merge(RuntimeState(key=WATCH_PATHS_KEY, value=payload))
+
+
 class Watcher:
     """The file watcher (backend/fileTrack) in this process instead of its own command."""
 
-    def __init__(self, folder: Path, pipeline: Any, on_result: Callable[[dict[str, Any]], None]) -> None:
+    def __init__(
+        self,
+        folder: Path | Iterable[Path],
+        pipeline: Any,
+        on_result: Callable[[dict[str, Any]], None],
+        files: Iterable[Path] = (),
+    ) -> None:
         from backend.fileTrack.customHandler import customHandler
 
-        self.folder: Path = folder
+        initial_roots = [folder.resolve()] if isinstance(folder, Path) else [p.resolve() for p in folder]
+        initial_files = [p.resolve() for p in files]
+        self.roots: list[Path] = list(dict.fromkeys(initial_roots))
+        self.files: list[Path] = list(dict.fromkeys(initial_files))
         self.handler: Any = customHandler(buffer_seconds=2, pipeline=pipeline, on_result=on_result)
+        if self.roots or self.files or pipeline.is_scoped:
+            self.handler.pipeline.set_watch_targets(self.roots, self.files)
         self.state: str = "starting"
         self.error: str | None = None
         self._observer: Any = None
+        self._watches: dict[tuple[Path, bool], Any] = {}
+        self._lock: Lock = Lock()
         self._thread: Thread = Thread(target=self._start, name="watcher-start", daemon=True)
+
+
+    @property
+    def folder(self) -> Path | None:
+        with self._lock:
+            return self.roots[0] if self.roots else None
 
 
     def start(self) -> None:
@@ -181,14 +232,38 @@ class Watcher:
 
 
     def _start(self) -> None:
-        from backend.fileTrack.main import start_watching
+        from backend.fileTrack.main import start_watching_many, sync_observer_watches
 
         try:
-            self._observer = start_watching(self.folder, self.handler)
-            self.state = "running"
+            with self._lock:
+                roots, files = list(self.roots), list(self.files)
+            observer, watches = start_watching_many(roots, files, self.handler)
+            with self._lock:
+                self._observer = observer
+                self._watches = watches
+                if self.roots != roots or self.files != files:
+                    self.handler.pipeline.set_watch_targets(self.roots, self.files)
+                    sync_observer_watches(self._observer, self.handler, self._watches, self.roots, self.files)
+                self.state = "running"
         except Exception as error:
             self.state, self.error = "failed", f"{type(error).__name__}: {error}"
             log(f"watcher failed: {self.error}")
+
+
+    def update_targets(
+        self, roots: Iterable[Path], files: Iterable[Path],
+    ) -> tuple[list[dict[str, Any]], list[Path]]:
+        from backend.fileTrack.main import sync_observer_watches
+
+        resolved_roots = list(dict.fromkeys(root.resolve() for root in roots))
+        resolved_files = list(dict.fromkeys(file_path.resolve() for file_path in files))
+        with self._lock:
+            self.roots = resolved_roots
+            self.files = resolved_files
+            self.handler.pipeline.set_watch_targets(self.roots, self.files)
+            if self._observer is not None:
+                sync_observer_watches(self._observer, self.handler, self._watches, self.roots, self.files)
+        return self.handler.reconcile(queue_new=True)
 
 
     def stop(self) -> None:
@@ -202,7 +277,16 @@ class Watcher:
 
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "folder": str(self.folder), **({"error": self.error} if self.error else {})}
+        with self._lock:
+            folders = [str(root) for root in self.roots]
+            files = [str(file_path) for file_path in self.files]
+        return {
+            "state": self.state,
+            **({"folder": folders[0]} if folders else {}),
+            "folders": folders,
+            "files": files,
+            **({"error": self.error} if self.error else {}),
+        }
 
 
 class Receiver:
@@ -445,8 +529,14 @@ class Server:
             "browser.recent": self.recent_browser,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
+            "files.watch.list": self.list_watch_paths,
+            "files.watch.add": self.add_watch_paths,
+            "files.watch.remove": self.remove_watch_path,
             "files.ignore.get": self.get_ignore,
             "files.ignore.set": self.set_ignore,
+            "files.ignore.add": self.add_ignore_path,
+            "files.ignore.unignore": self.unignore_path,
+            "files.ignored.list": self.list_ignored_files,
             "tracking.pause": self.pause_tracking,
             "tracking.resume": self.resume_tracking,
             "contexts.list": self.list_contexts,
@@ -950,50 +1040,154 @@ class Server:
         return self.watcher
 
 
-    def _ignore_payload(self, folder: Path, content: str, exists: bool) -> dict[str, Any]:
-        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME
-        from backend.fileTrack.pipeline import EXCLUDED_NAMES
-
-        gitignore: Path = folder / GITIGNORE_NAME
-        return {
-            "folder": str(folder),
-            "path": str(folder / COREIGNORE_NAME),
-            "exists": exists,
-            "content": content,
-            "gitignore": {"path": str(gitignore), "exists": gitignore.is_file() and not gitignore.is_symlink()},
-            "defaults": sorted(EXCLUDED_NAMES),
-        }
-
-
-    def get_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Read the watched folder's optional `.coreignore` file and default exclusions."""
-        from backend.fileTrack.ignore import COREIGNORE_NAME
-
-        folder: Path = self._require_watcher().folder
-        coreignore: Path = folder / COREIGNORE_NAME
-        if coreignore.is_dir() or coreignore.is_symlink():
-            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
-        exists: bool = coreignore.is_file()
-        content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
-        return self._ignore_payload(folder, content, exists)
+    def _resolve_ignore_root(self, params: dict[str, Any]) -> Path:
+        watcher: Watcher = self._require_watcher()
+        raw_root: Any = params.get("root")
+        with watcher._lock:
+            roots = list(watcher.roots)
+        if raw_root is not None:
+            if not isinstance(raw_root, str) or not raw_root.strip():
+                raise RequestError("invalid_params", "root must be a watched folder path")
+            resolved = Path(raw_root).expanduser().resolve()
+            if resolved not in roots:
+                raise RequestError("invalid_params", f"Folder is not watched: {resolved}")
+            return resolved
+        if not roots:
+            raise RequestError("invalid_params", "No watched folder configured")
+        return roots[0]
 
 
-    def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        with self._ignore_lock:
-            if "previous" in params and self.get_ignore({})["content"] != params["previous"]:
-                raise RequestError("invalid_params", "Ignore rules changed on disk. Copy your edits and reload the rules.")
-            return self._save_ignore(params)
+    def _watch_list_payload(self, watcher: Watcher) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
 
-    def _save_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
-        from backend.fileTrack.ignore import COREIGNORE_NAME
+        with watcher._lock:
+            roots = list(watcher.roots)
+            files = list(watcher.files)
+
+        with self.sessions() as database:
+            tracked_rows = list(database.execute(select(File.path, File.index_status)))
+        status_by_path: dict[str, str] = {path: st for path, st in tracked_rows}
+
+        root_entries: list[dict[str, Any]] = []
+        for root in roots:
+            prefix = str(root) + os.sep
+            indexed_count = sum(1 for path, st in tracked_rows if path.startswith(prefix) and st == "indexed")
+            exists = root.is_dir()
+            coreignore = root / COREIGNORE_NAME
+            has_coreignore = coreignore.is_file() and not coreignore.is_symlink()
+            rule_count = (
+                len(parse_coreignore_entries(coreignore.read_text(encoding="utf-8", errors="replace")))
+                if has_coreignore else 0
+            )
+            gitignore = root / GITIGNORE_NAME
+            has_local_gitignore = gitignore.is_file() and not gitignore.is_symlink()
+            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            inherited = matcher.inherited_gitignore()
+            root_entries.append({
+                "path": str(root),
+                "name": root.name or str(root),
+                "kind": "dir",
+                "exists": exists,
+                "indexedCount": indexed_count,
+                "hasGitignore": has_local_gitignore or inherited is not None,
+                "gitignoreInheritedFrom": str(inherited) if (not has_local_gitignore and inherited is not None) else None,
+                "hasCoreignore": has_coreignore,
+                "coreignoreRuleCount": rule_count,
+            })
+
+        file_entries: list[dict[str, Any]] = []
+        for file_path in files:
+            key = str(file_path)
+            file_entries.append({
+                "path": key,
+                "name": file_path.name,
+                "kind": "file",
+                "exists": file_path.is_file(),
+                "status": status_by_path.get(key),
+            })
+
+        return {"roots": root_entries, "files": file_entries}
+
+
+    def list_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        watcher: Watcher = self._require_watcher()
+        return self._watch_list_payload(watcher)
+
+
+    def add_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.fileTrack.pipeline import is_valid_document_name
+        from backend.parser import SUPPORTED_SUFFIXES
 
         watcher: Watcher = self._require_watcher()
-        content: Any = params.get("content")
-        if not isinstance(content, str) or len(content) > MAX_IGNORE_BYTES:
-            raise RequestError("invalid_params", f"content must be a string up to {MAX_IGNORE_BYTES} characters")
+        raw_paths: Any = params.get("paths")
+        if raw_paths is None and "path" in params:
+            raw_paths = [params["path"]]
+        if not isinstance(raw_paths, list) or not raw_paths or not all(isinstance(p, str) and p.strip() for p in raw_paths):
+            raise RequestError("invalid_params", "Provide a non-empty list of file or folder paths")
 
-        folder: Path = watcher.folder
+        with self._ignore_lock:
+            with watcher._lock:
+                roots = list(watcher.roots)
+                files = list(watcher.files)
+
+            added: list[dict[str, str]] = []
+            for raw in raw_paths:
+                candidate = Path(raw.strip()).expanduser()
+                if not candidate.exists():
+                    raise RequestError("invalid_params", f"Path does not exist: {raw}")
+                resolved = candidate.resolve()
+                if resolved.is_dir():
+                    if resolved.parent == resolved:
+                        raise RequestError("invalid_params", "Cannot watch the filesystem root")
+                    if resolved not in roots:
+                        roots.append(resolved)
+                        added.append({"path": str(resolved), "kind": "dir"})
+                elif resolved.is_file():
+                    if resolved.name.startswith(".") or not is_valid_document_name(resolved):
+                        supported = ", ".join(sorted(SUPPORTED_SUFFIXES))
+                        raise RequestError("invalid_params", f"Unsupported file {resolved.name}. Supported types: {supported}")
+                    if resolved not in files:
+                        files.append(resolved)
+                        added.append({"path": str(resolved), "kind": "file"})
+                else:
+                    raise RequestError("invalid_params", f"Path must be a file or folder: {raw}")
+
+            save_watch_paths(self.sessions, roots, files)
+            removed, queued = watcher.update_targets(roots, files)
+            return {
+                **self._watch_list_payload(watcher),
+                "added": added,
+                "removedFiles": sum(1 for item in removed if item.get("status") == "deleted"),
+                "queued": len(queued),
+            }
+
+
+    def remove_watch_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        watcher: Watcher = self._require_watcher()
+        raw: Any = params.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        target = Path(raw.strip()).expanduser().resolve()
+
+        with self._ignore_lock:
+            with watcher._lock:
+                roots = [r for r in watcher.roots if r != target]
+                files = [f for f in watcher.files if f != target]
+                unchanged = len(roots) == len(watcher.roots) and len(files) == len(watcher.files)
+            if unchanged:
+                raise RequestError("invalid_params", f"Path is not currently watched: {target}")
+            save_watch_paths(self.sessions, roots, files)
+            removed, queued = watcher.update_targets(roots, files)
+            return {
+                **self._watch_list_payload(watcher),
+                "removedFiles": sum(1 for item in removed if item.get("status") == "deleted"),
+                "queued": len(queued),
+            }
+
+
+    def _write_coreignore(self, folder: Path, content: str) -> tuple[str, bool]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
         folder.mkdir(parents=True, exist_ok=True)
         coreignore: Path = folder / COREIGNORE_NAME
         if coreignore.is_dir() or coreignore.is_symlink():
@@ -1003,24 +1197,218 @@ class Server:
         if normalized == "":
             if coreignore.is_file():
                 coreignore.unlink()
-            saved: str = ""
-        else:
-            saved = normalized if normalized.endswith("\n") else normalized + "\n"
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
-                stream.write(saved)
-            try:
-                os.replace(stream.name, coreignore)
-            finally:
-                Path(stream.name).unlink(missing_ok=True)
+            return "", False
+        saved = normalized if normalized.endswith("\n") else normalized + "\n"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
+            stream.write(saved)
+        try:
+            os.replace(stream.name, coreignore)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+        return saved, coreignore.is_file()
 
-        watcher.handler.pipeline.set_watch_root(folder)
+
+    def _read_coreignore(self, folder: Path) -> tuple[str, bool]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
+        coreignore: Path = folder / COREIGNORE_NAME
+        if coreignore.is_dir() or coreignore.is_symlink():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
+        exists: bool = coreignore.is_file()
+        content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
+        return content, exists
+
+
+    def _ignore_payload(self, folder: Path, content: str, exists: bool) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
+        from backend.fileTrack.pipeline import EXCLUDED_NAMES
+
+        gitignore: Path = folder / GITIGNORE_NAME
+        has_local_gitignore = gitignore.is_file() and not gitignore.is_symlink()
+        matcher = (self.watcher.handler.pipeline.ignores.get(folder) if self.watcher else None) or IgnoreMatcher(folder)
+        inherited = matcher.inherited_gitignore()
+        return {
+            "folder": str(folder),
+            "path": str(folder / COREIGNORE_NAME),
+            "exists": exists,
+            "content": content,
+            "rules": parse_coreignore_entries(content),
+            "gitignore": {
+                "path": str(gitignore if has_local_gitignore or inherited is None else inherited),
+                "exists": has_local_gitignore or inherited is not None,
+                "inheritedFrom": str(inherited) if (not has_local_gitignore and inherited is not None) else None,
+            },
+            "defaults": sorted(EXCLUDED_NAMES),
+        }
+
+
+    def get_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Read a watched folder's optional `.coreignore` file and default exclusions."""
+        folder: Path = self._resolve_ignore_root(params)
+        content, exists = self._read_coreignore(folder)
+        return self._ignore_payload(folder, content, exists)
+
+
+    def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        with self._ignore_lock:
+            folder: Path = self._resolve_ignore_root(params)
+            if "previous" in params and self._read_coreignore(folder)[0] != params["previous"]:
+                raise RequestError("invalid_params", "Ignore rules changed on disk. Copy your edits and reload the rules.")
+            return self._save_ignore(folder, params)
+
+
+    def _save_ignore(self, folder: Path, params: dict[str, Any]) -> dict[str, Any]:
+        """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
+        watcher: Watcher = self._require_watcher()
+        content: Any = params.get("content")
+        if not isinstance(content, str) or len(content) > MAX_IGNORE_BYTES:
+            raise RequestError("invalid_params", f"content must be a string up to {MAX_IGNORE_BYTES} characters")
+
+        saved, exists = self._write_coreignore(folder, content)
+        if not watcher.handler.pipeline.is_scoped:
+            watcher.handler.pipeline.set_watch_targets(watcher.roots, watcher.files)
         removed, queued = watcher.handler.reconcile(folder, queue_new=True)
         removed_count: int = sum(1 for item in removed if item.get("status") == "deleted")
         return {
-            **self._ignore_payload(folder, saved, coreignore.is_file()),
+            **self._ignore_payload(folder, saved, exists),
             "removed": removed_count,
             "queued": len(queued),
         }
+
+
+    def add_ignore_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Exclude a file or folder inside a watched root via `.coreignore` and drop it from the index."""
+        from backend.fileTrack.ignore import IgnoreMatcher, is_exact_rule_for, to_ignore_pattern
+
+        watcher: Watcher = self._require_watcher()
+        raw_path: Any = params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        kind: Any = params.get("kind")
+        if kind is not None and kind not in ("file", "dir"):
+            raise RequestError("invalid_params", "kind must be \"file\" or \"dir\"")
+
+        target = Path(raw_path.strip()).expanduser().resolve()
+        with self._ignore_lock:
+            root = self._resolve_ignore_root(params) if params.get("root") is not None else watcher.handler.pipeline.root_for(target)
+            if root is None or target == root or not target.is_relative_to(root):
+                raise RequestError("invalid_params", "Path is not inside any watched folder")
+            is_dir = (kind == "dir") if kind is not None else target.is_dir()
+            rel = target.relative_to(root).as_posix()
+
+            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            content, _ = self._read_coreignore(root)
+            lines = content.splitlines()
+            # Drop an earlier explicit `!/rel` override first so `.gitignore` or wildcards take back over cleanly.
+            filtered = [
+                line for line in lines
+                if not is_exact_rule_for(line, rel, is_dir=is_dir, negated=True, case_sensitive=matcher.case_sensitive)
+            ]
+            if len(filtered) != len(lines):
+                content, _ = self._write_coreignore(root, "\n".join(filtered))
+                matcher.clear()
+
+            if not matcher.is_ignored(target, is_dir=is_dir):
+                pattern = to_ignore_pattern(rel, is_dir=is_dir)
+                if not any(
+                    is_exact_rule_for(line, rel, is_dir=is_dir, negated=False, case_sensitive=matcher.case_sensitive)
+                    for line in filtered
+                ):
+                    filtered.append(pattern)
+                content, _ = self._write_coreignore(root, "\n".join(filtered))
+                matcher.clear()
+
+            saved, exists = self._read_coreignore(root)
+            removed, queued = watcher.handler.reconcile(root, queue_new=True)
+            removed_count = sum(1 for item in removed if item.get("status") == "deleted")
+            return {
+                "path": str(target),
+                "root": str(root),
+                "removed": removed_count,
+                "queued": len(queued),
+                "ignore": self._ignore_payload(root, saved, exists),
+            }
+
+
+    def unignore_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Re-include an ignored file or folder and queue it for indexing."""
+        from backend.fileTrack.ignore import IgnoreMatcher, is_exact_rule_for, to_ignore_pattern
+
+        watcher: Watcher = self._require_watcher()
+        raw_path: Any = params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        kind: Any = params.get("kind")
+        if kind is not None and kind not in ("file", "dir"):
+            raise RequestError("invalid_params", "kind must be \"file\" or \"dir\"")
+
+        target = Path(raw_path.strip()).expanduser().resolve()
+        with self._ignore_lock:
+            root = self._resolve_ignore_root(params) if params.get("root") is not None else watcher.handler.pipeline.root_for(target)
+            if root is None or target == root or not target.is_relative_to(root):
+                raise RequestError("invalid_params", "Path is not inside any watched folder")
+            is_dir = (kind == "dir") if kind is not None else target.is_dir()
+
+            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            matcher.clear()
+            action = "already_tracked"
+
+            for _ in range(4):
+                match = matcher.explain_ignored(target, is_dir=is_dir)
+                if match is None:
+                    break
+                effective = match.matched_path
+                effective_is_dir = match.is_dir_match
+                if match.source_kind == "coreignore" and match.source_file.parent.is_relative_to(root):
+                    rel_to_source = effective.relative_to(match.source_file.parent).as_posix()
+                    if is_exact_rule_for(
+                        match.pattern, rel_to_source, is_dir=effective_is_dir,
+                        negated=False, case_sensitive=matcher.case_sensitive,
+                    ):
+                        existing_text, _ = self._read_coreignore(match.source_file.parent)
+                        lines = existing_text.splitlines()
+                        if 1 <= match.line_number <= len(lines):
+                            del lines[match.line_number - 1]
+                            self._write_coreignore(match.source_file.parent, "\n".join(lines))
+                            matcher.clear()
+                            action = "removed_rule"
+                            continue
+
+                dest_dir = match.source_file.parent if match.source_file.parent.is_relative_to(root) else root
+                rel_to_dest = effective.relative_to(dest_dir).as_posix()
+                negation = "!" + to_ignore_pattern(rel_to_dest, is_dir=effective_is_dir)
+                existing_text, _ = self._read_coreignore(dest_dir)
+                lines = existing_text.splitlines()
+                if negation not in lines:
+                    lines.append(negation)
+                    self._write_coreignore(dest_dir, "\n".join(lines))
+                    matcher.clear()
+                    action = "added_negation"
+                else:
+                    break
+
+            saved, exists = self._read_coreignore(root)
+            removed, queued = watcher.handler.reconcile(root, queue_new=True)
+            removed_count = sum(1 for item in removed if item.get("status") == "deleted")
+            return {
+                "path": str(target),
+                "root": str(root),
+                "action": action,
+                "removed": removed_count,
+                "queued": len(queued),
+                "ignore": self._ignore_payload(root, saved, exists),
+            }
+
+
+    def list_ignored_files(self, params: dict[str, Any]) -> dict[str, Any]:
+        """List supported files and folders currently excluded by `.coreignore` or `.gitignore`."""
+        watcher: Watcher = self._require_watcher()
+        limit: int = count_param(params, "limit", 500, MAX_FILES)
+        raw_root: Any = params.get("root")
+        root: Path | None = self._resolve_ignore_root(params) if raw_root is not None else None
+        watcher.handler.pipeline.clear_ignore_caches()
+        items, truncated = watcher.handler.pipeline.iter_ignored_entries(root, limit=limit)
+        return {"items": items, "total": len(items), "truncated": truncated}
 
 
     def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1108,7 +1496,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Python backend for the desktop app: JSON lines on stdin/stdout.")
     parser.add_argument("--database", type=Path, default=DATABASE_PATH)
     parser.add_argument("--index-dir", type=Path, default=INDEX_DIR)
-    parser.add_argument("--watch", type=Path, default=WATCH_FOLDER, help="folder the file watcher indexes")
+    parser.add_argument("--watch", type=Path, default=None, help="override watched folder (otherwise saved watch paths or default)")
     parser.add_argument("--no-watch", action="store_true", help="do not start the file watcher")
     parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking (windows and media)")
     parser.add_argument("--no-media", action="store_true", help="track windows but not what Spotify or Music plays")
@@ -1148,12 +1536,18 @@ def main() -> None:
 
             server.receiver = Receiver(args.browser_port or PORT, sessions, server.on_browser_capture)
         if not args.no_watch:
-            watch_folder: Path = args.watch.resolve()
+            if args.watch is not None:
+                watch_folder: Path = args.watch.resolve()
+                watch_folder.mkdir(parents=True, exist_ok=True)
+                watch_roots, watch_files = [watch_folder], []
+            else:
+                watch_roots, watch_files = load_watch_paths(sessions, WATCH_FOLDER)
             pipeline: FilePipeline = FilePipeline(
-                EmbeddingStore(args.index_dir, model), sessions, watch_root=watch_folder,
+                EmbeddingStore(args.index_dir, model), sessions,
+                watch_roots=watch_roots, watched_files=watch_files,
             )
             server.link_search = SearchEngine(EmbeddingStore(args.index_dir, model), sessions)
-            server.watcher = Watcher(watch_folder, pipeline, server.on_file_result)
+            server.watcher = Watcher(watch_roots, pipeline, server.on_file_result, files=watch_files)
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)
             if not args.no_media:

@@ -56,35 +56,36 @@ class customHandler(FileSystemEventHandler):
         self._timer.start()
 
 
-    def _reconcile_locked(self, root: Path) -> tuple[list[dict[str, Any]], list[Path]]:
-        if self.pipeline.ignore is not None:
-            self.pipeline.ignore.clear()
+    def _reconcile_locked(self, root: Path | None) -> tuple[list[dict[str, Any]], list[Path]]:
+        self.pipeline.clear_ignore_caches()
         tracked: set[str] = self.pipeline.tracked_paths()
         removed: list[dict[str, Any]] = []
         for path_string in sorted(tracked):
             path: Path = Path(path_string)
             resolved: Path = path.resolve()
-            if resolved.is_relative_to(root) and not self.pipeline.is_supported(resolved):
+            if (root is None or resolved.is_relative_to(root)) and not self.pipeline.is_supported(resolved):
                 info: dict[str, Any] = self.pipeline.remove(path)
                 self.on_result(info)
                 removed.append(info)
                 if info["status"] == "deleted":
                     tracked.discard(path_string)
         added: list[Path] = []
-        if root.is_dir():
-            for candidate in self.pipeline.iter_watch_files(root):
-                if str(candidate.resolve()) not in tracked:
-                    added.append(candidate)
+        candidates: list[Path] = (
+            self.pipeline.iter_watch_files(root) if root is not None else self.pipeline.iter_all_watch_files()
+        )
+        for candidate in candidates:
+            if str(candidate.resolve()) not in tracked:
+                added.append(candidate)
         return removed, added
 
 
     def reconcile(
         self, directory: Path | None = None, *, queue_new: bool = True,
     ) -> tuple[list[dict[str, Any]], list[Path]]:
-        """Drop indexed files now excluded by ignore rules and return untracked supported files."""
+        """Drop indexed files now excluded or out of scope, and return untracked supported files."""
         with self._processing_lock:
-            target: Path | None = directory.resolve() if directory is not None else self.pipeline.watch_root
-            if target is None:
+            target: Path | None = directory.resolve() if directory is not None else None
+            if target is None and not self.pipeline.is_scoped:
                 return [], []
             removed, added = self._reconcile_locked(target)
         if queue_new:
@@ -99,22 +100,26 @@ class customHandler(FileSystemEventHandler):
             if event.event_type == "deleted":
                 for path in self.pipeline.paths_under(Path(event.src_path)):
                     self.dispatch(FileDeletedEvent(str(path)))
-            elif event.event_type == "moved" and self.pipeline.ignore is not None:
-                src_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.src_path), is_dir=True)
-                dest_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.dest_path), is_dir=True)
+            elif event.event_type == "moved" and self.pipeline.ignores:
+                src_path = Path(event.src_path).resolve()
+                dest_path = Path(event.dest_path).resolve()
+                src_root = self.pipeline.root_for(src_path)
+                dest_root = self.pipeline.root_for(dest_path)
+                src_ignored: bool = src_root is None or self.pipeline.ignores[src_root].is_ignored(src_path, is_dir=True)
+                dest_ignored: bool = dest_root is None or self.pipeline.ignores[dest_root].is_ignored(dest_path, is_dir=True)
                 if not src_ignored and dest_ignored:
-                    for path in self.pipeline.paths_under(Path(event.src_path)):
+                    for path in self.pipeline.paths_under(src_path):
                         self.dispatch(FileDeletedEvent(str(path)))
                 elif src_ignored and not dest_ignored:
-                    for path in self.pipeline.iter_watch_files(Path(event.dest_path)):
+                    for path in self.pipeline.iter_watch_files(dest_path):
                         self.dispatch(FileCreatedEvent(str(path)))
             return
         if event.event_type not in {"created", "modified", "deleted", "moved"}:
             return
 
-        watch_root: Path | None = self.pipeline.watch_root
-        if (is_ignore_file(Path(event.src_path), watch_root)
-                or (event.event_type == "moved" and is_ignore_file(Path(event.dest_path), watch_root))):
+        watch_roots = self.pipeline.watch_roots
+        if (is_ignore_file(Path(event.src_path), watch_roots)
+                or (event.event_type == "moved" and is_ignore_file(Path(event.dest_path), watch_roots))):
             with self._lock:
                 if self._closed:
                     return
@@ -158,8 +163,8 @@ class customHandler(FileSystemEventHandler):
 
             data: list[dict[str, Any]] = []
             reconcile_added: list[Path] = []
-            if ignore_dirty and self.pipeline.watch_root is not None:
-                removed, reconcile_added = self._reconcile_locked(self.pipeline.watch_root)
+            if ignore_dirty and self.pipeline.is_scoped:
+                removed, reconcile_added = self._reconcile_locked(None)
                 data.extend(removed)
 
             # Process each final path once.

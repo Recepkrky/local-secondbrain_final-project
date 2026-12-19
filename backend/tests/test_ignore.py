@@ -22,9 +22,9 @@ from watchdog.events import (
 from backend.database.main import File, initialize_database
 from backend.fileTrack.customHandler import customHandler
 from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher
-from backend.fileTrack.main import start_watching
+from backend.fileTrack.main import compute_watch_schedules, start_watching, start_watching_many
 from backend.fileTrack.pipeline import FilePipeline, is_ignore_file, is_supported_file
-from backend.server.main import Output, Server, Watcher
+from backend.server.main import Output, Server, Watcher, load_watch_paths
 
 
 class FakeEncoding:
@@ -443,6 +443,228 @@ class IgnorePipelineAndServerTests(unittest.TestCase):
         self.assertEqual((cleared["removed"], cleared["queued"]), (0, 1))
         server.watcher.handler.flush()
         self.assertEqual(self.indexed_rel_paths(), ["keep.txt", "secret.txt"])
+
+
+    def test_enclosing_git_repo_gitignore_inheritance_and_gitignored_root_escape(self) -> None:
+        repo = self.base / "repo"
+        (repo / ".git" / "info").mkdir(parents=True)
+        (repo / ".gitignore").write_text("*.log\nbuild/\nignored_sub/\nsrc/gen.md\n", encoding="utf-8")
+        (repo / ".git" / "info" / "exclude").write_text("local_only.txt\n", encoding="utf-8")
+
+        # 1. Watching the repo root respects .gitignore and .git/info/exclude.
+        root_matcher = IgnoreMatcher(repo, case_sensitive=True)
+        self.assertTrue(root_matcher.is_ignored(repo / "build/readme.md"))
+        self.assertTrue(root_matcher.is_ignored(repo / "local_only.txt"))
+        self.assertTrue(root_matcher.is_ignored(repo / "src/gen.md"))
+        self.assertFalse(root_matcher.is_ignored(repo / "src/keep.md"))
+
+        # 2. Watching a tracked subfolder (`repo/src`) inherits `repo/.gitignore` and `.git/info/exclude`.
+        tracked_sub = repo / "src"
+        tracked_sub.mkdir()
+        sub_matcher = IgnoreMatcher(tracked_sub, case_sensitive=True)
+        self.assertEqual(sub_matcher.inherited_gitignore(), repo / ".gitignore")
+        self.assertTrue(sub_matcher.is_ignored(tracked_sub / "gen.md"))
+        self.assertTrue(sub_matcher.is_ignored(tracked_sub / "local_only.txt"))
+        self.assertFalse(sub_matcher.is_ignored(tracked_sub / "keep.md"))
+        # `.coreignore` inside `repo/src` still overrides the inherited `.gitignore`.
+        (tracked_sub / COREIGNORE_NAME).write_text("!/gen.md\n", encoding="utf-8")
+        sub_matcher.clear()
+        self.assertFalse(sub_matcher.is_ignored(tracked_sub / "gen.md"))
+
+        # 3. Watching a gitignored subfolder (`repo/ignored_sub`) does NOT hide itself via `repo/.gitignore`.
+        ignored_sub = repo / "ignored_sub"
+        ignored_sub.mkdir()
+        escaped_matcher = IgnoreMatcher(ignored_sub, case_sensitive=True)
+        self.assertIsNone(escaped_matcher.inherited_gitignore())
+        self.assertFalse(escaped_matcher.is_ignored(ignored_sub / "notes.md"))
+
+    def test_multi_watch_add_remove_persistence_and_single_files(self) -> None:
+        stream = io.StringIO()
+        server = Server(Output(stream), self.sessions, search_engine=None)
+        self.addCleanup(server.close)
+
+        def call(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+            req: dict[str, Any] = {"id": 1, "method": method}
+            if params is not None:
+                req["params"] = params
+            future = server.handle_line(json.dumps(req))
+            assert future is not None
+            future.result(timeout=10)
+            return json.loads(stream.getvalue().splitlines()[-1])
+
+        project_a = self.base / "project_a"
+        project_b = self.base / "project_b"
+        standalone_dir = self.base / "desktop_docs"
+        (project_a / ".git").mkdir(parents=True)
+        (project_a / ".gitignore").write_text("db_dump/\nsecret.md\n*.db\n", encoding="utf-8")
+        (project_a / "README.md").write_text("Project A docs", encoding="utf-8")
+        (project_a / "secret.md").write_text("Gitignored secret", encoding="utf-8")
+        (project_a / "data.db").write_text("sqlite bytes", encoding="utf-8")
+        (project_a / "db_dump").mkdir()
+        (project_a / "db_dump" / "notes.txt").write_text("Ignored dir note", encoding="utf-8")
+
+        project_b.mkdir()
+        (project_b / "guide.txt").write_text("Project B guide", encoding="utf-8")
+
+        standalone_dir.mkdir()
+        picked_file = standalone_dir / "thesis.md"
+        sibling_file = standalone_dir / "other.md"
+        picked_file.write_text("Standalone thesis", encoding="utf-8")
+        sibling_file.write_text("Should not be indexed", encoding="utf-8")
+        bad_file = standalone_dir / "binary.exe"
+        bad_file.write_text("nope", encoding="utf-8")
+
+        pipeline = FilePipeline(self.embeddings, self.sessions, stable_seconds=0, watch_roots=())
+        pipeline.set_watch_targets((), ())
+        server.watcher = Watcher([], pipeline, server.on_file_result)
+        self.addCleanup(server.watcher.handler.close)
+
+        # Validation errors.
+        self.assertEqual(call("files.watch.add", {"paths": [str(self.base / "missing")]})["error"]["code"], "invalid_params")
+        self.assertEqual(call("files.watch.add", {"paths": [str(bad_file)]})["error"]["code"], "invalid_params")
+        self.assertEqual(call("files.watch.add", {"paths": [os.path.sep]})["error"]["code"], "invalid_params")
+
+        # Add two folders and one individual file at once.
+        added = call("files.watch.add", {"paths": [str(project_a), str(project_b), str(picked_file)]})["result"]
+        self.assertEqual(len(added["roots"]), 2)
+        self.assertEqual(len(added["files"]), 1)
+        self.assertEqual(added["queued"], 3)
+        self.assertTrue(added["roots"][0]["hasGitignore"])
+        self.assertFalse(added["roots"][1]["hasGitignore"])
+
+        # Schedule computation watches roots recursively and standalone file's parent non-recursively.
+        schedules = compute_watch_schedules(server.watcher.roots, server.watcher.files)
+        self.assertEqual(schedules, {(project_a, True), (project_b, True), (standalone_dir, False)})
+
+        server.watcher.handler.flush()
+        with self.sessions() as db:
+            indexed = sorted(Path(p).name for p in db.scalars(select(File.path)))
+        # Only README.md (not gitignored secret.md / db_dump / data.db), guide.txt, and thesis.md (not sibling).
+        self.assertEqual(indexed, ["README.md", "guide.txt", "thesis.md"])
+
+        # Persisted in runtime_state across restarts.
+        loaded_roots, loaded_files = load_watch_paths(self.sessions, self.watch)
+        self.assertEqual(loaded_roots, [project_a, project_b])
+        self.assertEqual(loaded_files, [picked_file])
+
+        # Removing project_b drops only guide.txt from index, leaving guide.txt on disk.
+        removed_b = call("files.watch.remove", {"path": str(project_b)})["result"]
+        self.assertEqual(removed_b["removedFiles"], 1)
+        self.assertTrue((project_b / "guide.txt").exists())
+        with self.sessions() as db:
+            indexed = sorted(Path(p).name for p in db.scalars(select(File.path)))
+        self.assertEqual(indexed, ["README.md", "thesis.md"])
+
+        # Removing remaining targets leaves an explicitly empty watch list (does not re-seed default).
+        call("files.watch.remove", {"path": str(project_a)})
+        call("files.watch.remove", {"path": str(picked_file)})
+        self.assertEqual(load_watch_paths(self.sessions, self.watch), ([], []))
+        with self.sessions() as db:
+            self.assertEqual(list(db.scalars(select(File.path))), [])
+
+    def test_ignored_list_add_ignore_and_unignore_roundtrip(self) -> None:
+        stream = io.StringIO()
+        server = Server(Output(stream), self.sessions, search_engine=None)
+        self.addCleanup(server.close)
+
+        def call(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+            req: dict[str, Any] = {"id": 1, "method": method}
+            if params is not None:
+                req["params"] = params
+            future = server.handle_line(json.dumps(req))
+            assert future is not None
+            future.result(timeout=10)
+            return json.loads(stream.getvalue().splitlines()[-1])
+
+        project = self.base / "proj"
+        (project / ".git").mkdir(parents=True)
+        (project / ".gitignore").write_text("git_hidden.md\nignored_dir/\n*.db\n", encoding="utf-8")
+        (project / "keep.md").write_text("keep", encoding="utf-8")
+        (project / "notes.txt").write_text("notes", encoding="utf-8")
+        (project / "git_hidden.md").write_text("hidden by gitignore", encoding="utf-8")
+        (project / "app.db").write_text("db binary", encoding="utf-8")
+        (project / "ignored_dir").mkdir()
+        (project / "ignored_dir" / "inside.md").write_text("inside ignored dir", encoding="utf-8")
+        (project / "pic1.png").write_text("png1", encoding="utf-8")
+        (project / "pic2.png").write_text("png2", encoding="utf-8")
+
+        pipeline = FilePipeline(self.embeddings, self.sessions, stable_seconds=0, watch_root=project)
+        server.watcher = Watcher(project, pipeline, server.on_file_result)
+        self.addCleanup(server.watcher.handler.close)
+
+        for name in ("keep.md", "notes.txt"):
+            pipeline.process(project / name)
+
+        # 1. `files.ignored.list` shows gitignored supported file and ignored dir (not binary app.db).
+        ignored = call("files.ignored.list")["result"]
+        by_rel = {item["relativePath"]: item for item in ignored["items"]}
+        self.assertEqual(set(by_rel), {"git_hidden.md", "ignored_dir"})
+        self.assertEqual(by_rel["git_hidden.md"]["source"], ".gitignore")
+        self.assertEqual(by_rel["ignored_dir"]["kind"], "dir")
+
+        # 2. Click "Ignore" on notes.txt via `files.ignore.add` -> removed from index & listed in ignored.
+        added = call("files.ignore.add", {"path": str(project / "notes.txt")})["result"]
+        self.assertEqual(added["removed"], 1)
+        self.assertEqual([r["pattern"] for r in added["ignore"]["rules"]], ["/notes.txt"])
+        ignored_rels = {item["relativePath"] for item in call("files.ignored.list")["result"]["items"]}
+        self.assertIn("notes.txt", ignored_rels)
+
+        # 3. Click "Track" / x on notes.txt -> exact rule removed cleanly, .coreignore deleted, queued!
+        restored = call("files.ignore.unignore", {"path": str(project / "notes.txt"), "kind": "file"})["result"]
+        self.assertEqual(restored["action"], "removed_rule")
+        self.assertFalse((project / COREIGNORE_NAME).exists())
+        self.assertGreaterEqual(restored["queued"], 1)
+        server.watcher.handler.flush()
+        with self.sessions() as db:
+            self.assertIn(str(project / "notes.txt"), list(db.scalars(select(File.path))))
+
+        # 4. Click "Track" / x on gitignored file AND gitignored folder -> adds `!` in .coreignore, leaves .gitignore intact!
+        un_git = call("files.ignore.unignore", {"path": str(project / "git_hidden.md"), "kind": "file"})["result"]
+        self.assertEqual(un_git["action"], "added_negation")
+        self.assertEqual((project / GITIGNORE_NAME).read_text(encoding="utf-8"), "git_hidden.md\nignored_dir/\n*.db\n")
+        un_dir = call("files.ignore.unignore", {"path": str(project / "ignored_dir"), "kind": "dir"})["result"]
+        self.assertEqual(un_dir["action"], "added_negation")
+        server.watcher.handler.flush()
+        with self.sessions() as db:
+            indexed_names = set(Path(p).name for p in db.scalars(select(File.path)))
+        self.assertTrue({"git_hidden.md", "inside.md"}.issubset(indexed_names))
+        self.assertEqual(call("files.ignored.list")["result"]["items"], [])
+
+        # 5. Re-ignoring git_hidden.md cleanly removes `!/git_hidden.md` instead of adding a duplicate rule!
+        re_ignored = call("files.ignore.add", {"path": str(project / "git_hidden.md")})["result"]
+        self.assertEqual(re_ignored["removed"], 1)
+        self.assertNotIn("!/git_hidden.md", re_ignored["ignore"]["content"])
+        self.assertNotIn("/git_hidden.md", re_ignored["ignore"]["content"])
+
+        # 6. Wildcard rule `*.png` in .coreignore + unignore ONE png keeps `*.png` and adds `!/pic1.png`.
+        call("files.ignore.set", {"content": "*.png\n", "root": str(project)})
+        un_png = call("files.ignore.unignore", {"path": str(project / "pic1.png"), "kind": "file"})["result"]
+        self.assertEqual(un_png["action"], "added_negation")
+        self.assertIn("*.png", un_png["ignore"]["content"])
+        self.assertIn("!/pic1.png", un_png["ignore"]["content"])
+        remaining_ignored = {item["relativePath"] for item in call("files.ignored.list")["result"]["items"]}
+        self.assertIn("pic2.png", remaining_ignored)
+        self.assertNotIn("pic1.png", remaining_ignored)
+
+    def test_start_watching_many_watches_multiple_folders(self) -> None:
+        dir_a = self.base / "a"
+        dir_b = self.base / "b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        (dir_a / "one.txt").write_text("one", encoding="utf-8")
+        (dir_b / "two.txt").write_text("two", encoding="utf-8")
+        pipeline = FilePipeline(self.embeddings, self.sessions, stable_seconds=0)
+        handler = customHandler(buffer_seconds=10, pipeline=pipeline, on_result=lambda _: None)
+        observer, watches = start_watching_many((dir_a, dir_b), (), handler)
+        try:
+            self.assertEqual(len(watches), 2)
+            handler.flush()
+        finally:
+            observer.stop()
+            observer.join()
+            handler.close()
+        with self.sessions() as db:
+            self.assertEqual(sorted(Path(p).name for p in db.scalars(select(File.path))), ["one.txt", "two.txt"])
 
 
 if __name__ == "__main__":
