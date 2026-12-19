@@ -392,6 +392,45 @@ class IndexingTests(unittest.TestCase):
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))
 
+    def test_keyword_rows_follow_the_chunks_and_hybrid_search_finds_exact_terms(self) -> None:
+        from backend.embedding import fulltext
+        if not fulltext.AVAILABLE:
+            self.skipTest("SQLite older than 3.43: vector search only")
+        course = self.document("rules.txt", "Course BLM3120 term project rules and grading.")
+        other = self.document("cooking.txt", "Recipes for soup, bread and a simple salad.")
+        course_id = self.pipeline.process(course)["file_id"]
+        self.pipeline.process(other)
+        with self.sessions() as db:
+            chunk_ids = set(db.scalars(select(Chunk.id).where(Chunk.file_id == course_id)))
+            self.assertTrue(chunk_ids <= fulltext.indexed_ids(db))
+            words, trigrams = fulltext.keyword_ranks(db, "BLM3120")
+        self.assertEqual(set(words), chunk_ids)
+        # An exact course code: the hybrid search puts its file first, with a cosine score.
+        hits = SearchEngine(self.store, self.sessions).search("BLM3120", 2)
+        self.assertEqual(hits[0].file_id, course_id)
+        self.assertTrue(-1.0 <= hits[0].score <= 1.0)
+        # Deleting the file drops its keyword rows.
+        course.unlink()
+        self.pipeline.remove(course)
+        with self.sessions() as db:
+            self.assertFalse(chunk_ids & fulltext.indexed_ids(db))
+
+    def test_keyword_backfill_fills_files_indexed_before_the_tables(self) -> None:
+        from backend.embedding import fulltext
+        if not fulltext.AVAILABLE:
+            self.skipTest("SQLite older than 3.43: vector search only")
+        path = self.document("notes.txt", "Algoritması anlatılan ders notları.")
+        file_id = self.pipeline.process(path)["file_id"]
+        with self.sessions.begin() as db:
+            ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
+            fulltext.remove(db, ids)
+        self.assertEqual(self.pipeline.backfill_fulltext(), 1)
+        with self.sessions() as db:
+            self.assertEqual(set(ids), fulltext.indexed_ids(db))
+            # Trigram prefixes match the suffixed Turkish form.
+            self.assertEqual(fulltext.keyword_ranks(db, "algoritma")[1], ids)
+        self.assertEqual(self.pipeline.backfill_fulltext(), 0)  # nothing left
+
     def test_large_scan_runs_in_batches_and_lists_queued_files_as_pending(self) -> None:
         paths = [self.document(f"note{i}.txt", f"Note {i} about containers.") for i in range(4)]
         results: list[dict[str, Any]] = []

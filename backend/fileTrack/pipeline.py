@@ -1,6 +1,7 @@
 
 import fcntl
 import os
+import sys
 from _thread import LockType
 from collections.abc import Iterable
 from hashlib import sha256
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from backend.database.main import Chunk, File, LinkRequest, Link, initialize_database, session
 from backend.activity.intake import link_document
 from backend.database.projects import find_project_id
+from backend.embedding import fulltext
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
 from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IGNORE_FILES, IgnoreMatcher
 from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
@@ -168,6 +170,12 @@ def read_document(path: Path) -> Document:
 def extract_text(path: Path) -> str:
     return "\n".join(section.text for section in read_document(path).sections)
 
+
+
+def _drop_chunks(database: Session, file_id: int) -> None:
+    """Delete a file's chunks and their keyword index rows (backend/embedding/fulltext.py)."""
+    fulltext.remove(database, list(database.scalars(select(Chunk.id).where(Chunk.file_id == file_id))))
+    database.execute(delete(Chunk).where(Chunk.file_id == file_id))
 
 class FilePipeline:
 
@@ -486,7 +494,7 @@ class FilePipeline:
 
             # Persist chunk metadata only.
             with self.sessions.begin() as database:
-                database.execute(delete(Chunk).where(Chunk.file_id == file_id))
+                _drop_chunks(database, file_id)
                 rows: list[Chunk] = [Chunk(
                     file_id=file_id, chunk_index=i, page=chunk.page, heading=chunk.heading,
                     section_index=chunk.section_index, start_char=chunk.start_char, end_char=chunk.end_char,
@@ -494,6 +502,7 @@ class FilePipeline:
                 database.add_all(rows)
                 database.flush()
                 chunk_ids: list[int] = [row.id for row in rows]
+                fulltext.write(database, zip(chunk_ids, (chunk.text for chunk in chunks)))
 
 
             self.embeddings.replace(file_id, digest, chunk_ids, vectors, file_vector)
@@ -612,7 +621,7 @@ class FilePipeline:
             if file is not None:
                 file.index_status = status
                 file.last_error = error
-                database.execute(delete(Chunk).where(Chunk.file_id == file_id))
+                _drop_chunks(database, file_id)
 
         try:
             self.embeddings.remove(file_id)
@@ -649,12 +658,52 @@ class FilePipeline:
             self.embeddings.persist()
 
             with self.sessions.begin() as database:
-                database.execute(delete(Chunk).where(Chunk.file_id == file_id))
+                _drop_chunks(database, file_id)
                 database.execute(delete(Link).where(or_(Link.source_id == file_id, Link.target_id == file_id)))
                 database.execute(delete(File).where(File.id == file_id))
             return {**info, "status": "deleted"}
         except Exception as error:
             return {**info, "status": "retry", "error": str(error)}
+
+
+    def backfill_fulltext(self, stop: Any = None) -> int:
+        """Keyword-index the chunks of files indexed before the keyword tables existed (or whose
+        rows are missing): re-read each unchanged file once, like search does for chunk text."""
+        with self.sessions() as database:
+            if not fulltext.ready(database):
+                return 0
+            have: set[int] = fulltext.indexed_ids(database)
+            missing: list[int] = sorted({file_id for chunk_id, file_id in database.execute(
+                select(Chunk.id, Chunk.file_id).join(File, File.id == Chunk.file_id)
+                .where(File.index_status == "indexed")) if chunk_id not in have})
+        done = 0
+        for file_id in missing:
+            if stop is not None and stop.is_set():
+                break
+            with self._lock:
+                try:
+                    with self.sessions() as database:
+                        file: File | None = database.get(File, file_id)
+                        if file is None or file.index_status != "indexed":
+                            continue
+                        chunks = list(database.scalars(select(Chunk).where(Chunk.file_id == file_id)))
+                        path, digest = Path(file.path), file.hash
+                    if not path.is_file() or hash_file(path) != digest:
+                        continue  # changed: the watcher re-indexes it (and writes its keyword rows)
+                    document: Document = read_document(path)
+                    texts: list[tuple[int, str]] = []
+                    for chunk in chunks:
+                        if (chunk.section_index is None or chunk.start_char is None or chunk.end_char is None
+                                or not 0 <= chunk.section_index < len(document.sections)):
+                            continue
+                        texts.append((chunk.id, document.sections[chunk.section_index].text[chunk.start_char:chunk.end_char]))
+                    with self.sessions.begin() as database:
+                        fulltext.remove(database, [chunk.id for chunk in chunks])
+                        fulltext.write(database, texts)
+                    done += 1
+                except Exception as error:  # one unreadable file does not stop the rest
+                    print(f"Keyword backfill skipped {file_id}: {error}", file=sys.stderr)
+        return done
 
 
     def recover(self) -> list[Path]:

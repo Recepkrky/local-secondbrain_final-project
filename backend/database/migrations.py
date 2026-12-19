@@ -35,6 +35,7 @@ def _time(value: Any) -> datetime | None:
 RUNTIME_REVISION = "file_links_and_review_v4"
 REMINDERS_REVISION = "reminders_v5"
 INSIGHTS_REVISION = "insights_v6"
+FULLTEXT_REVISION = "fulltext_v7"
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -82,6 +83,7 @@ def migrate(engine: Engine) -> None:
             conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
     _migrate_reminders(engine)
     _migrate_insights(engine)
+    _migrate_fulltext(engine)
 
 
 def _migrate_reminders(engine: Engine) -> None:
@@ -110,6 +112,21 @@ def _migrate_insights(engine: Engine) -> None:
         if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
             raise RuntimeError("Broken references during insights migration")
         conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (INSIGHTS_REVISION,))
+
+
+def _migrate_fulltext(engine: Engine) -> None:
+    """fulltext_v7: contentless FTS5 tables for keyword search (backend/embedding/fulltext.py).
+    Where SQLite is older than 3.43 nothing is created or recorded, so a later SQLite adds them."""
+    from backend.embedding import fulltext
+
+    if not fulltext.AVAILABLE:
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FULLTEXT_REVISION,)).first():
+            return
+        fulltext.create(conn)
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FULLTEXT_REVISION,))
 
 
 def _migrate_source_history(engine: Engine) -> None:

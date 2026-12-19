@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 from pathlib import Path
+from threading import Thread
 from time import sleep
 from typing import Any
 
@@ -77,6 +78,8 @@ def start_watching_many(
     for path in set(handler.pipeline.recover()) | set(handler.pipeline.iter_all_watch_files()):
         if path.is_file() or not path.exists():
             handler.dispatch(FileCreatedEvent(str(path)))
+    # Files indexed before keyword search existed: their keyword rows, once, in the background.
+    Thread(target=handler.pipeline.backfill_fulltext, name="keyword-backfill", daemon=True).start()
     return observer, watches
 
 
