@@ -413,6 +413,20 @@ class FilePipeline:
         return items, False
 
 
+    def mark_queued(self, paths: list[Path]) -> int:
+        """Pending rows for queued files not in the database yet; the hash is filled in when processed."""
+        if not paths:
+            return 0
+        with self._lock:
+            known: set[str] = self.tracked_paths()
+            # disk_path (a system call) only for paths not already known as spelled.
+            new: list[str] = sorted({str(disk_path(path)) for path in paths if str(path) not in known} - known)
+            if new:
+                with self.sessions.begin() as database:
+                    database.add_all(File(path=path, hash="", index_status="pending") for path in new)
+            return len(new)
+
+
     def process(self, path: Path) -> dict[str, Any]:
         with self._lock:
             return self._process(disk_path(path))
@@ -446,7 +460,8 @@ class FilePipeline:
             # Commit the file ID before model work.
             with self.sessions.begin() as database:
                 file: File | None = database.scalar(select(File).where(File.path == str(path)))
-                is_new: bool = file is None
+                # A queued row (mark_queued) has no hash yet: still new for document links.
+                is_new: bool = file is None or not file.hash
                 if file is None:
                     file = File(path=str(path), hash=digest)
                     database.add(file)
@@ -517,8 +532,11 @@ class FilePipeline:
 
     def _adopt_missing(self, path: Path, digest: str) -> dict[str, Any] | None:
         with self.sessions() as database:
-            if database.scalar(select(File.id).where(File.path == str(path))) is not None:
+            present: File | None = database.scalar(select(File).where(File.path == str(path)))
+            # A queued row (mark_queued, no hash yet) gives way to the moved file's record.
+            if present is not None and present.hash:
                 return None
+            queued_id: int | None = present.id if present is not None else None
             candidates: list[File] = [file for file in database.scalars(select(File).where(
                 File.hash == digest, File.index_status == "indexed"
             )) if not exists_as_spelled(Path(file.path)) and Path(file.path).suffix.lower() == path.suffix.lower()]
@@ -527,13 +545,18 @@ class FilePipeline:
         file: File = candidates[0]
         if not self.embeddings.contains(file.id, digest):
             return None
-        return self._relocate(file.id, Path(file.path), path, digest)
+        return self._relocate(file.id, Path(file.path), path, digest, replace=queued_id)
 
 
-    def _relocate(self, file_id: int, source: Path, destination: Path, digest: str) -> dict[str, Any]:
+    def _relocate(
+        self, file_id: int, source: Path, destination: Path, digest: str, replace: int | None = None,
+    ) -> dict[str, Any]:
         if exists_as_spelled(source) or hash_file(destination) != digest:
             raise FileChanged("File changed while moving")
         with self.sessions.begin() as database:
+            if replace is not None:
+                database.execute(delete(File).where(File.id == replace))
+                database.flush()
             file: File = database.get(File, file_id)
             file.path = str(destination)
             file.project_id = find_project_id(database, destination)

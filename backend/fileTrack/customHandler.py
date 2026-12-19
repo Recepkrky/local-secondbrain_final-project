@@ -2,6 +2,7 @@ from _thread import LockType
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Timer
+from time import monotonic
 from typing import Any
 
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent, FileSystemEvent, FileSystemEventHandler
@@ -13,6 +14,13 @@ if not __package__:
 
 from backend.activity.intake import record_file_event
 from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_ignore_file
+
+
+# A large first scan (thousands of files, OCR on images) runs in short batches: between them the
+# processing lock is free, so adding or removing a location or changing ignore rules does not
+# wait for the whole scan. Unprocessed paths go back to the front of the buffer.
+BATCH_SECONDS: float = 1.0
+BATCH_GAP: float = 0.05
 
 
 class customHandler(FileSystemEventHandler):
@@ -47,11 +55,11 @@ class customHandler(FileSystemEventHandler):
         print(info, flush=True)
 
 
-    def _schedule_locked(self) -> None:
+    def _schedule_locked(self, delay: float | None = None) -> None:
         if self._timer is not None:
             self._timer.cancel()
         self._generation += 1
-        self._timer = Timer(self.buffer_seconds, self.flush, args=(self._generation,))
+        self._timer = Timer(self.buffer_seconds if delay is None else delay, self.flush, args=(self._generation,))
         self._timer.daemon = True
         self._timer.start()
 
@@ -199,12 +207,36 @@ class customHandler(FileSystemEventHandler):
                 consumed.update({part for part in chain if not exists_as_spelled(Path(part))} | {destination})
 
             # New paths must be handled before deletions to recognize missed move events.
-            for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists()):
-                if path_string in consumed:
-                    continue
+            work: list[tuple[str, FileSystemEvent]] = [
+                (path_string, event)
+                for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists())
+                if path_string not in consumed and self.pipeline.is_supported(Path(path_string))
+            ]
+            # Files waiting for their turn show as pending (and a restart picks them up again).
+            queued: int = self.pipeline.mark_queued([
+                Path(path_string) for path_string, event in work
+                if event.event_type != "modified" and Path(path_string).exists()
+            ])
+            if queued:
+                self.on_result({"status": "queued", "count": queued, "name": "", "path": ""})
+
+            started: float = monotonic()
+            for position, (path_string, event) in enumerate(work):
+                if position and monotonic() - started >= BATCH_SECONDS:
+                    if not closed:
+                        # The rest waits in the buffer (as plain events: moves are resolved above).
+                        rest: list[FileSystemEvent] = [
+                            rest_event if rest_event.event_type == "modified" and Path(rest_path).exists()
+                            else FileCreatedEvent(rest_path) if Path(rest_path).exists()
+                            else FileDeletedEvent(rest_path)
+                            for rest_path, rest_event in work[position:]
+                        ]
+                        with self._lock:
+                            self.buffer = rest + self.buffer
+                            self._schedule_locked(BATCH_GAP)
+                    # Closing: the rest stays pending in the database; recover() requeues it.
+                    break
                 path: Path = Path(path_string)
-                if not self.pipeline.is_supported(path):
-                    continue
 
                 if not path.exists():
                     info: dict[str, Any] | None = self.on_deleted(event)

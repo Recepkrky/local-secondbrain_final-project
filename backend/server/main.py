@@ -1191,7 +1191,9 @@ class Server:
         if status is not None and not isinstance(status, str):
             raise RequestError("invalid_params", "status must be a string, e.g. \"indexed\"")
 
-        query = select(File) if status is None else select(File).where(File.index_status == status)
+        # "pending" covers the file being processed right now as well.
+        statuses: tuple[str, ...] = ("pending", "processing") if status == "pending" else (status,)
+        query = select(File) if status is None else select(File).where(File.index_status.in_(statuses))
         with self.sessions() as database:
             total: int = database.scalar(select(func.count()).select_from(query.subquery())) or 0
             files: list[File] = list(database.scalars(
@@ -1633,6 +1635,10 @@ class Server:
 
     def on_file_result(self, info: dict[str, Any]) -> None:
         try:
+            if info.get("status") == "queued":
+                # Files waiting to be indexed (one event per batch, not per file).
+                self.output.event("file.queued", {"count": info.get("count", 0)})
+                return
             if info.get("status") == "indexed":
                 self._links_pending.set()
             event: dict[str, Any] | None = record_file_event(self.sessions, info)

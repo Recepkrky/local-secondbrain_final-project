@@ -168,7 +168,7 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`), `contexts` (the segment builder: `state`, `lastRun`, `error`) |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
 | `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (Gemma 4 E2B, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). Takes about 1–3 s on a Mac GPU (Metal), a few seconds more on a CPU; `unavailable` if the GGUF model is not downloaded |
-| `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
+| `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`; `"pending"` includes the file being processed) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `files.watch.list` | — | `roots` (watched folders with `exists`, `indexedCount`, `hasGitignore`, `gitignoreInheritedFrom`, `hasCoreignore`, `coreignoreRuleCount`) and `files` (individually watched files); `readOnly` is `true`, with a `reason`, where this backend does not watch (another one records): then the saved locations are shown but cannot be changed here |
 | `files.watch.add` | `paths` (list of folder or file paths) or `path` | same as `files.watch.list`, plus `added`, `removedFiles`, `queued`; persisted in `runtime_state` |
@@ -289,6 +289,7 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | --- | --- | --- |
 | `ready` | first message, the backend accepts requests | `protocol` (1), `pid`, `watching`, `tracking`, `media` |
 | `file.event` | the watcher indexed, moved or deleted a file, or failed | the stored file event, plus `name` and `chunks` |
+| `file.queued` | files were found and wait to be indexed (they are listed as `pending` right away; one event per batch) | `count` |
 | `activity.span` | a focus span ended | the stored focus span |
 | `media.playing` | a track starts playing (new track, play after pause, resume) | as in `media.now`; not stored, live display only |
 | `media.span` | a media span ended | the stored media span |

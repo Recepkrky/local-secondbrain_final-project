@@ -52,6 +52,8 @@ import "./assets/orb/particles.css";
 import "./App.css";
 import "./workspace.css";
 
+const FILE_EVENT_COALESCE_MS = 2000;
+
 // Passages the answer may draw on; five fit the model's context with room for the answer.
 const ANSWER_SOURCES = 5;
 // The backend uses the last 3 turns of the conversation (rag.MAX_HISTORY_TURNS).
@@ -100,6 +102,9 @@ function App() {
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  // While a folder is indexed, file events come every second or so: the pages that list
+  // files and the status refresh at most once per FILE_EVENT_COALESCE_MS, not per file.
+  const fileEventTimerRef = useRef<number | null>(null);
   const nextTurnIdRef = useRef(1);
   const mountedRef = useRef(true);
 
@@ -109,6 +114,9 @@ function App() {
       mountedRef.current = false;
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
+      }
+      if (fileEventTimerRef.current !== null) {
+        window.clearTimeout(fileEventTimerRef.current);
       }
     };
   }, []);
@@ -214,8 +222,15 @@ function App() {
           void refreshStatus();
           break;
         case "file.event":
-          setFileEventVersion((version) => version + 1);
-          void refreshStatus();
+        case "file.queued":
+          if (fileEventTimerRef.current === null) {
+            fileEventTimerRef.current = window.setTimeout(() => {
+              fileEventTimerRef.current = null;
+              if (!mountedRef.current) return;
+              setFileEventVersion((version) => version + 1);
+              void refreshStatus();
+            }, FILE_EVENT_COALESCE_MS);
+          }
           break;
         case "browser.capture": // the count of captured pages in the status
           void refreshStatus();

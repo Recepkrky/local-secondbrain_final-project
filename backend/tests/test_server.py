@@ -273,6 +273,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((failed["total"], [f["name"] for f in failed["files"]]), (1, ["a.pdf"]))
 
 
+    def test_pending_lists_queued_and_processing_files_and_queued_is_one_event(self) -> None:
+        with self.sessions.begin() as database:
+            database.add_all([
+                File(id=1, path="/q/a.txt", hash="", index_status="pending"),
+                File(id=2, path="/q/b.txt", hash="h2", index_status="processing"),
+                File(id=3, path="/q/c.txt", hash="h3", index_status="indexed"),
+            ])
+        pending = self.call({"id": 1, "method": "files.list", "params": {"status": "pending"}})["result"]
+        self.assertEqual([f["name"] for f in pending["files"]], ["a.txt", "b.txt"])
+        self.server.on_file_result({"status": "queued", "count": 2, "name": "", "path": ""})
+        events = [m for m in self.messages() if "event" in m]
+        self.assertEqual([(m["event"], m["data"]) for m in events], [("file.queued", {"count": 2})])
+
+
     def test_watcher_results_are_recorded_and_sent(self) -> None:
         with self.sessions.begin() as database:
             database.add(File(id=3, path="/a.txt", hash="h", index_status="indexed"))

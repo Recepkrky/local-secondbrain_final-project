@@ -344,6 +344,8 @@ export interface LegacyReminderImportItem {
 export type BackendEvent =
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
+  /** Files found and waiting to be indexed (already listed as pending); one per batch. */
+  | { event: "file.queued"; data: { count: number } }
   | { event: "activity.span"; data: FocusSpan }
   | { event: "media.playing"; data: NowPlaying }
   | { event: "media.span"; data: MediaSpan }

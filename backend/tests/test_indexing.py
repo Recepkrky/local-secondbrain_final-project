@@ -392,6 +392,40 @@ class IndexingTests(unittest.TestCase):
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))
 
+    def test_large_scan_runs_in_batches_and_lists_queued_files_as_pending(self) -> None:
+        paths = [self.document(f"note{i}.txt", f"Note {i} about containers.") for i in range(4)]
+        results: list[dict[str, Any]] = []
+        handler = customHandler(buffer_seconds=10, pipeline=self.pipeline, on_result=results.append)
+
+        def statuses() -> list[str]:
+            with self.sessions() as db:
+                return sorted(db.scalars(select(File.index_status)))
+
+        # One file per batch; the continuation timer must not fire during the test.
+        with patch("backend.fileTrack.customHandler.BATCH_SECONDS", 0), \
+                patch("backend.fileTrack.customHandler.BATCH_GAP", 60):
+            try:
+                for path in paths:
+                    handler.dispatch(FileCreatedEvent(str(path)))
+                data = handler.flush()
+                self.assertEqual([item["status"] for item in data], ["indexed"])
+                self.assertEqual([item["count"] for item in results if item["status"] == "queued"], [4])
+                self.assertEqual(statuses(), ["indexed", "pending", "pending", "pending"])
+                self.assertEqual(len(handler.buffer), 3)
+                # Between batches the processing lock is free (adding a location does not wait).
+                self.assertTrue(handler._processing_lock.acquire(blocking=False))
+                handler._processing_lock.release()
+                self.assertEqual(len(handler.flush()), 1)
+                self.assertEqual(statuses(), ["indexed", "indexed", "pending", "pending"])
+                # Queued again by the next batch, but already listed: no second "queued" result.
+                self.assertEqual(len([item for item in results if item["status"] == "queued"]), 1)
+            finally:
+                handler.close()
+        # Closing finished one more batch; the rest stays pending and a restart requeues it.
+        self.assertEqual(statuses(), ["indexed", "indexed", "indexed", "pending"])
+        self.assertEqual(self.pipeline.recover(), [paths[3]])
+        self.assertEqual(self.pipeline.process(paths[3])["status"], "indexed")
+
     def test_deleted_created_move_and_buffered_move_chain(self) -> None:
         source = self.document()
         file_id = self.pipeline.process(source)["file_id"]

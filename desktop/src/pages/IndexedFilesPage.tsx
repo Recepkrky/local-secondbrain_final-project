@@ -277,25 +277,29 @@ export function IndexedFilesPage({
     }
   }, []);
 
+  // File events (already coalesced in App) refresh the file list and the per-location counts.
   useEffect(() => {
-    if (statusFilter === "ignored") {
-      if (watcherAvailable) {
-        void loadIgnored();
-      }
-    } else {
+    if (statusFilter !== "ignored") {
       void loadPage(0, statusFilter);
     }
-  }, [statusFilter, fileEventVersion, watcherAvailable, loadPage, loadIgnored]);
+  }, [statusFilter, fileEventVersion, loadPage]);
 
   useEffect(() => {
     // The saved locations are shown even where this backend does not watch (read-only then).
     void loadWatchList();
+  }, [watcherAvailable, fileEventVersion, loadWatchList]);
+
+  // The ignored list walks every watched folder: loaded when the page opens, when the Ignored
+  // tab is chosen and after rule or location changes, not on each indexed file (indexing a file
+  // does not change what is ignored).
+  const ignoredTab = statusFilter === "ignored";
+  useEffect(() => {
     if (!watcherAvailable) {
       setIgnoredList(null);
       return;
     }
     void loadIgnored();
-  }, [watcherAvailable, fileEventVersion, loadWatchList, loadIgnored]);
+  }, [watcherAvailable, ignoredTab, loadIgnored]);
 
   const visibleFiles = useMemo(() => {
     const q = query.trim().toLowerCase();
