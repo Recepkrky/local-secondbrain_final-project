@@ -2,8 +2,13 @@
 
 Rust starts `python -m backend.server.main` as a child process and talks to it with
 JSON lines over stdin/stdout (protocol: [backend/server/README.md](../backend/server/README.md)).
-The page is still a simple status screen; the backend runs the file watcher, activity
-tracking and media tracking itself, so no separate terminal is needed.
+Chat and Indexed files use the integrated Python backend. Activity → Contexts
+retains review and edit controls. The model settings show CPU estimates, jobs,
+cancellation and opt-in local recaps. Plugins/Tools displays example MCP cards only.
+Notes and reminders still use local browser storage. Managed Markdown notes,
+backed artifacts, calendar scheduling, persisted conversations, token streaming,
+Ollama and MCP execution remain future work. The word reveal animates a complete answer.
+
 
 ```
 React (src/)  ──invoke("backend_request")──▶  Rust (src-tauri/src/backend.rs)  ──stdin──▶  Python
@@ -25,10 +30,10 @@ npm ci
 npm run tauri dev
 ```
 
-Click **Get backend status**: the page shows the counts returned by the Python process, or
-the protocol error code. The backend's log (stderr) appears in this terminal. Closing the
-window closes the backend's stdin; it finishes accepted requests, saves the open focus span
-and pending file results, and is killed if it is still running after 10 seconds.
+Open Indexed files to inspect the watched directory and its ignore rules.
+Python logs go to the launching terminal. Closing the app shuts down the backend.
+Pending observations are recovered from SQLite. In-memory requests can be cancelled
+during shutdown. Rust limits the graceful shutdown wait to 10 seconds.
 
 Environment variables for development:
 

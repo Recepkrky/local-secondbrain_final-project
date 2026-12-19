@@ -17,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from watchdog.events import DirDeletedEvent, FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 from watchdog.observers import Observer
 
-from backend.database.main import Chunk, File, VirtualFolder, VirtualFolderFile, Link, initialize_database
+from backend.database.main import Chunk, File, Link, initialize_database
 from backend.embedding.main import EmbeddingStore, chunk_text, load_model
 from backend.embedding.search import SearchEngine
 from backend.fileTrack.customHandler import customHandler
@@ -58,6 +58,46 @@ class IndexingTests(unittest.TestCase):
         if not insensitive:
             self.skipTest('needs a case-insensitive file system (the macOS default)')
 
+    def test_linking_reuses_vectors_checks_versions_and_keeps_user_decisions(self):
+        from backend.AI import background
+        from backend.database.main import LinkRequest
+        from backend.server.jobs import Job
+        from unittest.mock import Mock
+        a = self.document("a.txt", "Docker containers package applications.")
+        b = self.document("b.txt", "Docker containers package applications and dependencies.")
+        source = self.pipeline.process(a)["file_id"]
+        self.pipeline.process(b)
+        search = SearchEngine(self.store, self.sessions)
+        job = Job("test", 2, None, 0)
+        digest = hash_file(a)
+        answer = background.Validation(candidate=1, explanation="Both describe application packaging",
+                                       source_quote="Docker containers", target_quote="Docker containers")
+        def changed(*args, **kwargs):
+            b.write_text("Changed")
+            return answer
+        with patch.object(self.store, "embed_query", side_effect=AssertionError("No re-embedding")):
+            self.assertFalse(background.link(job,self.sessions,search,source,digest,changed))
+            self.document("b.txt", "Docker containers package applications and dependencies.")
+            self.assertTrue(background.link(job,self.sessions,search,source,digest,Mock(return_value=answer)))
+        with self.sessions.begin() as db:
+            edge = db.scalar(select(Link))
+            self.assertEqual(edge.target_hash, hash_file(b))
+            self.assertIsNone(db.get(LinkRequest, source))
+            params = dict(source=edge.source_id, target=edge.target_id, versions=[edge.source_hash, edge.target_hash])
+            edge.decision = "rejected"
+        from backend.server.main import Server, RequestError
+        server = Server(None, self.sessions, search)
+        self.addCleanup(server.close)
+        passages = server.link_passages(params)["passages"]
+        self.assertEqual(passages, [a.read_text(), b.read_text()])
+        a.write_text("Docker containers package applications for Linux.")
+        with self.assertRaises(RequestError):
+            server.link_passages(params)
+        self.pipeline.process(a)
+        background.link(job,self.sessions,search,source,hash_file(a),Mock(side_effect=AssertionError()))
+        with self.sessions() as db:
+            self.assertEqual(db.scalar(select(Link)).decision, "rejected")
+
     def test_txt_pipeline_ids_hashes_reload_and_no_stored_text(self) -> None:
         path: Path = self.document(text='Docker containers package applications. ' * 100)
         result: dict[str, Any] = self.pipeline.process(path)
@@ -69,8 +109,7 @@ class IndexingTests(unittest.TestCase):
             chunks: list[Chunk] = list(db.scalars(select(Chunk).order_by(Chunk.chunk_index)))
             self.assertEqual([c.chunk_index for c in chunks], list(range(result['chunks'])))
             self.assertEqual([c.id for c in chunks], faiss.vector_to_array(self.store.chunk_index.id_map).tolist())
-            for table in (VirtualFolder, VirtualFolderFile, Link):
-                self.assertEqual(list(db.scalars(select(table))), [])
+            self.assertEqual(list(db.scalars(select(Link))), [])
         self.assertEqual({c['name'] for c in inspect(self.engine).get_columns('chunks')},
                          {'id', 'file_id', 'chunk_index', 'page', 'heading', 'section_index', 'start_char', 'end_char'})
         self.assertNotIn('content', result)
@@ -330,13 +369,10 @@ class IndexingTests(unittest.TestCase):
         self.assertEqual(hits[0].file_id, docker_id)
         self.assertEqual(len({hit.file_id for hit in hits}), 2)
 
-    def test_move_preserves_ids_vectors_and_virtual_memberships(self) -> None:
+    def test_move_preserves_ids_vectors_and_links(self) -> None:
         source = self.document()
         file_id = self.pipeline.process(source)["file_id"]
         with self.sessions.begin() as db:
-            folder = VirtualFolder(name="Virtual")
-            db.add(folder); db.flush()
-            db.add(VirtualFolderFile(folder_id=folder.id, file_id=file_id))
             db.add(Link(source_id=file_id, target_id=file_id))
             old_chunk_ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
         old_vector = self.store.file_index.reconstruct(file_id).copy()
@@ -352,7 +388,6 @@ class IndexingTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.get(File, file_id).path, str(destination))
             self.assertEqual(list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id))), old_chunk_ids)
-            self.assertEqual(len(list(db.scalars(select(VirtualFolderFile)))), 1)
             self.assertEqual(len(list(db.scalars(select(Link)))), 1)
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))

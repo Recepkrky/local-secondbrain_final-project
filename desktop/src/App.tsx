@@ -9,11 +9,11 @@ import {
 import {
   ask,
   askGeneral,
+  runTools,
   onBackendEvent,
   status,
   type AskTurn,
   type BackendError,
-  type ComponentStatus,
   type Status,
 } from "./backend";
 import { ChatMessage, type ChatTurn } from "./components/ChatMessage";
@@ -26,7 +26,7 @@ import {
 } from "./components/Topbar";
 import { WorkspaceMenu } from "./components/WorkspaceMenu";
 import { ActivityPage } from "./pages/ActivityPage";
-import { DirectoriesPage } from "./pages/DirectoriesPage";
+import { IndexedFilesPage } from "./pages/IndexedFilesPage";
 import { NotesPage } from "./pages/NotesPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { RemindersPage } from "./pages/RemindersPage";
@@ -272,21 +272,6 @@ function App() {
     }
   }, [activePage, turns.length, lastTurnState, scrollToEnd]);
 
-  const handleTrackingUpdated = useCallback(
-    (updated: { tracking: ComponentStatus; media: ComponentStatus }) => {
-      setBackendStatus((previous) =>
-        previous
-          ? {
-              ...previous,
-              tracking: updated.tracking,
-              media: updated.media,
-            }
-          : previous,
-      );
-    },
-    [],
-  );
-
   function handleMenuClose() {
     setMenuOpen(false);
     menuToggleRef.current?.focus();
@@ -335,6 +320,29 @@ function App() {
     resizeTextarea(element);
   }
 
+  async function toolAnswer(id: number, query: string, approved?: string) {
+    function update(change: Partial<ChatTurn>) {
+      setTurns(prev => prev.map(t => t.id === id ? { ...t, ...change } : t));
+    }
+    update({state: "loading", approval: undefined});
+    try {
+      const result = await runTools(query.slice(7).trim(), approved);
+      if ("approvalRequired" in result) {
+        update({state: "approval", approval: result.approvalRequired.query, provider: result.approvalRequired.provider});
+        return;
+      }
+      const sources = result.sources.map(s => ({
+        number: s.number, file_id: s.file ?? 0, chunk_id: s.chunk ?? 0,
+        name: s.title ?? s.path ?? (s.file ? "File #" + s.file : s.tool),
+        path: s.url ?? s.path ?? "", heading: s.tool, page: null, score: 0,
+        text: [s.url, s.text ?? s.content ?? JSON.stringify(s)].filter(Boolean).join(" · "),
+      }));
+      update({state: "done", answer: {...result, sources, basis: "tools"}});
+    } catch (cause) {
+      update({state: "error", error: toBackendError(cause)});
+    }
+  }
+
   async function submitQuery() {
     const query = inputValue.trim();
     if (!query) {
@@ -362,6 +370,7 @@ function App() {
       inputRef.current.focus();
     }
 
+    if (query.startsWith("/tools ")) return toolAnswer(turnId, query);
     try {
       const response = await ask(query, ANSWER_SOURCES, settings.filesOnly, history);
       if (!mountedRef.current) {
@@ -449,6 +458,7 @@ function App() {
   const canSend = inputValue.trim().length > 0;
 
   const composerContextText =
+    inputValue.startsWith("/tools ") ? "Tools · web requires approval" :
     connectionState === "connected"
       ? "Your workspace, connected."
       : connectionState === "connecting"
@@ -507,6 +517,12 @@ function App() {
                 <ChatMessage
                   key={turn.id}
                   turn={turn}
+                  onWebDecision={allow => {
+                    if (allow) void toolAnswer(turn.id, turn.query, turn.approval);
+                    else setTurns(prev => prev.map(t => t.id === turn.id ? {
+                      ...t, state: "error", error: {code: "cancelled", message: "Web search declined."},
+                    } : t));
+                  }}
                   onStreamStep={scrollIfNearBottom}
                   onAskGeneral={() => void askGeneralFor(turn.id)}
                 />
@@ -544,7 +560,7 @@ function App() {
                     <ContextIcon />
                     {composerContextText}
                   </span>
-                  <label
+                  {!inputValue.startsWith("/tools ") && <label
                     className="files-only-toggle"
                     title="On: answers only from your indexed files. Off: when your files do not cover a question, the local model answers from general knowledge."
                   >
@@ -564,7 +580,7 @@ function App() {
                       />
                       <span className="switch-track" />
                     </span>
-                  </label>
+                  </label>}
                   <button
                     type="submit"
                     id="send-button"
@@ -593,9 +609,9 @@ function App() {
         <ActivityPage key={`activity-${workspaceResetKey}`} topbar={topbarShared} />
       )}
 
-      {activePage === "directories" && (
-        <DirectoriesPage
-          key={`directories-${workspaceResetKey}`}
+      {activePage === "indexed-files" && (
+        <IndexedFilesPage
+          key={`indexed-files-${workspaceResetKey}`}
           topbar={topbarShared}
           fileEventVersion={fileEventVersion}
           onNotify={notify}
@@ -623,8 +639,6 @@ function App() {
         <ToolsPage
           key={`tools-${workspaceResetKey}`}
           topbar={topbarShared}
-          onTrackingUpdated={handleTrackingUpdated}
-          onNotify={notify}
         />
       )}
 

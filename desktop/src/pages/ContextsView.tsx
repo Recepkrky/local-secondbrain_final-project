@@ -65,6 +65,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   const [merging, setMerging] = useState<{ id: number; into: number } | null>(null);
   const [acting, setActing] = useState(false);
   const [hintHidden, setHintHidden] = useState(loadContextsHintHidden);
+  const lastRefresh = useRef(refreshKey);
   const openRef = useRef<ListKey[]>([]);
   const unassignedRef = useRef<HTMLElement | null>(null);
   const timer = useRef<number | null>(null);
@@ -113,9 +114,10 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   }, [reload]);
 
   useEffect(() => {
-    if (refreshKey === 0) {
+    if (lastRefresh.current === refreshKey) {
       return;
     }
+    lastRefresh.current = refreshKey;
     let cancelled = false;
     onBusyChange(true);
     refreshContexts()
@@ -365,10 +367,11 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   return (
     <>
       <p className="activity-intro">
-        Core groups what you do into segments (one stretch of related work) and suggests contexts (a project or
-        interest that segments come back to). Confirm, rename, or merge the suggestions; your changes are kept.
+        A segment groups related work, also across a break of up to 45 minutes. Core suggests contexts for
+        projects and interests you come back to, and the local model checks the uncertain ones every hour.
+        You can confirm, rename or merge suggestions; your changes are kept.
         {job?.state === "off" &&
-          " This backend does not record, so it does not build segments; the one that records does."}
+          " The recording backend handles processing."}
         {job?.lastRun && ` Last updated ${clock(job.lastRun)}.`}
       </p>
 

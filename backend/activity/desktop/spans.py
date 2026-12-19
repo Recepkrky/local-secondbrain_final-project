@@ -12,13 +12,13 @@ which the computer cannot tell apart. It ends when input resumes ("resume"), so 
 is lost and the decision is left to whoever reads the history.
 """
 
-import unicodedata
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
 IDLE_SECONDS: float = 300  # no keyboard, mouse or scroll input for this long ends the active span
-MIN_SPAN_SECONDS: float = 3  # shorter spans (alt-tab, passing through a window) are dropped
+MIN_SPAN_SECONDS: float = 0  # keep brief actions
 POLL_SECONDS: float = 1
 SLEEP_GAP_SECONDS: float = 15  # samples this far apart mean the computer slept
 # macOS locks the screen a few seconds before it sleeps; a sleep this soon after a lock
@@ -60,11 +60,11 @@ class Focus:
 
 
 def title_key(title: str | None) -> str | None:
-    # Symbol characters (Unicode "So") are ignored: some apps animate them, like the
+    # Only known spinner characters are ignored: some apps animate them, like the
     # spinner in a terminal's title (◐ ◑ ✳). Sizes like 189×45 use "Sm" and still count.
     if title is None:
         return None
-    return " ".join("".join(c for c in title if unicodedata.category(c) != "So").split())
+    return " ".join(re.sub(r"(?<!\S)[◐◑◒◓✳✻✽✶✢](?!\S)", "", title).split())
 
 
 @dataclass(frozen=True)

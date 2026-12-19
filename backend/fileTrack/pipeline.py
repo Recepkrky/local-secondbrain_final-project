@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import Chunk, File, VirtualFolderFile, Link, initialize_database, session
+from backend.database.main import Chunk, File, LinkRequest, Link, initialize_database, session
 from backend.activity.intake import link_document
 from backend.database.projects import find_project_id
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
@@ -71,7 +71,7 @@ def is_supported_file(
     if any(resolved == folder.resolve() or folder.resolve() in resolved.parents
            for folder in excluded_folders):
         return False
-    return not (ignore is not None and ignore.is_ignored(resolved))
+    return ignore is None or (resolved.is_relative_to(ignore.root) and not ignore.is_ignored(resolved))
 
 
 def disk_path(path: Path) -> Path:
@@ -276,6 +276,7 @@ class FilePipeline:
             # Mark indexed after both indexes are saved.
             with self.sessions.begin() as database:
                 database.get(File, file_id).index_status = "indexed"
+                database.merge(LinkRequest(file_id=file_id, digest=digest))
             return {**info, "file_id": file_id, "chunks": len(chunks), "status": "indexed",
                     "warnings": document.warnings}
 
@@ -413,7 +414,6 @@ class FilePipeline:
 
             with self.sessions.begin() as database:
                 database.execute(delete(Chunk).where(Chunk.file_id == file_id))
-                database.execute(delete(VirtualFolderFile).where(VirtualFolderFile.file_id == file_id))
                 database.execute(delete(Link).where(or_(Link.source_id == file_id, Link.target_id == file_id)))
                 database.execute(delete(File).where(File.id == file_id))
             return {**info, "status": "deleted"}

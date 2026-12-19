@@ -97,6 +97,61 @@ class ServerTests(unittest.TestCase):
         return self.messages()[-1]
 
 
+    def test_index_changes_coalesce_and_recover_without_waiting_for_review(self):
+        from threading import Event
+        from unittest.mock import patch
+        from backend.database.main import File, LinkRequest
+        from backend.server.jobs import USER
+        self.server.jobs.resources = lambda: {"optionalAllowed": True}
+        with self.sessions.begin() as db:
+            db.add(File(id=1, hash="one", path="/a.txt", index_status="indexed"))
+            db.flush()
+            db.add(LinkRequest(file_id=1, digest="one"))
+        entered, release = Event(), Event()
+        versions = []
+        def validate(job, sessions, search, key, version):
+            versions.append(version)
+            entered.set()
+            release.wait(3)
+        with patch("backend.server.main.background.link", validate):
+            self.server._enqueue_links()
+            self.assertTrue(entered.wait(2))
+            for version in ("two", "three", "three"):
+                with self.sessions.begin() as db:
+                    db.get(LinkRequest, 1).digest = version
+                self.server._enqueue_links()
+            release.set()
+            self.assertTrue(self.server._links_pending.wait(2))
+            self.server._enqueue_links()
+            self.server._enqueue_links()
+            # A dependent barrier waits even if the last job has already completed.
+            with self.server.jobs.condition:
+                pending = list(self.server.jobs.active.values())
+            self.server.jobs.submit("barrier", USER, lambda _: None, pending).future.result(3)
+            self.assertEqual(versions, ["one", "three"])
+
+    def test_versioned_link_decisions(self):
+        from backend.database.main import File, Link
+        with self.sessions.begin() as db:
+            db.add_all([File(id=i, hash=str(i), path=f"/{i}.txt", index_status="indexed") for i in (1, 2)])
+            db.flush()
+            db.add(Link(source_id=1, target_id=2, source_hash="1", target_hash="2", decision="suggested"))
+        listing = {"id": 1, "method": "links.list"}
+        [row] = self.call(listing)["result"]["links"]
+        self.assertTrue(row["current"])
+        params = dict(source=1, target=2, versions=row["versions"], decision="rejected")
+        decide = {"id": 2, "method": "links.decide", "params": params}
+        with self.sessions.begin() as db:
+            db.get(File, 2).hash = "new"
+        self.assertEqual(self.call(listing)["result"]["links"], [])
+        self.assertEqual(self.call(decide)["error"]["code"], "invalid_params")
+        with self.sessions.begin() as db:
+            db.get(Link, (1, 2)).target_hash = "new"
+        self.assertEqual(self.call(decide)["error"]["code"], "invalid_params")
+        params["versions"] = ["1", "new"]
+        self.assertEqual(self.call(decide)["result"]["decision"], "rejected")
+        self.assertEqual(self.call(listing)["result"]["links"][0]["decision"], "rejected")
+
     def test_contexts_are_listed_built_and_edited(self) -> None:
         listing = self.call({"id": 1, "method": "contexts.list"})["result"]
         self.assertEqual(listing, {"contexts": [], "unassigned": {"segments": 0, "seconds": 0}, "job": {"state": "off"}})

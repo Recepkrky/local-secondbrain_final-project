@@ -22,9 +22,8 @@ Each finished span is printed:
 
 - The window in front is sampled once a second (`POLL_SECONDS`).
 - Another app ends the span (`switch`); another title or document in the same app
-  ends it too (`title_change`). A title that changes within the first 3 seconds is
-  still settling (a page loading) and replaces the title instead.
-- Symbol characters are ignored when titles are compared, because some apps animate
+  ends it too (`title_change`).
+- Only standalone spinner symbols are ignored when titles are compared, because some apps animate
   them (the spinner in Claude Code's terminal title: ◐ ◑ ✳). The first title is kept.
   Other changes still count: a resized terminal (`189×14` → `189×45`) or a new unread
   count (`Inbox (6.163)` → `Inbox (6.164)`) starts a new span.
@@ -32,7 +31,7 @@ Each finished span is printed:
   Safari, a sheet, a popover) continues the span, which keeps its title; if the span
   started untitled, the first window with a title gives it one. On macOS the app's main
   window title is tried first when the focused window has none.
-- Spans shorter than 3 seconds (`MIN_SPAN_SECONDS`) are dropped: alt-tab, passing through.
+- Brief spans are kept by default.
 - No keyboard, mouse or scroll input for 5 minutes (`IDLE_SECONDS` = 300) ends the
   span at the last input (`idle`), and an **idle span** (`kind: "idle"`) starts there for
   the same window. Without input the computer cannot tell reading from being away, so
@@ -103,8 +102,7 @@ python -m backend.activity.desktop.media    # prints each announcement and each 
   the server reads stdin on a thread and pumps the run loop on the main thread.
 - A new track ends the span (`track_change`); pause, stop and quitting the player end it
   (`pause`, `stop`, `quit`; a quit is noticed within a second). The same track announced
-  again (seeking) continues it. Plays shorter than 3 seconds (`MIN_MEDIA_SECONDS`) are
-  skipped tracks and are dropped. Paused time is not counted.
+  again (seeking) continues it. Short plays are retained. Paused time is not counted.
 - A sleep ends it at the last moment before (`sleep`); after waking, a track still
   announced as playing starts a new span, and the next announcement corrects it.
 - When a track starts, the server also sends `media.playing` right away and `media.now`

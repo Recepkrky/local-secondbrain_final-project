@@ -27,13 +27,17 @@ Set these environment variables **before the first call**:
 | `SECOND_BRAIN_MODEL_PATH` | GGUF path above |
 | `SECOND_BRAIN_N_CTX` | `4096` |
 | `SECOND_BRAIN_N_THREADS` | `4` |
-| `SECOND_BRAIN_GPU_LAYERS` | `-1` (all; `0` = CPU only) |
+| `SECOND_BRAIN_GPU_LAYERS` | `-1` (all; `0` = CPU only; a failed GPU load falls back to the CPU) |
 
 Download/reuse commands are in the root README. All model files are ignored by Git.
 `backend/models/laya/` is reserved for the downloaded router model; its repository
-is not imported or executed. Segments and contexts are built without an LLM, in
-`backend/context`; ModernBERT (`classifier.py`) is kept for the evaluation in `main_plan.md`
-section 5 and is not on that path.
+is not imported or executed. Segments and contexts are built by rules and BGE embeddings in
+`backend/context`; hourly, the local model checks the least certain context decisions
+(`backend/context/review.py`). ModernBERT stays in the evaluation path (`main_plan.md` section 5).
+`tools.py` handles bounded read-only tool calls and validates structured responses
+(`generate_response(..., json_schema=...)` constrains the reply to that JSON shape).
+`background.py` validates file links and drafts opt-in local recaps.
+See [scheduling and permissions](../server/README.md).
 
 ### Model choice (18 Dec 2026)
 

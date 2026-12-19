@@ -142,7 +142,7 @@ Siteye özel alanlar artık ortak kaydın `data` alanındadır.
 
 - Watched time comes from the player: seeking, skipped stretches and ads are not counted.
 - A viewing is sent when you leave the video (another video, another page, closing the tab)
-  or it ends, if at least 30 seconds were watched. Hiding the tab sends what was watched so
+  or it ends, if playback was measured. Hiding the tab sends what was watched so
   far; watching on updates the same item.
 - Watching the same video again, later or by replaying it after it ended, is a new viewing
   and adds a new item. Items of the same video share its `videoId`, so repeated viewings
@@ -154,13 +154,12 @@ Manual test:
 
 1. Reload the extension in `chrome://extensions`, then reload a YouTube tab.
 2. Open a video. The console shows
-   `[Second Brain][YouTube] Watch tracking loaded (videos watched for 30 s or more).`
+   `[Second Brain][YouTube] Watch tracking loaded.`
 3. Watch for more than 30 seconds (an ad or a seek does not count), then open another video.
    The console shows `[Second Brain][YouTube] Video watched` with the record.
 4. With the receiver running, `browser.recent {"limit": 5}` in the backend client lists it
    (`type: "video_watched"`).
 5. Watch the same video again for more than 30 seconds and leave it: a second record with
    the same `videoId` and a new `sessionId` appears; the first one is unchanged.
-6. Watching less than 30 seconds, home page previews, and a disabled YouTube adapter
+6. Brief views also count. Home page previews and a disabled YouTube adapter
    send nothing.
-

@@ -14,23 +14,26 @@ import sys
 import tempfile
 import traceback
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import BoundedSemaphore, Event, Lock, Thread
 from typing import Any, TextIO
 
 from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from backend.activity.desktop.tracker import ActivityTracker, load_source
 from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player_info
 from backend.activity.desktop.spans import FocusSpan
 from backend.context import queries as context_queries
 from backend.context.job import ContextJob
+from backend.server.jobs import Queue, Schedule, USER, LINK
+from backend.database.main import Link, LinkRequest, RuntimeState, Recap
+from backend.AI import background, tools
 from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
 from backend.server.history import (
-    record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
+    local_time, record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
 )
 
 PROTOCOL_VERSION: int = 1
@@ -415,11 +418,27 @@ class Server:
         self.media: Media | None = None
         self.contexts: ContextJob | None = None  # segments and contexts (backend/context), only where recording
         self.stopped: Event = Event()
+        self.jobs = Queue()
+        self.link_search = None
+        self._automatic = None
+        self._stop_automatic = Event()
+        self._schedule = None
+        self._attempted = {}
+        self._ignore_lock = Lock()
+        self._links_pending = Event()
 
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
             "search": self.search,
             "ask": self.ask,
+            "tools.run": self.tool_request,
+            "jobs.status": lambda _: self.jobs.status(),
+            "jobs.cancel": lambda p: {"cancelled": self.jobs.cancel(p.get("id"))},
+            "links.list": self.links,
+            "links.decide": self.decide_link,
+            "links.passages": self.link_passages,
+            "assistance.get": self.assistance,
+            "assistance.set": self.set_assistance,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
             "media.now": self.media_now,
@@ -458,8 +477,126 @@ class Server:
             self.receiver.start()
         if self.contexts is not None:
             self.contexts.start()
+            self._schedule = Schedule(self.sessions, self.jobs, self.contexts.review,
+                                      lambda job: background.assist(job, self.sessions))
+            self._links_pending.set()
+            self._automatic = Thread(target=self._tick, daemon=True, name="opportunities")
+            self._automatic.start()
         self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
 
+
+    def _tick(self):
+        while not self._stop_automatic.wait(1):
+            try:
+                self._schedule.tick()
+                if (self.link_search and self.watcher and self.watcher.state == "running"
+                        and self._links_pending.is_set()):
+                    self._links_pending.clear()
+                    self._enqueue_links()
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
+
+    def _enqueue_links(self):
+        with self.sessions() as db:
+            pending = dict(db.execute(select(LinkRequest.file_id, LinkRequest.digest)).all())
+        for file_id, digest in pending.items():
+            if self._attempted.get(file_id) == digest:
+                continue
+            def validate(job, key=file_id, version=digest):
+                with self.sessions() as db:
+                    request = db.get(LinkRequest, key)
+                    if not request or request.digest != version:
+                        return
+                return background.link(job, self.sessions, self.link_search, key, version)
+
+            queued = self.jobs.submit(f"link-{file_id}", LINK, validate)
+            if queued.work is validate:
+                # Cancellation or failure suppresses retries for this version until restart.
+                self._attempted[file_id] = digest
+            else:
+                # A newer version arrived during an older job. Retry once it releases the key.
+                queued.future.add_done_callback(lambda _: self._links_pending.set())
+
+    def links(self, params):
+        source, target = aliased(File), aliased(File)
+        current = ((source.hash == Link.source_hash) & (target.hash == Link.target_hash)
+                   & (source.index_status == "indexed") & (target.index_status == "indexed"))
+        query = (select(Link, source.path, target.path, current.label("current"))
+                 .join(source, source.id == Link.source_id).join(target, target.id == Link.target_id)
+                 .where((Link.decision != "suggested") | current)
+                 .order_by((Link.decision == "suggested").desc(), Link.source_id, Link.target_id).limit(200))
+        with self.sessions() as db:
+            return {"links": [dict(source=row.source_id, target=row.target_id, decision=row.decision,
+                                   paths=[a, b], current=bool(fresh), explanation=row.explanation,
+                                   versions=[row.source_hash, row.target_hash],
+                                   chunks=[row.source_chunk, row.target_chunk])
+                              for row, a, b, fresh in db.execute(query)]}
+
+    def _requested_link(self, db, params):
+        edge = db.get(Link, (self._id_param(params, "source"), self._id_param(params, "target")))
+        if not edge:
+            raise RequestError("invalid_params", "Unknown relationship")
+        if params.get("versions") != [edge.source_hash, edge.target_hash]:
+            raise RequestError("invalid_params", "The link proposal changed. Refresh the file list.")
+        return edge
+
+    def link_passages(self, params):
+        if self.search_engine is None:
+            raise RequestError("unavailable", "Passage retrieval is unavailable")
+        with self._search_lock, self.sessions() as db:
+            edge = self._requested_link(db, params)
+            passages, cache = [], {}
+            for key, version, chunk_id in ((edge.source_id, edge.source_hash, edge.source_chunk),
+                                           (edge.target_id, edge.target_hash, edge.target_chunk)):
+                file = db.get(File, key)
+                chunk = db.get(Chunk, chunk_id) if chunk_id is not None else None
+                if (not file or file.index_status != "indexed" or file.hash != version
+                        or not chunk or chunk.file_id != key):
+                    raise RequestError("unavailable", "The original indexed version is unavailable.")
+                text = self.search_engine._read_chunk(file, chunk, cache)
+                if not text:
+                    raise RequestError("unavailable", "File changed or unavailable. Refresh the list.")
+                passages.append(text[:640])
+            return {"passages": passages}
+
+    def decide_link(self, params):
+        choice = params.get("decision")
+        if choice not in ("accepted", "rejected"):
+            raise RequestError("invalid_params", "Choose accepted or rejected")
+        with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            edge = self._requested_link(db, params)
+            if edge.decision == "suggested":
+                for key, version in ((edge.source_id, edge.source_hash), (edge.target_id, edge.target_hash)):
+                    file = db.get(File, key)
+                    if not file or file.index_status != "indexed" or file.hash != version:
+                        raise RequestError("invalid_params", "File changed. Refresh the file list.")
+            edge.decision = choice
+        return {"decision": choice}
+
+    def assistance(self, params):
+        with self.sessions() as db:
+            return dict(enabled=background.enabled(db), drafts=[
+                dict(id=r.id, createdAt=local_time(r.created_at), text=r.text, sources=r.sources)
+                for r in db.scalars(select(Recap).order_by(Recap.id.desc()).limit(10))])
+
+    def set_assistance(self, params):
+        if type(params.get("enabled")) is not bool:
+            raise RequestError("invalid_params", "Provide enabled as a boolean")
+        with self.sessions.begin() as db:
+            db.merge(RuntimeState(key="recaps", value=params["enabled"]))
+        return self.assistance({})
+
+    def tool_request(self, params, job):
+        question = params.get("query")
+        approved = params.get("approvedWebQuery")
+        if (not isinstance(question, str) or not question.strip() or len(question) > 1200
+                or approved is not None and (not isinstance(approved, str) or len(approved) > 300)):
+            raise RequestError("invalid_params", "Supply a question and optional exact approved web query")
+        def retrieve(query, count):
+            with self._search_lock:
+                return self.search_engine.search(query, count, "chunks")
+        return tools.run(job, question, retrieve, self.status, self.recent_files, approved)
 
     def serve(self, stdin: TextIO) -> None:
         """Answer requests until "shutdown" or the end of stdin (the app closed it).
@@ -497,11 +634,15 @@ class Server:
             if self._closed:
                 return
             self._closed = True
-        if self.contexts is not None:  # no new run starts while the rest shuts down
+        self._stop_automatic.set()
+        if self._automatic is not None:
+            self._automatic.join()
+        if self.contexts is not None:
             self.contexts.stop()
         # Finish running requests, then stop the threads; the last spans and file
         # results are still recorded and sent.
         self._executor.shutdown(wait=True)
+        self.jobs.close()
         if self.tracking is not None:
             self.tracking.stop()
         if self.media is not None:
@@ -530,15 +671,36 @@ class Server:
         if handler is None:
             self.output.error(request_id, "unknown_method", f"unknown method: {method}")
             return None
+        if method in {"jobs.cancel", "jobs.status"}:
+            self.output.result(request_id, handler(params))
+            done = Future()
+            done.set_result(None)
+            return done
         if self._closed or not self._slots.acquire(blocking=False):
             self.output.error(request_id, "busy", "too many requests are waiting; try again")
             return None
+        if method in ("ask", "tools.run", "contexts.refresh"):
+            key = "review" if method == "contexts.refresh" else f"{method}-{request_id}"
+            def work(job):
+                return handler(params, job)
+            queued = self.jobs.submit(key, USER, work)
+            # Don't occupy both RPC workers waiting for the serial inference worker.
+            sent = Future()
+            def respond(future):
+                self._run(request_id, lambda _: future.result(), params)
+                sent.set_result(None)
+            queued.future.add_done_callback(respond)
+            return sent
         return self._executor.submit(self._run, request_id, handler, params)
 
 
     def _run(self, request_id: Any, handler: Callable[[dict[str, Any]], Any], params: dict[str, Any]) -> None:
         try:
             self.output.result(request_id, handler(params))
+        except CancelledError:
+            self.output.error(request_id, "cancelled", "Job cancelled")
+        except FileNotFoundError as error:
+            self.output.error(request_id, "unavailable", str(error))
         except RequestError as error:
             self.output.error(request_id, error.code, str(error))
         except Exception as error:
@@ -594,7 +756,7 @@ class Server:
         }
 
 
-    def ask(self, params: dict[str, Any]) -> dict[str, Any]:
+    def ask(self, params: dict[str, Any], job=None) -> dict[str, Any]:
         # An answer from the indexed files by the local LLM, with its numbered sources (RAG).
         # files_only=false lets the model answer from general knowledge when the files do not.
         # history (earlier {question, answer} pairs) lets a follow-up refer back to them.
@@ -619,9 +781,13 @@ class Server:
         from backend.AI import llm, rag
 
         def generate(messages: list[dict[str, str]]) -> str:
+            if job:
+                job.check("Generating answer")
             return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS)
 
         def generate_from_files(messages: list[dict[str, str]]) -> str:
+            if job:
+                job.check("Generating answer")
             return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS,
                                          temperature=rag.ANSWER_TEMPERATURE)
 
@@ -706,11 +872,11 @@ class Server:
                           self._id_param(params, "contextId", required=False))
 
 
-    def refresh_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
+    def refresh_contexts(self, params: dict[str, Any], job) -> dict[str, Any]:
         if self.contexts is None:
             raise RequestError("unavailable", self.recording_elsewhere
                                or "segments are built only by the backend that records (it is not recording)")
-        return self.contexts.run_now()
+        return self.contexts.run_now(job)
 
 
     def on_contexts_updated(self, result: dict[str, Any]) -> None:
@@ -794,7 +960,7 @@ class Server:
             "path": str(folder / COREIGNORE_NAME),
             "exists": exists,
             "content": content,
-            "gitignore": {"path": str(gitignore), "exists": gitignore.is_file()},
+            "gitignore": {"path": str(gitignore), "exists": gitignore.is_file() and not gitignore.is_symlink()},
             "defaults": sorted(EXCLUDED_NAMES),
         }
 
@@ -805,14 +971,20 @@ class Server:
 
         folder: Path = self._require_watcher().folder
         coreignore: Path = folder / COREIGNORE_NAME
-        if coreignore.is_dir():
-            raise RequestError("invalid_params", f"{COREIGNORE_NAME} is a directory")
+        if coreignore.is_dir() or coreignore.is_symlink():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
         exists: bool = coreignore.is_file()
         content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
         return self._ignore_payload(folder, content, exists)
 
 
     def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        with self._ignore_lock:
+            if "previous" in params and self.get_ignore({})["content"] != params["previous"]:
+                raise RequestError("invalid_params", "Ignore rules changed on disk. Copy your edits and reload the rules.")
+            return self._save_ignore(params)
+
+    def _save_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
         """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
         from backend.fileTrack.ignore import COREIGNORE_NAME
 
@@ -824,8 +996,8 @@ class Server:
         folder: Path = watcher.folder
         folder.mkdir(parents=True, exist_ok=True)
         coreignore: Path = folder / COREIGNORE_NAME
-        if coreignore.is_dir():
-            raise RequestError("invalid_params", f"{COREIGNORE_NAME} is a directory")
+        if coreignore.is_dir() or coreignore.is_symlink():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
 
         normalized: str = content.replace("\r\n", "\n").replace("\r", "\n")
         if normalized == "":
@@ -834,7 +1006,12 @@ class Server:
             saved: str = ""
         else:
             saved = normalized if normalized.endswith("\n") else normalized + "\n"
-            coreignore.write_text(saved, encoding="utf-8")
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
+                stream.write(saved)
+            try:
+                os.replace(stream.name, coreignore)
+            finally:
+                Path(stream.name).unlink(missing_ok=True)
 
         watcher.handler.pipeline.set_watch_root(folder)
         removed, queued = watcher.handler.reconcile(folder, queue_new=True)
@@ -871,13 +1048,19 @@ class Server:
 
     def on_browser_capture(self, result: dict[str, Any]) -> None:
         # A page or video the extension sent (the receiver's thread): the app refreshes its lists.
+        if self.contexts:
+            self.contexts.trigger()
         self.output.event("browser.capture", {key: result.get(key) for key in ("resourceId", "updated")})
 
 
     def on_file_result(self, info: dict[str, Any]) -> None:
         try:
+            if info.get("status") == "indexed":
+                self._links_pending.set()
             event: dict[str, Any] | None = record_file_event(self.sessions, info)
             if event is not None:
+                if self.contexts:
+                    self.contexts.trigger()
                 self.output.event("file.event", {**event, "name": info.get("name"), "chunks": info.get("chunks")})
         except Exception:
             # Never break the watcher's batch over one result.
@@ -887,6 +1070,8 @@ class Server:
     def on_span(self, span: FocusSpan) -> None:
         try:
             self.output.event("activity.span", record_span(self.sessions, span))
+            if self.contexts:
+                self.contexts.trigger()
         except Exception:
             traceback.print_exc(file=sys.stderr)
 
@@ -967,6 +1152,7 @@ def main() -> None:
             pipeline: FilePipeline = FilePipeline(
                 EmbeddingStore(args.index_dir, model), sessions, watch_root=watch_folder,
             )
+            server.link_search = SearchEngine(EmbeddingStore(args.index_dir, model), sessions)
             server.watcher = Watcher(watch_folder, pipeline, server.on_file_result)
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)

@@ -21,7 +21,8 @@ from backend.database.main import (
 )
 
 from .flow import (
-    MIN_SEGMENT_SECONDS, SESSION_GAP, ContextView, Decision, Draft, decide, groups_to_open, sessions_of, threads,
+    MIN_SEGMENT_SECONDS, SESSION_GAP, TRUSTED, ContextView, Decision, Draft, decide, groups_to_open, sessions_of, threads,
+    trusted, verdict,
 )
 from .items import TERMINALS, Rows, build_items, generic_terminal_titles, utc
 
@@ -93,17 +94,21 @@ def _load(db: Session, now: datetime, model_name: str) -> dict[str, Any]:
 
     contexts = {context_id: ContextView(context_id) for context_id in
                 db.scalars(select(Context.id).where(Context.status != "archived"))}
-    stable = db.execute(select(Segment.context_id, Segment.centroid, Segment.active_seconds, Segment.anchor)
+    stable = db.execute(select(Segment.context_id, Segment.centroid, Segment.active_seconds, Segment.anchor,
+                               Segment.assignment_method, Segment.decisions)
                         .where(Segment.context_id.is_not(None), Segment.status != "active",
-                               Segment.embedding_model == model_name))
-    for context_id, blob, seconds, anchor in stable:
-        if context_id in contexts:
+                               Segment.embedding_model == model_name,
+                               Segment.assignment_method.in_(TRUSTED | {"similarity"})))
+    for context_id, blob, seconds, anchor, method, decisions in stable:
+        if context_id in contexts and trusted(method, decisions):
             contexts[context_id].add(from_blob(blob), seconds or 0.0, anchor, (seconds or 0.0) < MIN_SEGMENT_SECONDS)
-    waiting = list(db.execute(
-        select(Segment.id, Segment.centroid, Segment.active_seconds, Segment.anchor, Segment.title, Segment.started_at)
+    # Unassigned closed segments are looked at again, except those the local model found no context for.
+    waiting = [row for row in db.execute(
+        select(Segment.id, Segment.centroid, Segment.active_seconds, Segment.anchor, Segment.title, Segment.started_at,
+               Segment.decisions)
         .where(Segment.context_id.is_(None), Segment.assignment_method.is_(None), Segment.status == "closed",
                Segment.centroid.is_not(None), Segment.embedding_model == model_name)
-        .order_by(Segment.started_at)))
+        .order_by(Segment.started_at)) if verdict(row.decisions) != "none"]
     previous = {row.id: row for row in db.execute(
         select(Segment.id, Segment.context_id, Segment.assignment_method, Segment.assignment_reason)
         .where(Segment.id.in_(active)))} if active else {}
@@ -184,7 +189,7 @@ def run(sessions: sessionmaker[Session], encode: Encode, model_name: str, *, now
                     decision = Decision(before.context_id, before.assignment_method, before.assignment_reason or "")
             if decision.create:
                 decision.context_id = open_context(draft.anchor, draft.title)
-            if decision.context_id is not None:
+            if decision.context_id is not None and decision.method in TRUSTED:
                 contexts[decision.context_id].add(draft.centroid, draft.seconds, draft.anchor, draft.short)
             decisions.append(decision)
 
@@ -198,7 +203,8 @@ def run(sessions: sessionmaker[Session], encode: Encode, model_name: str, *, now
                     decision = decide(draft.centroid, draft.anchor, draft.seconds, list(contexts.values()), False)
                     if decision.context_id is not None:
                         decisions[index] = decision
-                        contexts[decision.context_id].add(draft.centroid, draft.seconds, draft.anchor, draft.short)
+                        if decision.method in TRUSTED:
+                            contexts[decision.context_id].add(draft.centroid, draft.seconds, draft.anchor, draft.short)
             for row in waiting:
                 if row.id in reconsidered:
                     continue
@@ -206,8 +212,9 @@ def run(sessions: sessionmaker[Session], encode: Encode, model_name: str, *, now
                 decision = decide(centroid, row.anchor, row.active_seconds, list(contexts.values()), False)
                 if decision.context_id is not None:
                     reconsidered[row.id] = decision
-                    contexts[decision.context_id].add(centroid, row.active_seconds, row.anchor,
-                                                      row.active_seconds < MIN_SEGMENT_SECONDS)
+                    if decision.method in TRUSTED:
+                        contexts[decision.context_id].add(centroid, row.active_seconds, row.anchor,
+                                                          row.active_seconds < MIN_SEGMENT_SECONDS)
 
         look_again()
         # Unassigned segments that resemble each other open a context together.

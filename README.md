@@ -1,10 +1,6 @@
-# Local Second Brain
+# Core
 
-Local file indexing with BGE (on ONNX Runtime), SQLite and FAISS; a Chrome extension
-whose website captures go to a local Python HTTP receiver when its URL is configured;
-active-window and media tracking on macOS; experimental activity classification; and a
-Tauri desktop app that runs the Python backend over stdin/stdout. The desktop UI is still
-a simple status screen.
+Core indexes local files with ONNX BGE, FAISS and SQLite. The Tauri workspace includes chat with numbered sources, Indexed files, activity and context review. The Python child also receives browser captures over loopback HTTP and records supported macOS window and media spans. Linux AT-SPI remains a separate collector.
 
 ## Backend setup
 
@@ -158,13 +154,10 @@ npm ci
 npm run tauri dev
 ```
 
-Click **Get backend status** to exercise React → Rust → Python → React. Rust and
-Tauri's native platform prerequisites must be installed. The interpreter defaults
-to `backend/venv/bin/python`; set `SECOND_BRAIN_PYTHON` to override it.
-
-The IPC entry point is `backend.server.desktop`. Browser HTTP delivery stays
-on `backend.server.http`, and file watching stays on `backend.fileTrack.main`; run those
-separately when collecting data. [Desktop setup and protocol](desktop/README.md).
+Install Rust and the native Tauri prerequisites first. Set `SECOND_BRAIN_PYTHON` to override the interpreter.
+`backend.server.main` runs the watcher, browser receiver and processing jobs together.
+Run just one watcher per index. See [desktop setup](desktop/README.md) and the
+[backend protocol and processing rules](backend/server/README.md).
 
 ## Local AI
 
@@ -185,10 +178,11 @@ answer = generate_response([
 print(answer)
 ```
 
-Defaults: `n_ctx=4096`, `n_threads=4`, every layer on the GPU (`n_gpu_layers=-1`). Set
-`SECOND_BRAIN_MODEL_PATH` before the first call to use another local GGUF;
-`SECOND_BRAIN_N_CTX`, `SECOND_BRAIN_N_THREADS` and `SECOND_BRAIN_GPU_LAYERS` (`0` = CPU only)
-override the other defaults. Why this model: `backend/AI/README.md`.
+Defaults: `n_ctx=4096`, `n_threads=4`, every layer on the GPU (`n_gpu_layers=-1`); if the GPU
+cannot load the model, the CPU takes it. Set `SECOND_BRAIN_MODEL_PATH` before the first call to
+use another local GGUF; `SECOND_BRAIN_N_CTX`, `SECOND_BRAIN_N_THREADS` and
+`SECOND_BRAIN_GPU_LAYERS` (`0` = CPU only) override the other defaults. Why this model:
+`backend/AI/README.md`.
 One model instance is reused per process, with serialized inference. Nothing is
 downloaded automatically by this module. CPU wheels are available if a source
 build is unsuitable:
@@ -197,14 +191,15 @@ build is unsuitable:
 python -m pip install 'llama-cpp-python>=0.3.36,<0.4' --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
 ```
 
-Laya is downloaded only; no router is implemented. Segments and contexts are built by
-`backend/context` inside the recording backend (rules + embeddings, no LLM), and chat answers
-from the files with RAG (`backend/AI/rag.py`).
+Laya is optional and unused. The main assignment path uses BGE, with selective
+local LLM correction at review time. File chat uses RAG. Start a question with
+`/tools ` to allow the model to request read-only tools.
 
 ## Schema and physical projects
 
-Virtual grouping uses `VirtualFolder` / `VirtualFolderFile` (`virtualfolders` /
-`virtualfolderfiles`). Existing folder tables are renamed without dropping rows.
+On SQLite upgrades Core backs up the database before removing obsolete folder
+metadata. To recover, stop all writers and restore the matching `.before-v4-*.db`
+snapshot to a separate path for inspection. Backups may contain private history.
 `Project` represents a real directory and `File.project_id` preserves membership:
 
 ```python
@@ -234,18 +229,15 @@ with Recep's code and the metadata-only retrieval design.
 
 ## Experimental activity classification
 
-Collectors save observations in their own tables (`desktop_activities`, `file_events`,
-`browser_captures`); run the single classifier worker separately:
+To evaluate the current BGE assignment parameters against the small labeled
+calibration set, run `python -m backend.tests.evaluate_segments` using a locally
+installed model. These scores are provisional and need held-out evaluation.
+
+ModernBERT is a separate experiment. Use its fixture mode to avoid modifying
+live assignments.
 
 ```bash
-backend/.venv/bin/python -m backend.activity.main
-backend/.venv/bin/python -m backend.activity.main --test-file backend/activity/examples/classification.json
+python -m backend.activity.main --test-file backend/activity/examples/classification.json
 ```
 
-The experimental ModernBERT INT8 ONNX classifier uses context names/descriptions,
-not the generative LLM. Weak/ambiguous activities remain unassigned, with the reason
-(`below_threshold`, `ambiguous`, `no_candidates`). Test mode prints scores and evaluation
-without writing user history. Setup, thresholds and future work:
-[activity classification](md_files/09_ACTIVITY_CLASSIFICATION.md).
-
-Note: the gemini roadmap name is now main_plan.md and the other md files that has been generated AI will remain in md_files folder.
+See [the roadmap](main_plan.md) for remaining work. Files under `md_files/` are historical.

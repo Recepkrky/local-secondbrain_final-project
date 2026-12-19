@@ -63,25 +63,6 @@ class Chunk(Base):
     end_char: Mapped[int | None] = mapped_column(nullable=True)
 
 
-class VirtualFolder(Base):
-    __tablename__: str = "virtualfolders"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(alchemy.String)
-
-
-class VirtualFolderFile(Base):
-    __tablename__: str = "virtualfolderfiles"
-
-    folder_id: Mapped[int] = mapped_column(
-        alchemy.ForeignKey("virtualfolders.id"), primary_key=True
-    )
-    file_id: Mapped[int] = mapped_column(
-        alchemy.ForeignKey("files.id"), primary_key=True
-    )
-        
-
-
 class Link(Base):
     __tablename__: str = "links"
 
@@ -91,6 +72,60 @@ class Link(Base):
     target_id: Mapped[int] = mapped_column(
         alchemy.ForeignKey("files.id"), primary_key=True
     )
+
+
+    # Pre-existing edges count as explicit decisions.
+    decision: Mapped[str] = mapped_column(default="accepted", server_default="accepted")
+    explanation: Mapped[str | None]
+    source_hash: Mapped[str | None]
+    target_hash: Mapped[str | None]
+    source_chunk: Mapped[int | None]
+    target_chunk: Mapped[int | None]
+
+
+class LinkRequest(Base):
+    __tablename__ = "link_requests"
+    file_id: Mapped[int] = mapped_column(alchemy.ForeignKey("files.id", ondelete="CASCADE"), primary_key=True)
+    digest: Mapped[str]
+
+
+class RuntimeState(Base):
+    __tablename__ = "runtime_state"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[Any] = mapped_column(alchemy.JSON)
+
+
+class Recap(Base):
+    __tablename__ = "recaps"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    text: Mapped[str]
+    sources: Mapped[list] = mapped_column(alchemy.JSON)
+
+
+class Description(Base):
+    __tablename__ = "descriptions"
+    key: Mapped[str] = mapped_column(primary_key=True)
+    text: Mapped[str]
+    vector: Mapped[bytes]
+
+
+class Evidence(Base):
+    """One consolidated observation, with all original source row references."""
+    __tablename__ = "evidence"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    segment_id: Mapped[int] = mapped_column(alchemy.ForeignKey("segments.id"), index=True)
+    description: Mapped[str] = mapped_column(alchemy.ForeignKey("descriptions.key"))
+    refs: Mapped[list] = mapped_column(alchemy.JSON)
+    resources: Mapped[list] = mapped_column(alchemy.JSON)
+    identity: Mapped[str]
+    started: Mapped[datetime]
+    ended: Mapped[datetime]
+    seconds: Mapped[float]
+    scores: Mapped[list] = mapped_column(alchemy.JSON)
+    weak: Mapped[bool] = mapped_column(default=False)
+    dirty: Mapped[bool] = mapped_column(default=True, index=True)
 
 
 class BrowserResource(Base):
@@ -136,7 +171,7 @@ class Context(Base):
 
 
 class Segment(Base):
-    """One thread of related activity inside a session. Desktop activities, browser captures, and file
+    """One thread of related activity, possibly interrupted and resumed. Desktop activities, browser captures, and file
     events point to their segment and take their context through it; a segment without a context is
     unassigned and is reconsidered on later runs."""
     __tablename__ = "segments"
@@ -155,7 +190,7 @@ class Segment(Base):
     # 'active' while its session is still open (the segment may still change), 'closed' afterwards.
     status: Mapped[str] = mapped_column(default="active", server_default="active")
     title: Mapped[str | None] = mapped_column(nullable=True)
-    # The project folder, repository, document, or playlist that rules the segment, e.g. "folder:core".
+    # A representative resource reference used for display, e.g. "folder:core".
     anchor: Mapped[str | None] = mapped_column(nullable=True, index=True)
     active_seconds: Mapped[float] = mapped_column(default=0.0, server_default="0")
     # Unit-length float32 embedding centroid of the segment's items, and the model that produced it.

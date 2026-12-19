@@ -37,12 +37,97 @@ browser extension's captures): the first one takes a lock, and a second one, say
 off (`status` shows `"state": "off"` and the reason) but still searches, answers and shows the
 recorded history. Two recorders used to write every window span twice.
 
+## Segments and contexts
+
 The recording server also groups the recorded activity into **segments** (one stretch of related
-work inside a session) and **contexts** (a project or interest segments come back to), with
-`backend/context` (design: `main_plan.md` section 6). It runs at start, every 5 minutes, and on
-`contexts.refresh`; a run takes well under a second on a few days of history. Contexts it opens
-are `provisional` until the user confirms them; the user's renames, merges, and moves are never
-undone by later runs.
+work) and **contexts** (a project or interest segments come back to), with `backend/context`
+(design: `main_plan.md` section 6). The pipeline runs at start, every 5 minutes, and on
+`contexts.refresh`; a run takes well under a second on a few days of history and uses no LLM.
+Contexts it opens are `provisional` until the user confirms them; the user's renames, merges, and
+moves are never undone by later runs.
+
+- **Clean** (`items.py`). Core's own window, system and player windows, idle spans, titles that
+  say nothing ("New Tab") and window switches under 5 s are noise (`assignment_reason`
+  `noise: …`) and are not read again. The trackers keep every span, so the originals stay in the
+  source tables. Titles lose notification counts, browser and profile suffixes, terminal spinners
+  and sizes, and page numbers; a browser capture rewrites the window that shows the same page.
+- **Sessions** (`flow.py`). 45 minutes without recorded activity close a session. Work that comes
+  back sooner, after a break away from the computer, continues the same session, so one project
+  stays one segment (on the real history: 16 → 11 segments of the main project).
+- **Segments.** Average-linkage clustering of bge-small embeddings inside a session at 0.60, with
+  +0.10 for pages of one site used back to back. A group seen for less than 60 s joins another
+  only at 0.70, unless they are pages of one site used back to back: the English model rates short
+  titles in the same language alike whatever they mean ("Vodafone: Kişiler" and
+  "kisisel-bellek: python …" score 0.66). A project folder, repository, document or playlist
+  stays in one segment; a shell in the home folder joins the session's project.
+- **Contexts.** A segment's main anchor joins that anchor's context, and a different anchor never
+  joins by similarity; otherwise a centroid similarity of 0.70 that leads the runner-up by 0.03
+  joins that context; a segment of 10 minutes opens one; shorter ones wait and are looked at again
+  on every run. A context's centroid and anchors come only from the segments that define it (the
+  anchor rule, the segment that opened it, the user's moves): a segment that joined by similarity
+  is shown in the context but does not pull it towards itself, so one wrong join does not make the
+  next ones easier.
+- **Local model check** (`review.py`; hourly through the queue below, and on `contexts.refresh`).
+  Up to six closed segments per run, each one once, largest first: those that joined a context by
+  similarity with a score under 0.85, and unassigned ones that score at least 0.50 against some
+  context. Gemma gets up to five titles of the segment and of the three closest contexts and
+  answers with one of them or none (structured JSON). It can take a segment out of its context
+  (the pipeline then leaves it unassigned) or confirm it; it can move a segment only into the
+  context the embeddings also rank first, since on the real history the small model often picked
+  a wrong one of several. Its verdicts are kept in `segments.decisions` and never shape a context.
+  On a copy of the real history it asked 36 questions (median 2.4 s each); on the labelled
+  scenarios context F rose from 0.89 to 0.92.
+
+## Queue and schedules
+
+The recorder persists its next deadlines in SQLite. The first opportunities are
+one hour after initialization for review and two hours for opt-in assistance.
+Restart preserves phase, skips missed slots and never runs automatic review on
+startup. Delayed ticks coalesce. Duplicate live jobs share a key. An interrupted
+check asks the remaining segments at the next opportunity. In-memory requests do not
+replay. Manual refresh is explicit user work. There are no idle or evidence triggers.
+
+One worker runs generative jobs in this order, with aging to protect waiting work.
+
+1. User chat, explicit review and dependent tools.
+2. Segment correction followed by context assignment.
+3. Index-triggered link validation.
+4. Optional local recap drafts.
+
+Cancellation is cooperative between operations. A running model call finishes
+before another starts. Aging raises effective priority one level per minute, with
+a normal priority turn after aged work. Memory budgets are estimates. Background
+work waits for available RAM above `CORE_RESERVE_MIB` (768) plus a 256 MiB margin,
+the unloaded GGUF size and a context cache estimate (`CORE_KV_KIB_PER_TOKEN`, 128).
+`CORE_MAX_RSS_MIB` (0 disables it) checks projected process RSS. Resident allocations
+include loaded models. The model runs on the GPU when it can (`device`: `unloaded`, `gpu-offload` or
+`cpu`). On a Mac the GPU shares RAM, so the same estimate applies; with an NVIDIA GPU,
+`nvidia-smi` adds its free memory and utilization, and optional work also waits for free VRAM.
+These checks do not impose OS limits.
+
+Index completion stores one pending request per file version. Repeated changes replace
+the request. The recorder retrieves candidates and supporting passages from existing
+FAISS vectors. A proposed link needs exact excerpts from both passages, an explanation
+and current source hashes and chunk IDs. Explicit decisions take precedence. Unfinished
+requests are recoverable on restart. Cancellation or failure suppresses further
+automatic attempts for that file version during the current process. Links reference two file IDs. Browser relationships
+would need typed resource endpoints and capture/version references.
+
+Local recaps are disabled by default. Each enabled opportunity takes the segments worked on in
+the last two hours (their titles and a few source rows), skips a set it has already drafted
+from and duplicate text, and stores an unverified draft with source row references. Recaps never send web
+queries or schedule reminders.
+
+## Watched paths
+
+From the watched root down, load each directory's optional `.gitignore`, then
+`.coreignore`. Later matching lines and deeper files take precedence. Negation
+requires traversable parents. Use `assets/*` and `!assets/keep.png` for an exception,
+or `assets/` to exclude the entire tree from Core while leaving Git unchanged.
+Hidden entries, dependency/cache folders, temporary files and unsupported formats
+remain excluded. Startup and rule changes reconcile SQLite and FAISS. Newly
+excluded files lose their active file, chunk, link and vector entries. Physical
+files and historical events remain. Removing the exclusion queues reindexing.
 
 ## Messages
 
@@ -74,21 +159,34 @@ undone by later runs.
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `files.ignore.get` | — | `folder`, `path` (`<folder>/.coreignore`), `exists`, `content`, `gitignore` (`path`, `exists`), `defaults`; `unavailable` when file watching is off |
-| `files.ignore.set` | `content` (string; empty removes `.coreignore`) | same fields as `files.ignore.get`, plus `removed` (indexed files dropped immediately) and `queued` (newly un-ignored files queued for indexing) |
+| `files.ignore.set` | `content` (empty removes `.coreignore`), optional `previous` to reject conflicting edits | same fields as `files.ignore.get`, plus `removed` (indexed files dropped immediately) and `queued` (newly un-ignored files queued for indexing) |
 | `activity.recent` | `limit` (1–500, default 20) | latest focus spans, newest first |
 | `media.recent` | `limit` (1–500, default 20) | latest media spans (what Spotify or Music played), newest first |
 | `browser.recent` | `limit` (1–500, default 20) | latest pages and items captured by the browser extension, newest first (times in UTC with `Z`, as the extension sends them) |
 | `media.now` | — | `playing`: what plays right now, one entry per player (title, artist, album, `started_at`, `seconds` so far), empty while paused; `media` |
 | `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
 | `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
-| `contexts.list` | — | `contexts` (not archived, most recent first): `id`, `name`, `nameSource` (`anchor` a project folder or repository, `title`, `model`, `user`), `status` (`provisional` or `active`), `segments`, `seconds`, `days`, `firstAt`, `lastAt`, `anchors` (e.g. `folder:core`), `inProgress`; `unassigned` (`segments`, `seconds`: segments of 2 min or more not in a context); `job` (as in `status`) |
+| `contexts.list` | — | `contexts` (not archived, most recent first): `id`, `name`, `nameSource` (`anchor` a project folder or repository, `title`, `model`, `user`), `status` (`provisional` or `active`), `segments`, `seconds`, `days`, `firstAt`, `lastAt`, `anchors` (e.g. `folder:core`), `inProgress`; `unassigned` (`segments`, `seconds`: all segments without a context); `job` (as in `status`) |
 | `contexts.segments` | `contextId`, or `unassigned: true`; `limit` (1–500, default 50) | `segments`, newest first: `id`, `contextId`, `title`, `status` (`active` while its session goes on, then `closed`), `startedAt`, `endedAt`, `seconds`, `anchor`, `assignment` (`method`: `rule`, `similarity`, `new`, `user`; `reason`), `items` (the most used windows, pages, and files: `text`, `label`, `seconds`), `music` |
 | `contexts.rename` | `id`, `name` (1–120 characters) | `{id, name}`; the name is the user's from now on |
 | `contexts.confirm` | `id` | `{id, status: "active"}` |
 | `contexts.merge` | `id`, `into` | `{id, moved}`: the segments of `id` move to `into`, and `id` is removed |
 | `segments.move` | `id`, `contextId` (a context, or `null` for a new context of its own) | `{id, contextId}` |
-| `contexts.refresh` | — | builds segments now: `changed`, and if something changed `segments`, `open`, `assigned`, `unassigned`, `reconsidered`, `contextsOpened`, `contextsRemoved`, `noise`; `unavailable` where this backend does not record |
+| `contexts.refresh` | — | Queued as user work: builds segments now, then the local model checks up to six decisions. Returns `changed`, the run's counts (`segments`, `open`, `assigned`, `unassigned`, `reconsidered`, `contextsOpened`, `contextsRemoved`, `noise`) and `review` (`checked`, `confirmed`, `moved`, `removed`, `unclear`); `unavailable` where this backend does not record |
+| `jobs.status` | — | Active jobs, recent completions, progress, errors and estimated resources |
+| `jobs.cancel` | `id` | `cancelled` records whether cancellation was requested |
+| `links.list` | — | Up to 200 file relationships with paths, versions, chunk IDs, explanation and decision |
+| `links.passages` | `source`, `target`, `versions` | Re-read both supporting passages with source hash checks |
+| `links.decide` | `source`, `target`, `versions`, `decision` | Accept or reject with `accepted` or `rejected` |
+| `assistance.get` / `assistance.set` | — / boolean `enabled` | Preference and latest ten draft recaps with sources |
+| `tools.run` | `query`, optional `approvedWebQuery` | Answer with sources or `approvalRequired` for the exact web query |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
+
+Chat's `/tools ` mode allows up to four read-only calls and a final answer.
+Allowed tools retrieve passages, read status and recent file events, or search a
+configured SearXNG JSON endpoint (`CORE_SEARCH_ENDPOINT`, HTTPS or loopback HTTP).
+Web access requires approval of the exact query. Only the approved query and
+format parameter are sent. There is no MCP, shell execution or application write tool.
 
 `watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
 `tracking` is `{"state": "running" | "paused" | "unavailable" | "stopped" | "off", "warnings": [...]}`,
@@ -199,8 +297,5 @@ focus spans in `desktop_activities` (`type` is `active` or `idle`), media spans 
 `media_spans`. All writes go through `backend/activity/intake.py`, which stores times in UTC;
 the protocol turns them back into local time. The segment builder fills `segments` and
 `contexts` and links every row to its segment (`segment_id`, `context_id`, `assignment_*`); rows
-that say nothing about the work (Core's own window, idle spans, switches under 5 s) are marked
-with an `assignment_reason` starting `noise:` and are not read again. A focus span's `file_id` is the indexed file
-its window showed; a document indexed only after it was opened is linked when it is indexed.
-The stand-alone watcher (`python -m backend.fileTrack.main`) records file events the same
-way; the stand-alone trackers (`activity.desktop.tracker`, `activity.desktop.media`) only print.
+that say nothing about the work are marked with an `assignment_reason` starting `noise:`. Stand-alone watcher events persist too.
+Stand-alone trackers print observations.

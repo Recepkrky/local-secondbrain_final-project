@@ -2,13 +2,12 @@
   if (globalThis.SecondBrainYouTubeWatch) return;
 
   // Watched videos: one "video_watched" item per viewing, sent when the viewer leaves the
-  // video (another video or page, closing the tab) or it ends, after at least
-  // MIN_WATCHED_SECONDS of real playback. Watched time comes from the player itself:
+  // video (another video or page, closing the tab) or it ends, after actual playback. Watched time comes from the player itself:
   // seeking, skipped stretches and ads are not counted. Every viewing is its own record
   // (its sessionId), so watching a video again adds a record instead of replacing one;
   // records of the same video share its videoId.
   const selectors = SecondBrainYouTubeSelectors;
-  const MIN_WATCHED_SECONDS = 30;
+  const MIN_WATCHED_SECONDS = 0;
   // Longest normal step between two timeupdate events, in video seconds at 1x speed;
   // background tabs report less often. A longer jump is a seek.
   const MAX_STEP_SECONDS = 2.5;
@@ -80,7 +79,7 @@
     const current = session;
     if (!current) return;
     if (final) session = null;
-    if (current.watched < MIN_WATCHED_SECONDS || current.watched - current.sentWatched < 1) return;
+    if (current.watched <= current.sentWatched) return;
     current.sentWatched = current.watched;
     void send({ ...current });
   }
@@ -117,7 +116,7 @@
     if (Number.isFinite(video.duration) && video.duration > 0) session.duration = video.duration;
     // Read the title and channel once playback is under way, so they belong to this video
     // and not to the page being replaced.
-    if (session.watched >= 5) readMetadata(session);
+    if (session.watched > 0 && (!session.videoTitle || session.watched >= 5)) readMetadata(session);
   }
 
 
@@ -139,5 +138,5 @@
   globalThis.addEventListener("pagehide", () => flush(true));
 
   globalThis.SecondBrainYouTubeWatch = Object.freeze({ MIN_WATCHED_SECONDS });
-  console.info("[Second Brain][YouTube] Watch tracking loaded (videos watched for 30 s or more).");
+  console.info("[Second Brain][YouTube] Watch tracking loaded.");
 })();

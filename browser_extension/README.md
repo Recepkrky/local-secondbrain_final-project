@@ -2,7 +2,7 @@
 
 Manifest V3 altyapısı hazırdır. Gmail, YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
 YouTube ana sayfasındaki playlist/Watch later eklemeleri sekme konsoluna yazılır.
-On YouTube watch pages, every viewing of at least 30 seconds becomes a `video_watched` item
+On YouTube watch pages, every viewing with measured playback becomes a `video_watched` item
 (title, channel, length, seconds actually watched; seeks and ads are not counted). Watching a
 video again adds a new item; items of the same video share its `videoId`.
 Gmail gönder düğmesi tıklamaları ve görüntülenen gelen mesajlar da konsola yazılır.

@@ -3,6 +3,7 @@ import re
 import tempfile
 import unittest
 import zlib
+from unittest.mock import Mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -249,3 +250,73 @@ class PipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewTests(PipelineTests):
+    """The local model checks similarity decisions and unassigned segments (backend/context/review.py)."""
+
+    def segment(self, title: str, vector: list[float], minutes: float, context_id: int | None, method: str | None,
+                start: int) -> int:
+        from backend.context.pipeline import to_blob
+        begin = BASE + timedelta(hours=start)
+        with self.sessions.begin() as db:
+            segment = Segment(context_id=context_id, started_at=begin, ended_at=begin + timedelta(minutes=minutes),
+                              status="closed", title=title, active_seconds=minutes * 60,
+                              centroid=to_blob(np.asarray(vector, dtype=np.float32) / np.linalg.norm(vector)),
+                              embedding_model="test", assignment_method=method, decisions=[], unfinished_work=[])
+            db.add(segment)
+            db.flush()
+            db.add(DesktopActivity(platform="darwin", application="Google Chrome", window_title=f"{title} - Google Chrome",
+                                   type="active", started_at=begin, ended_at=begin + timedelta(minutes=minutes),
+                                   segment_id=segment.id, context_id=context_id,
+                                   assignment_status="assigned" if context_id else "unassigned",
+                                   assignment_method=method if context_id else None))
+            return segment.id
+
+    def test_the_model_removes_moves_confirms_and_is_asked_once(self) -> None:
+        from backend.context import review
+        from backend.server.jobs import Job
+        with self.sessions.begin() as db:
+            db.add(Context(name="core", name_source="anchor", status="provisional"))
+        anchor = self.segment("core: main.py", [1, 0, 0], 30, 1, "rule", 0)
+        pasta = self.segment("Pasta recipes", [0.75, 0.66, 0], 10, 1, "similarity", 1)  # 0.75 to core
+        commits = self.segment("Commits · local-secondbrain", [0.6, 0, 0.8], 3, None, None, 2)  # 0.6 to core
+        moved = self.segment("Moved by me", [0, 1, 0], 5, 1, "user", 3)
+        asked = []
+
+        def answer(prompt, payload, schema, tokens):
+            asked.append(payload["segment"]["titles"][0])
+            return schema(context=0 if "Pasta" in asked[-1] else 1, reason="x" * 400)
+
+        result = review.run(self.sessions, "test", Job("review", 1, None, 0), answer, BASE + timedelta(days=1))
+        self.assertEqual(asked, ["Pasta recipes", "Commits · local-secondbrain"])  # largest first; never rule or user
+        self.assertEqual((result["removed"], result["moved"]), (1, 1))
+        with self.sessions() as db:
+            self.assertIsNone(db.get(Segment, pasta).context_id)
+            self.assertEqual(db.get(Segment, pasta).decisions[-1]["verdict"], "none")
+            self.assertEqual(len(db.get(Segment, pasta).decisions[-1]["reason"]), 160)  # cut, not rejected
+            self.assertEqual(db.get(Segment, commits).context_id, 1)
+            self.assertEqual([row.context_id for row in db.scalars(select(DesktopActivity).order_by(DesktopActivity.id))],
+                             [1, None, 1, 1])
+            self.assertEqual((db.get(Segment, anchor).decisions, db.get(Segment, moved).decisions), ([], []))
+        # The pipeline does not reassign what the model rejected, and nothing is asked twice.
+        pipeline.run(self.sessions, encode, "test", now=BASE + timedelta(days=1))
+        result = review.run(self.sessions, "test", Job("review", 1, None, 0), answer, BASE + timedelta(days=1))
+        self.assertEqual((result["checked"], len(asked)), (0, 2))
+        with self.sessions() as db:
+            self.assertIsNone(db.get(Segment, pasta).context_id)
+
+    def test_an_unusable_answer_is_recorded_once(self) -> None:
+        from backend.context import review
+        from backend.server.jobs import Job
+        with self.sessions.begin() as db:
+            db.add(Context(name="core", name_source="anchor", status="provisional"))
+        self.segment("core: main.py", [1, 0, 0], 30, 1, "rule", 0)
+        pasta = self.segment("Pasta recipes", [0.75, 0.66, 0], 10, 1, "similarity", 1)
+        broken = Mock(side_effect=ValueError("invalid JSON"))
+        review.run(self.sessions, "test", Job("review", 1, None, 0), broken, BASE + timedelta(days=1))
+        review.run(self.sessions, "test", Job("review", 1, None, 0), broken, BASE + timedelta(days=1))
+        broken.assert_called_once()
+        with self.sessions() as db:
+            self.assertEqual((db.get(Segment, pasta).context_id, db.get(Segment, pasta).decisions[-1]["verdict"]),
+                             (1, "unclear"))

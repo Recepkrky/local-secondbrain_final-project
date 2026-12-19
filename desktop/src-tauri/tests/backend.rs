@@ -101,7 +101,7 @@ fn indexes_and_searches_with_the_real_backend() {
     let mut command = server_command();
     command.args(["--database", root.join("test.db").to_str().unwrap()]);
     command.args(["--index-dir", root.join("indexes").to_str().unwrap()]);
-    command.args(["--watch", root.join("watch").to_str().unwrap(), "--no-tracking"]);
+    command.args(["--watch", root.join("watch").to_str().unwrap(), "--no-tracking", "--no-browser"]);
     let (sender, events) = mpsc::channel();
     let backend = Backend::spawn(command, move |message| {
         let _ = sender.send(message);
@@ -136,7 +136,7 @@ fn real_backend_reports_status_and_shuts_down() {
     command.args(["--database", root.join("test.db").to_str().unwrap()]);
     command.args(["--index-dir", root.join("indexes").to_str().unwrap()]);
     // No watching, window tracking or media tracking while testing.
-    command.args(["--no-watch", "--no-tracking", "--no-media"]);
+    command.args(["--no-watch", "--no-tracking", "--no-media", "--no-browser"]);
     let (sender, events) = mpsc::channel();
     let backend = Backend::spawn(command, move |message| { let _ = sender.send(message); }).expect("spawn");
     wait_for_event(&events, "ready");

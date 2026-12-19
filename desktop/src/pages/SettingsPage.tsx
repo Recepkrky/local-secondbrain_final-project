@@ -1,3 +1,5 @@
+import { RuntimeSettings } from "../components/RuntimeSettings";
+import { pauseTracking, resumeTracking } from "../backend";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   CheckIcon,
@@ -74,6 +76,21 @@ export function SettingsPage({
   onNotify,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>("workspace");
+
+  const [changingTracking, setChangingTracking] = useState(false);
+  const trackers = [topbar.backendStatus?.tracking, topbar.backendStatus?.media];
+  const paused = trackers.some(t => t?.state === "paused");
+  async function toggleTracking() {
+    setChangingTracking(true);
+    try {
+      await (paused ? resumeTracking() : pauseTracking());
+      await topbar.onRefreshStatus();
+    } catch {
+      onNotify("Could not change tracking. Check the backend status.");
+    } finally {
+      setChangingTracking(false);
+    }
+  }
 
   // Workspace name local draft
   const [workspaceNameDraft, setWorkspaceNameDraft] = useState(
@@ -440,13 +457,39 @@ export function SettingsPage({
             role="tabpanel"
             aria-label="Workspace settings"
           >
+            <div className="settings-section">
+              <div className="section-intro">
+                <h2>Activity tracking</h2>
+                <p>Pausing windows and media leaves browser capture and file indexing running.</p>
+              </div>
+              <div className="settings-card">
+                <div className="setting-rows">
+                  {[...trackers, backendStatus?.browser].map((t, i) => (
+                    <div key={i} className="setting-row">
+                      <div className="setting-copy">
+                        <strong>{["Windows", "Media", "Browser receiver"][i]}</strong>
+                        <span>{t?.reason ?? t?.error ?? t?.warnings?.join(" ")}</span>
+                      </div>
+                      <span className="badge">{t?.state ?? "Unknown"}</span>
+                    </div>
+                  ))}
+                  {(paused || trackers.some(t => t?.state === "running")) && (
+                    <div className="setting-row">
+                      <button className="btn-secondary" disabled={changingTracking} onClick={toggleTracking}>
+                        {paused ? "Resume tracking" : "Pause tracking"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
             {/* Live backend watched folder & index status */}
             <div className="settings-section">
               <div className="section-intro">
                 <h2>Watched folder</h2>
                 <p>
                   The local directory monitored by the Core backend for semantic
-                  search indexing.
+                  search indexing. Edit .coreignore under Indexed files.
                 </p>
               </div>
               <div className="section-body">
@@ -762,12 +805,13 @@ export function SettingsPage({
             role="tabpanel"
             aria-label="Model and memory settings"
           >
+            <RuntimeSettings />
             <div className="settings-section">
               <div className="section-intro">
                 <h2>Answers</h2>
                 <p>
-                  Choose what Core may answer from. A local model (Gemma 4 E2B)
-                  writes the answers on this computer; nothing leaves it.
+                  Choose what Core may answer from. Your configured local model
+                  writes the answers on this computer.
                 </p>
               </div>
               <div className="section-body">

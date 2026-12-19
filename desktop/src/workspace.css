@@ -275,8 +275,8 @@
   color: var(--badge-muted-ink);
 }
 
-/* Virtual directories & Plugins / tools (full-page backend views) */
-.directories-list {
+/* Indexed files & Plugins / tools (full-page backend views) */
+.indexed-files-list {
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getIgnoreRules,
   listFiles,
+  request,
   setIgnoreRules,
   type BackendError,
   type IgnoreRules,
@@ -20,7 +21,7 @@ const PAGE_SIZE = 100;
 
 type FileStatusFilter = "all" | "indexed" | "pending" | "failed";
 
-interface DirectoriesPageProps {
+interface IndexedFilesPageProps {
   topbar: TopbarSharedProps;
   fileEventVersion: number;
   onNotify: (message: string) => void;
@@ -54,11 +55,113 @@ function toIgnorePattern(relPath: string): string {
   return `/${escaped}`;
 }
 
-export function DirectoriesPage({
+interface FileLink {
+  source: number;
+  target: number;
+  paths: string[];
+  versions: (string | null)[];
+  chunks: (number | null)[];
+  current: boolean;
+  explanation: string | null;
+  decision: "suggested" | "accepted" | "rejected";
+}
+
+function SupportingPassages({ link }: {link: FileLink}) {
+  const [passages, setPassages] = useState<string[]>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function read() {
+    setLoading(true);
+    setError("");
+    const {source, target, versions} = link;
+    try {
+      setPassages((await request<{passages: string[]}>("links.passages", {source, target, versions})).passages);
+    } catch (cause) {
+      setError(toBackendError(cause).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <details onToggle={e => {
+      if (e.currentTarget.open && !loading) void read();
+    }}>
+      <summary>Supporting passages</summary>
+      {loading ? <span>Reading indexed versions…</span> : error ?
+        <p className="error-message" role="alert">{error}</p> :
+        passages?.map((passage, i) => <p key={i}>{i+1}. {passage}</p>)}
+    </details>
+  );
+}
+
+function FileConnections() {
+  const [links, setLinks] = useState<FileLink[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function refresh(link?: FileLink, decision?: "accepted" | "rejected") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (link) {
+        const {source, target, versions} = link;
+        await request("links.decide", {source, target, versions, decision});
+      }
+      setLinks((await request<{links: FileLink[]}>("links.list")).links);
+      setError("");
+    } catch (cause) {
+      setError(toBackendError(cause).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <details className="settings-card" onToggle={e => {
+      if (e.target === e.currentTarget && e.currentTarget.open) void refresh();
+    }}>
+      <summary className="setting-row">Related files</summary>
+      <div className="setting-rows">
+        <div className="setting-row">
+          <div className="setting-copy">
+            <span>{busy ? "Loading…" : links.length ? "Review up to 200 connections, with suggestions first." :
+              "Connections appear here when Core finds supporting passages in indexed files."}</span>
+          </div>
+          <button className="btn-secondary btn-xs" disabled={busy} onClick={() => void refresh()}>Refresh</button>
+        </div>
+        {error && <p className="error-message" role="alert">{error}</p>}
+        {links.map(link => (
+          <div className="setting-row setting-row-column" key={[link.source, link.target, ...link.versions].join("-")}>
+            <div className="setting-copy">
+              <strong>{link.decision === "suggested" ? "Suggested" :
+                link.decision === "accepted" ? "Kept" : "Dismissed"}
+                {!link.current && " · Previous or unknown versions"}</strong>
+              {link.paths.map((path, i) => (
+                <span className="ignore-card-path" key={i} title={link.versions[i] ?? path}>
+                  {path}{link.versions[i] && " · " + link.versions[i]?.slice(0, 8) + " · chunk " + link.chunks[i]}
+                </span>
+              ))}
+              {link.explanation && <p>{link.explanation}</p>}
+              {link.current && <SupportingPassages link={link} />}
+            </div>
+            <div className="editor-actions">
+              {link.decision !== "accepted" && <button className="btn-primary btn-xs" disabled={busy}
+                onClick={() => void refresh(link, "accepted")}>Keep</button>}
+              {link.decision !== "rejected" && <button className="btn-secondary btn-xs" disabled={busy}
+                onClick={() => void refresh(link, "rejected")}>Dismiss</button>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function IndexedFilesPage({
   topbar,
   fileEventVersion,
   onNotify,
-}: DirectoriesPageProps) {
+}: IndexedFilesPageProps) {
   const [files, setFiles] = useState<IndexedFile[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -75,8 +178,10 @@ export function DirectoriesPage({
   const [ignoreError, setIgnoreError] = useState<BackendError | null>(null);
   const [ignoringPath, setIgnoringPath] = useState<string | null>(null);
 
+  const pageRequest = useRef(0);
   const loadPage = useCallback(
     async (offset: number, filter: FileStatusFilter) => {
+      const serial = ++pageRequest.current;
       const append = offset > 0;
       if (append) {
         setLoadingMore(true);
@@ -90,16 +195,16 @@ export function DirectoriesPage({
           offset,
           status: filter === "all" ? undefined : filter,
         });
+        if (serial !== pageRequest.current) return;
         setTotal(response.total);
         setFiles((prev) =>
           append ? [...prev, ...response.files] : response.files,
         );
       } catch (cause) {
-        setError(toBackendError(cause));
+        if (serial === pageRequest.current) setError(toBackendError(cause));
       } finally {
-        if (append) {
+        if (serial === pageRequest.current) {
           setLoadingMore(false);
-        } else {
           setLoading(false);
         }
       }
@@ -164,13 +269,13 @@ export function DirectoriesPage({
   }
 
   async function handleSaveIgnore() {
-    if (ignoreSaving) {
+    if (ignoreSaving || !ignoreRules) {
       return;
     }
     setIgnoreSaving(true);
     setIgnoreError(null);
     try {
-      const saved = await setIgnoreRules(ignoreDraft);
+      const saved = await setIgnoreRules(ignoreDraft, ignoreRules.content);
       setIgnoreRulesState(saved);
       setIgnoreDraft(saved.content);
       const summary: string[] = [];
@@ -203,7 +308,7 @@ export function DirectoriesPage({
     setIgnoringPath(file.path);
     setIgnoreError(null);
     try {
-      const current = ignoreRules ?? (await getIgnoreRules());
+      const current = await getIgnoreRules();
       const pattern = toIgnorePattern(relPath);
       const existingLines = current.content.split(/\r?\n/);
       const nextContent = existingLines.includes(pattern)
@@ -211,10 +316,10 @@ export function DirectoriesPage({
         : current.content && !current.content.endsWith("\n")
           ? `${current.content}\n${pattern}\n`
           : `${current.content}${pattern}\n`;
-      const saved = await setIgnoreRules(nextContent);
+      const saved = await setIgnoreRules(nextContent, current.content);
       setIgnoreRulesState(saved);
       setIgnoreDraft(saved.content);
-      onNotify(`Ignored "${file.name}" — removed from index.`);
+      onNotify(`Saved an ignore rule for "${file.name}". Nested rules can override it.`);
       void loadPage(0, statusFilter);
       void topbar.onRefreshStatus();
     } catch (cause) {
@@ -229,7 +334,7 @@ export function DirectoriesPage({
     <>
       <Topbar
         {...topbar}
-        pageTitle="Virtual directories"
+        pageTitle="Indexed files"
         actions={
           <button
             type="button"
@@ -315,7 +420,9 @@ export function DirectoriesPage({
                 <p className="ignore-card-hint">
                   Uses <code>.gitignore</code> syntax, one pattern per line. Excluded
                   files stay on disk and are only removed from Core&apos;s index.
-                  Always ignored:{" "}
+                  Later rules win. Within each directory Core reads .gitignore first,
+                  then .coreignore. Deeper folders override earlier rules. Negation
+                  requires an included parent folder. Core always skips{" "}
                   <code>
                     {(ignoreRules?.defaults ?? [".git", ".venv", "__pycache__", "node_modules"]).join(", ")}
                   </code>
@@ -345,10 +452,14 @@ export function DirectoriesPage({
                 )}
                 <div className="ignore-card-footer">
                   <span className="ignore-card-hint">
-                    Matching indexed files are removed right away; newly allowed files
+                    Matching files leave the index immediately. Newly allowed files
                     queue for indexing.
                   </span>
                   <div className="editor-actions">
+                    {ignoreError && <button type="button" className="btn-secondary btn-xs"
+                      disabled={ignoreLoading || ignoreSaving} onClick={() => void loadIgnoreRules()}>
+                      Discard edits and reload
+                    </button>}
                     {ignoreDirty && ignoreRules && (
                       <button
                         type="button"
@@ -373,6 +484,8 @@ export function DirectoriesPage({
             </div>
           </section>
         )}
+
+        <FileConnections />
 
         <section className="toolbar-row" aria-label="Filter indexed files">
           <div className="toolbar-left">
@@ -468,7 +581,7 @@ export function DirectoriesPage({
         )}
 
         {visibleFiles.length > 0 && (
-          <div className="directories-list" role="list">
+          <div className="indexed-files-list" role="list">
             {visibleFiles.map((file) => {
               const sizeLabel = formatFileSize(file.size);
               const modifiedLabel = formatDateTime(file.modified_at);
@@ -525,12 +638,12 @@ export function DirectoriesPage({
           </div>
         )}
 
-        {!query.trim() && files.length < total && (
+        {files.length < total && (
           <div style={{ display: "flex", justifyContent: "center" }}>
             <button
               type="button"
               className="btn-secondary"
-              disabled={loadingMore}
+              disabled={loading || loadingMore}
               onClick={() => void loadPage(files.length, statusFilter)}
             >
               {loadingMore

@@ -13,8 +13,16 @@ import numpy as np
 
 from .items import Item
 
-SESSION_GAP = timedelta(minutes=15)  # no activity this long closes a session
+# No activity this long closes a session. Work that comes back sooner, after a break away from the
+# computer, continues the same session, so the same project stays one segment (45 min: 16 -> 11
+# kisisel-bellek segments on the real data, scenario scores unchanged).
+SESSION_GAP = timedelta(minutes=45)
 THREAD_SIM = 0.60                    # average-linkage threshold for threads inside a session
+# A group seen for less than this joins another only when clearly similar: bge-small-en rates short
+# titles in the same language alike whatever they mean ("TU München bilgisayar mühendisliği master"
+# vs "kisisel-bellek" 0.61; "Vodafone: Kişiler" vs "kisisel-bellek: python …" 0.66).
+SHORT_SECONDS = 60
+SHORT_SIM = 0.70
 CONTINUITY_BONUS = 0.10              # pages of the same site used back to back
 CONTINUITY_SECONDS = 180
 WEAK_JOIN_SECONDS = 600              # an item without a topic joins what was busiest this close to it
@@ -23,6 +31,22 @@ NEW_CONTEXT_SECONDS = 600            # a segment, or a group of unassigned ones,
 ASSIGN_SIM = 0.70                    # segment centroid vs context centroid
 ASSIGN_GAP = 0.03                    # the best context must lead the runner-up by this much
 PRIMARY_SHARE = 0.4                  # an anchor rules a segment that spends this share of its time on it
+# Only these decisions shape a context (its centroid and anchors): a segment that joined by
+# similarity is shown in the context but does not pull it towards itself, so one wrong join
+# does not make the next ones easier.
+TRUSTED = frozenset({"rule", "new", "user"})
+REVIEWER = "local model"  # `by` of the local model's entries in Segment.decisions
+
+
+def verdict(decisions: Any) -> str | None:
+    """The local model's last verdict on a segment: 'belongs', 'none', 'unclear' or None."""
+    found = [entry.get("verdict") for entry in decisions or [] if isinstance(entry, dict) and entry.get("by") == REVIEWER]
+    return found[-1] if found else None
+
+
+def trusted(method: str | None, decisions: Any) -> bool:
+    # Not the local model's verdicts either: measured on real data it confirmed some wrong joins too.
+    return method in TRUSTED
 
 
 def unit(vector: Any) -> np.ndarray:
@@ -45,16 +69,26 @@ def sessions_of(times: Sequence[tuple[datetime, datetime]], gap: timedelta = SES
 
 # ---- stage 3: threads inside a session -----------------------------------------------------------
 
-def average_linkage(similarity: np.ndarray, threshold: float) -> list[list[int]]:
+def average_linkage(similarity: np.ndarray, threshold: float, seconds: Sequence[float] | None = None,
+                    short_threshold: float | None = None, linked: np.ndarray | None = None) -> list[list[int]]:
+    """Merge the most similar pair of groups while it reaches its threshold. With `seconds` (time per
+    row), a pair where either group is shorter than SHORT_SECONDS needs `short_threshold`, unless
+    `linked` (pages of one site used back to back) ties the two groups."""
     groups = [[index] for index in range(len(similarity))]
+    length = (lambda group: sum(seconds[index] for index in group)) if seconds is not None else None
     while len(groups) > 1:
-        best, pair = -1.0, (0, 0)
+        best, pair = -1.0, None
         for i in range(len(groups)):
             for j in range(i + 1, len(groups)):
                 score = float(similarity[np.ix_(groups[i], groups[j])].mean())
-                if score > best:
+                needed = threshold
+                if length is not None and short_threshold is not None and \
+                        min(length(groups[i]), length(groups[j])) < SHORT_SECONDS and \
+                        not (linked is not None and linked[np.ix_(groups[i], groups[j])].any()):
+                    needed = short_threshold
+                if score >= needed and score > best:
                     best, pair = score, (i, j)
-        if best < threshold:
+        if pair is None:
             break
         i, j = pair
         groups[i] += groups.pop(j)
@@ -80,6 +114,7 @@ def cluster(items: list[Item]) -> list[list[Item]]:
     keys = list(texts)
     vectors = np.asarray([texts[key][0].vec for key in keys], dtype=np.float32)
     similarity = vectors @ vectors.T
+    linked = np.zeros(similarity.shape, dtype=bool)
     for i in range(len(keys)):
         for j in range(i + 1, len(keys)):
             if any(a.web and b.web and a.label == b.label and min(
@@ -88,7 +123,9 @@ def cluster(items: list[Item]) -> list[list[Item]]:
                    for a in texts[keys[i]] for b in texts[keys[j]]):
                 similarity[i, j] += CONTINUITY_BONUS
                 similarity[j, i] += CONTINUITY_BONUS
-    groups = average_linkage(similarity, THREAD_SIM)
+                linked[i, j] = linked[j, i] = True
+    seconds = [sum(item.seconds for item in texts[key]) for key in keys]
+    groups = average_linkage(similarity, THREAD_SIM, seconds, SHORT_SIM, linked)
     # one project folder, repository, document, or playlist stays in one thread within a session
     anchors = lambda group: set().union(*(item.anchors for index in group for item in texts[keys[index]]))
     merged = True

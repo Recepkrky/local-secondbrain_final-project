@@ -9,7 +9,7 @@ Precedence (lowest to highest, matching `gitignore(5)`):
 2. Within the same directory, `.gitignore` before `.coreignore` (so `.coreignore`
    can exclude heavy directories like `assets/` without changing Git, or re-include
    a Git-ignored path with `!`).
-3. Later lines before earlier lines within the same file.
+3. Earlier lines before later lines within the same file.
 
 As in `gitignore(5)`, once an ancestor directory is ignored, a file inside it cannot
 be re-included by a negation pattern (use `dir/*` with `!dir/keep.md` instead).
@@ -52,6 +52,15 @@ def _strip_unescaped_trailing_spaces(line: str) -> str:
     return line[:end]
 
 
+POSIX_CLASSES = {
+    "alnum": "a-zA-Z0-9", "alpha": "a-zA-Z", "blank": r" \t", "cntrl": r"\x00-\x1f\x7f",
+    "digit": "0-9", "graph": r"\x21-\x7e", "lower": "a-z", "print": r"\x20-\x7e",
+    "punct": r"\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e", "space": r" \t-\r",
+    "upper": "A-Z", "xdigit": "0-9a-fA-F",
+}
+NAMED_CLASS = re.compile(r"\[:([a-z]+):\]")
+
+
 def _segment_to_regex(segment: str) -> str:
     """Translate a single `/`-free gitignore glob segment to a regex fragment."""
     out: list[str] = []
@@ -68,7 +77,8 @@ def _segment_to_regex(segment: str) -> str:
                 index += 1
         elif char == "*":
             out.append("[^/]*")
-            index += 1
+            while index < length and segment[index] == "*":
+                index += 1
         elif char == "?":
             out.append("[^/]")
             index += 1
@@ -79,6 +89,9 @@ def _segment_to_regex(segment: str) -> str:
             if close < length and segment[close] == "]":
                 close += 1
             while close < length and segment[close] != "]":
+                if named := NAMED_CLASS.match(segment, close):
+                    close = named.end()
+                    continue
                 if segment[close] == "\\" and close + 1 < length:
                     close += 2
                 else:
@@ -94,6 +107,12 @@ def _segment_to_regex(segment: str) -> str:
                     body_parts.append("^")
                     pos = 1
                 while pos < len(raw_body):
+                    if named := NAMED_CLASS.match(raw_body, pos):
+                        if named[1] not in POSIX_CLASSES:
+                            return "(?!)"
+                        body_parts.append(POSIX_CLASSES[named[1]])
+                        pos = named.end()
+                        continue
                     ch: str = raw_body[pos]
                     if ch == "\\" and pos + 1 < len(raw_body):
                         body_parts.append(re.escape(raw_body[pos + 1]))
@@ -192,6 +211,8 @@ class IgnoreMatcher:
 
     def _rules_for_file(self, ignore_file: Path) -> tuple[IgnoreRule, ...]:
         try:
+            if ignore_file.is_symlink():
+                return ()
             stat = ignore_file.stat()
             stamp: tuple[int, int] | None = (stat.st_mtime_ns, stat.st_size)
         except OSError:

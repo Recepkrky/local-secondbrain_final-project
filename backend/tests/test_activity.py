@@ -47,12 +47,12 @@ class SpanBuilderTests(unittest.TestCase):
         self.assertEqual(spans[0].to_dict()["duration_seconds"], 11)
 
 
-    def test_passing_through_a_window_is_dropped(self) -> None:
+    def test_brief_focus_is_preserved(self) -> None:
         spans = self.play([(0, EDITOR), (10, BROWSER), (11, EDITOR), (30, EDITOR)])
         spans += self.builder.close(at(30))
 
         self.assertEqual([(s.app_name, s.started_at, s.ended_at) for s in spans],
-                         [("TextEdit", at(0), at(10)), ("TextEdit", at(11), at(30))])
+                         [("TextEdit", at(0), at(10)), ("Safari", at(10), at(11)), ("TextEdit", at(11), at(30))])
 
 
     def test_new_title_in_the_same_app_starts_a_span(self) -> None:
@@ -64,13 +64,12 @@ class SpanBuilderTests(unittest.TestCase):
                          [("Docs", "title_change"), ("Mail", "shutdown")])
 
 
-    def test_settling_title_keeps_the_start(self) -> None:
+    def test_brief_title_keeps_its_own_span(self) -> None:
         loading = Focus("Safari", "com.apple.Safari", 20, "Loading…")
         spans = self.play([(0, loading), (1, BROWSER), (30, BROWSER)])
         spans += self.builder.close(at(30))
 
-        self.assertEqual(len(spans), 1)
-        self.assertEqual((spans[0].window_title, spans[0].started_at), ("Docs", at(0)))
+        self.assertEqual([s.window_title for s in spans], ["Loading…", "Docs"])
 
 
     def test_an_untitled_window_of_the_same_app_continues_the_span(self) -> None:
@@ -121,6 +120,7 @@ class SpanBuilderTests(unittest.TestCase):
         self.assertEqual([(s.app_name, s.kind, s.started_at, s.ended_at, s.end_reason) for s in spans], [
             ("TextEdit", "active", at(0), at(5), "idle"),
             ("TextEdit", "idle", at(5), at(400), "switch"),
+            ("Safari", "idle", at(400), at(401), "resume"),
             ("Safari", "active", at(401), at(410), "shutdown"),
         ])
 
@@ -210,7 +210,7 @@ class SpanBuilderTests(unittest.TestCase):
         spans = self.play([(0, EDITOR), (10, None), (11, BROWSER)])
         spans += self.builder.close(at(12))
 
-        self.assertEqual([(s.app_name, s.end_reason) for s in spans], [("TextEdit", "no_focus")])
+        self.assertEqual([(s.app_name, s.end_reason) for s in spans], [("TextEdit", "no_focus"), ("Safari", "shutdown")])
 
 
     def test_to_dict(self) -> None:

@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import pipeline
+from . import pipeline, review
 
 INTERVAL_SECONDS = 300.0  # also how soon a session is noticed to have closed
 CACHE_SIZE = 4096         # embedded texts kept in memory; the open session's titles repeat every run
@@ -57,11 +57,22 @@ class ContextJob:
         self._wake.set()
 
 
-    def run_now(self) -> dict[str, Any]:
-        """Run on the calling thread (a refresh from the app); runs never overlap."""
+    def run_now(self, job: Any = None) -> dict[str, Any]:
+        """Run on the calling thread; runs never overlap. With a `job` (Update now, or the hourly job of
+        backend/server/jobs.py) the local model then checks the least certain decisions (review.py)."""
+        if job is not None:
+            job.check("Building segments")
         result = pipeline.run(self.sessions, self.encode, self.model_name, ongoing=self.ongoing())
+        if job is not None:
+            checked = review.run(self.sessions, self.model_name, job)
+            result = {**result, "review": checked, "changed": bool(result.get("changed") or checked.get("changed"))}
         self._finished(result)
         return result
+
+
+    def review(self, job: Any) -> dict[str, Any]:
+        """The hourly job (backend/server/jobs.py)."""
+        return self.run_now(job)
 
 
     def status(self) -> dict[str, Any]:

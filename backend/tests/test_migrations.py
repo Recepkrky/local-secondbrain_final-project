@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.main import Context, DesktopActivity, Segment, initialize_database
-from backend.database.migrations import CONTEXT_FLOW_REVISION, REVISION
+from backend.database.migrations import CONTEXT_FLOW_REVISION, REVISION, RUNTIME_REVISION
 
 # The three tables as source_history_v2 created them.
 OLD_TABLES = {
@@ -91,7 +91,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual((context.status, context.name_source), ("active", "user"))  # 'paused' is not a status
         with self.engine.connect() as db:
             revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
-            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION})
+            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION})
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
 
@@ -121,6 +121,63 @@ class ContextFlowMigrationTest(unittest.TestCase):
                         Segment(started_at=now, assignment_method="rule")):  # a method needs a context
             with self.assertRaises(IntegrityError), self.sessions.begin() as db:
                 db.add(invalid)
+
+
+class RuntimeMigrationTest(unittest.TestCase):
+    def test_populated_v3_preserves_non_folder_rows(self):
+        from backend.database.main import (Project, File, Chunk, Link, BrowserResource,
+                                           BrowserCaptureRecord, FileEvent, MediaSpanRecord)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "source.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            now = datetime.now(timezone.utc)
+            original = path.with_suffix(".txt")
+            original.write_text("keep")
+            with sessionmaker(engine).begin() as db:
+                db.add(Project(id=1, name="Core", root_path=directory))
+                db.add(Context(id=1, name="Core"))
+                db.add(BrowserResource(id=1, identity_key="x", event_id="x", main_type="event",
+                                       adapter="gmail", type="sent", occurred_at=now, url="x", title="x", data={}))
+                db.flush()
+                db.add(Segment(id=1, started_at=now, context_id=1, assignment_method="user"))
+                db.add(File(id=1, project_id=1, path=str(original), hash="abc"))
+                db.flush()
+                db.add_all([Chunk(file_id=1, chunk_index=0), Link(source_id=1, target_id=1),
+                            BrowserCaptureRecord(id="x", resource_id=1, occurred_at=now, payload_hash="x", segment_id=1),
+                            DesktopActivity(type="active", started_at=now, file_id=1, segment_id=1),
+                            FileEvent(type="indexed", path=str(original), occurred_at=now, file_id=1),
+                            MediaSpanRecord(platform="test", application="audio", started_at=now, ended_at=now)])
+            with engine.begin() as db:
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,))
+                # Recreate the two-column v3 file relationship and both historical names.
+                db.exec_driver_sql("ALTER TABLE links RENAME TO edges_fixture")
+                db.exec_driver_sql("CREATE TABLE links (source_id REFERENCES files(id), target_id REFERENCES files(id), PRIMARY KEY (source_id, target_id))")
+                db.exec_driver_sql("INSERT INTO links SELECT source_id, target_id FROM edges_fixture")
+                db.exec_driver_sql("DROP TABLE edges_fixture")
+                db.exec_driver_sql("CREATE TABLE folders (id INTEGER PRIMARY KEY)")
+                db.exec_driver_sql("CREATE TABLE folder_files (folder_id REFERENCES folders(id))")
+                db.exec_driver_sql("CREATE TABLE virtualfolders (id INTEGER PRIMARY KEY)")
+                db.exec_driver_sql("CREATE TABLE virtualfolderfiles (folder_id REFERENCES virtualfolders(id), file_id REFERENCES files(id))")
+                db.exec_driver_sql("INSERT INTO virtualfolders VALUES (1)")
+                db.exec_driver_sql("INSERT INTO virtualfolderfiles VALUES (1,1)")
+            initialize_database(engine)
+            initialize_database(engine)
+            with engine.connect() as db:
+                for model in (Project, File, Chunk, Link, BrowserResource, BrowserCaptureRecord, Context,
+                              Segment, DesktopActivity, FileEvent, MediaSpanRecord):
+                    self.assertEqual(len(db.execute(select(model)).all()), 1)
+                self.assertFalse(db.exec_driver_sql("SELECT name FROM sqlite_master WHERE name LIKE '%folder%'").all())
+                self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+                self.assertEqual(db.exec_driver_sql("SELECT decision FROM links").scalar(), "accepted")
+            [backup] = path.parent.glob("*.before-v4-*.db")
+            from contextlib import closing
+            with closing(sqlite3.connect(backup)) as copy:
+                self.assertEqual(copy.execute("SELECT * FROM virtualfolderfiles").fetchall(), [(1, 1)])
+                self.assertEqual(copy.execute("SELECT * FROM links").fetchall(), [(1, 1)])
+                self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            self.assertEqual(original.read_text(), "keep")
+            engine.dispose()
 
 
 if __name__ == "__main__":

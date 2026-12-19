@@ -3,7 +3,7 @@ export type ThemeMode = "light" | "dark";
 export type AppPage =
   | "chat"
   | "activity"
-  | "directories"
+  | "indexed-files"
   | "notes"
   | "reminders"
   | "tools"

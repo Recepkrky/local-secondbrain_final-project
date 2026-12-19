@@ -53,14 +53,14 @@ class MediaTrackerTests(unittest.TestCase):
                                           ("Song B", 300, 330, "stop")])
 
 
-    def test_skipped_tracks_are_dropped(self) -> None:
+    def test_short_plays_are_preserved(self) -> None:
         self.announce(0, SONG_A, "playing")
         self.announce(2, SONG_B, "playing")
         self.announce(100, SONG_A, "playing")
         self.at(110)
         self.tracker.close()
 
-        self.assertEqual(self.summary(), [("Song B", 2, 100, "track_change"), ("Song A", 100, 110, "shutdown")])
+        self.assertEqual(self.summary(), [("Song A", 0, 2, "track_change"), ("Song B", 2, 100, "track_change"), ("Song A", 100, 110, "shutdown")])
 
 
     def test_players_are_tracked_separately(self) -> None:

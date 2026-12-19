@@ -145,6 +145,17 @@ class IgnoreMatcherTests(unittest.TestCase):
         self.assertTrue(self.matcher.is_ignored(self.root / "build/out.txt"))
         self.assertFalse(self.matcher.is_ignored(self.root / "nested/build/out.txt"))
 
+    def test_named_classes_and_symlinked_ignore_files(self):
+        outside = self.outer / "outside"
+        outside.write_text("*.txt")
+        (self.root / GITIGNORE_NAME).symlink_to(outside)
+        self.write(COREIGNORE_NAME, "draft[[:digit:]].txt\nimg[![:alpha:]].png\n")
+        self.assertFalse(self.matcher.is_ignored(self.root / "notes.txt"))
+        self.assertTrue(self.matcher.is_ignored(self.root / "draft3.txt"))
+        self.assertFalse(self.matcher.is_ignored(self.root / "draftB.txt"))
+        self.assertTrue(self.matcher.is_ignored(self.root / "img7.png"))
+        self.assertFalse(self.matcher.is_ignored(self.root / "imgA.png"))
+
     def test_double_star_and_character_classes(self) -> None:
         self.write(
             COREIGNORE_NAME,
@@ -420,6 +431,10 @@ class IgnorePipelineAndServerTests(unittest.TestCase):
         messages = [json.loads(line) for line in stream.getvalue().splitlines()]
         self.assertTrue(any(m.get("event") == "file.event" and m["data"]["status"] == "deleted"
                             and m["data"]["path"] == str(secret) for m in messages))
+
+        conflict = call("files.ignore.set", {"content": "*.png", "previous": ""})
+        self.assertEqual(conflict["error"]["code"], "invalid_params")
+        self.assertEqual(call("files.ignore.get")["result"]["content"], "secret.txt\n")
 
         # Clearing removes .coreignore and queues secret.txt for background indexing.
         cleared = call("files.ignore.set", {"content": ""})["result"]

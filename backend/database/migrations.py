@@ -7,6 +7,9 @@ context_flow_v3:   segments may exist without a context (unassigned) and carry w
                    name source.
 """
 import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -29,9 +32,53 @@ def _time(value: Any) -> datetime | None:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
+RUNTIME_REVISION = "file_links_and_review_v4"
+FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
+                 "folders", "virtualfolders", "virtual_folders")
+
+
+def _backup(engine: Engine) -> None:
+    # Use SQLite backup, including committed WAL pages. Fail closed on any error.
+    with engine.connect() as conn:
+        tables = set(inspect(conn).get_table_names())
+        if not tables or (not tables.intersection(FOLDER_TABLES) and "core_schema_version" in tables
+                and conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?",
+                                         (CONTEXT_FLOW_REVISION,)).first()):
+            return
+        path = conn.exec_driver_sql("PRAGMA database_list").first()[2]
+        if not path:  # ephemeral SQLite
+            return
+        dest = Path(f"{path}.before-v4-{uuid4().hex}.db")
+        dest.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(dest)) as backup:
+            conn.connection.driver_connection.backup(backup)
+            if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError(f"Invalid database backup {dest}")
+
+
 def migrate(engine: Engine) -> None:
+    from .main import Base
+    if engine.dialect.name != "sqlite":
+        raise ValueError("The database migration currently supports SQLite only")
+    _backup(engine)
     _migrate_source_history(engine)
     _migrate_context_flow(engine)
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,)).first():
+            return
+        Base.metadata.create_all(conn)
+        columns = {col["name"] for col in inspect(conn).get_columns("links")}
+        for name, kind in {"decision": "TEXT NOT NULL DEFAULT 'accepted'", "explanation": "TEXT",
+                           "source_hash": "TEXT", "target_hash": "TEXT", "source_chunk": "INTEGER",
+                           "target_chunk": "INTEGER"}.items():
+            if name not in columns:
+                conn.exec_driver_sql(f'ALTER TABLE links ADD COLUMN "{name}" {kind}')
+        for table in FOLDER_TABLES:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
+        if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+            raise RuntimeError("Broken references during runtime migration")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
 
 
 def _migrate_source_history(engine: Engine) -> None:
@@ -45,14 +92,6 @@ def _migrate_source_history(engine: Engine) -> None:
         if conn.execute(text("SELECT 1 FROM core_schema_version WHERE revision=:revision"), {"revision": REVISION}).first():
             return
         tables = set(inspect(conn).get_table_names())
-        for old, new in (("folders", "virtualfolders"), ("folder_files", "virtualfolderfiles")):
-            if old in tables and new in tables:
-                raise RuntimeError(f"Both {old} and {new} exist; refusing ambiguous migration")
-            if old in tables:
-                conn.exec_driver_sql(f'ALTER TABLE "{old}" RENAME TO "{new}"')
-                tables.remove(old)
-                tables.add(new)
-
         archived: list[str] = []
         for old in ("activities", "browser_receipts", "focus_spans", "media_spans", "file_events", "segments"):
             if old not in tables:

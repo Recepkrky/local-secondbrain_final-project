@@ -6,7 +6,9 @@ export interface ChatTurn {
   id: number;
   query: string;
   filesOnly: boolean;
-  state: "loading" | "done" | "error";
+  state: "loading" | "done" | "error" | "approval";
+  approval?: string;
+  provider?: string;
   answer: Answer | null;
   error: BackendError | null;
   /** The model's own answer, asked for under an answer from the files (or a "not found"). */
@@ -17,6 +19,7 @@ interface ChatMessageProps {
   turn: ChatTurn;
   onStreamStep?: () => void;
   onAskGeneral?: () => void;
+  onWebDecision: (allow: boolean) => void;
 }
 
 /** Seconds since `running` became true: a CPU answer takes 5-30 s, so show it is still working. */
@@ -151,7 +154,7 @@ function SourceItem({ source, turnId }: { source: AnswerSource; turnId: number }
   );
 }
 
-export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessageProps) {
+export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }: ChatMessageProps) {
   const answer = turn.answer;
   const words = useMemo(() => (answer ? answer.answer.match(/\S+\s*|\s+/g) ?? [] : []), [answer]);
   // Only reveal answers that finish while mounted; remounting after returning from another page
@@ -187,16 +190,24 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessagePro
 
   const revealing = turn.state === "done" && shown < words.length;
   const cited = new Set(answer?.cited ?? []);
-  const sources = (answer?.sources ?? []).filter((source) => cited.has(source.number));
+  const sources = (answer?.sources ?? []).filter((source) => answer?.basis === "tools" || cited.has(source.number));
 
   return (
     <div className="chat-turn">
       <div className="chat-message user">{turn.query}</div>
       <div className="chat-message assistant">
         <strong className="assistant-name">Core</strong>
+        {turn.state === "approval" && (
+          <div className="answer-general">
+            <p>Send this exact query to {turn.provider}?</p>
+            <blockquote>{turn.approval}</blockquote>
+            <button className="btn-secondary" onClick={() => onWebDecision(true)}>Search once</button>
+            <button className="btn-secondary" onClick={() => onWebDecision(false)}>Decline</button>
+          </div>
+        )}
         {turn.state === "loading" && (
           <p className="search-loading">
-            {turn.filesOnly ? "Reading your files…" : "Thinking…"}{" "}
+            {turn.query.startsWith("/tools ") ? "Using tools…" : turn.filesOnly ? "Reading your files…" : "Thinking…"}{" "}
             <span className="answer-elapsed">{elapsed} s</span>
             {elapsed >= 8 && (
               <span className="answer-hint">
@@ -219,7 +230,7 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessagePro
           <div className="search-empty">
             <p className="search-empty-title">Not found in your files</p>
             <p className="search-empty-hint">
-              Try other words or check your indexed files in Virtual directories.
+              Try other words or open Indexed files to check the list.
             </p>
           </div>
         )}
@@ -227,7 +238,7 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessagePro
         {turn.state === "done" && answer && answer.basis !== "none" && (
           <>
             <span className={answer.basis === "files" ? "answer-basis" : "answer-basis is-general"}>
-              {answer.basis === "files"
+              {answer.basis === "tools" ? "Tool-assisted answer · verify sources" : answer.basis === "files"
                 ? `From your files · ${sources.length} ${sources.length === 1 ? "source" : "sources"}`
                 : "General knowledge · not from your files"}
             </span>
@@ -249,7 +260,7 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral }: ChatMessagePro
           </>
         )}
 
-        {turn.state === "done" && answer && answer.basis !== "general" && !revealing && (
+        {turn.state === "done" && answer && answer.basis !== "general" && answer.basis !== "tools" && !revealing && (
           <div className="answer-general">
             {!turn.general && onAskGeneral && (
               <button type="button" className="answer-general-button" onClick={onAskGeneral}>

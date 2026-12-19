@@ -334,7 +334,7 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
             {!loading && days.length === 0 && errors.length === 0 && (
               <div className="empty-state">
                 <h3>Nothing recorded yet</h3>
-                <p>Activity appears here while tracking runs (Plugins / tools).</p>
+                <p>View tracking status in Settings → Workspace.</p>
               </div>
             )}
 

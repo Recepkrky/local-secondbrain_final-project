@@ -13,7 +13,7 @@ from backend.activity.browser.schema import BrowserCapture
 from backend.activity.browser.storage import save_capture
 from backend.database.main import (
     BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, File, Project, Segment,
-    VirtualFolder, VirtualFolderFile, initialize_database,
+    initialize_database,
 )
 from backend.database.projects import find_project_id, register_project
 from backend.server.http import create_app
@@ -129,7 +129,7 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(find_project_id(database, nested.parent / "other.txt"), parent_id)
             self.assertIsNone(find_project_id(database, self.root / "outside.txt"))
 
-    def test_legacy_virtual_folders_and_memberships_are_preserved(self) -> None:
+    def test_legacy_folder_metadata_removed_after_backup(self) -> None:
         legacy = create_engine(f"sqlite:///{self.root / 'legacy.db'}")
         try:
             with legacy.begin() as connection:
@@ -143,10 +143,14 @@ class BrowserTests(unittest.TestCase):
             initialize_database(legacy)
             initialize_database(legacy)
             with sessionmaker(bind=legacy)() as database:
-                self.assertEqual(database.get(VirtualFolder, 3).name, "Research")
-                self.assertIsNotNone(database.get(VirtualFolderFile, (3, 7)))
                 self.assertIsNone(database.get(File, 7).project_id)
-            self.assertNotIn("folders", inspect(legacy).get_table_names())
+            self.assertFalse({"folders", "folder_files", "virtualfolders", "virtualfolderfiles"}
+                             .intersection(inspect(legacy).get_table_names()))
+            [backup] = self.root.glob("legacy.db.before-v4-*.db")
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(backup)) as saved:
+                self.assertEqual(saved.execute("SELECT * FROM folder_files").fetchall(), [(3, 7)])
         finally:
             legacy.dispose()
 

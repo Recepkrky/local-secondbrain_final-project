@@ -19,7 +19,7 @@ from typing import Any
 
 from backend.activity.desktop.tracker import local_now
 
-MIN_MEDIA_SECONDS: float = 3  # shorter plays are skipped tracks
+MIN_MEDIA_SECONDS: float = 0  # retain short plays
 SLEEP_GAP_SECONDS: float = 15  # ticks this far apart mean the computer slept
 
 

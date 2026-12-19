@@ -27,7 +27,7 @@ export interface Status {
   tracking: ComponentStatus;
   media: ComponentStatus;
   browser?: ComponentStatus; // the browser extension's receiver, in the same backend
-  contexts?: ComponentStatus; // builds segments and contexts every few minutes (only where recording)
+  contexts?: ComponentStatus; // batches activities and reviews contexts hourly (only where recording)
 }
 
 export interface SearchResult {
@@ -140,7 +140,7 @@ export interface Answer {
   answer: string;
   sources: AnswerSource[];
   cited: number[];
-  basis: "files" | "general" | "none";
+  basis: "files" | "general" | "none" | "tools";
 }
 
 /** A page or item captured by the browser extension (browser.recent). Times are UTC with "Z". */
@@ -221,6 +221,7 @@ export function request<T>(method: string, params: Record<string, unknown> = {})
  * instead of waiting for it.
  */
 export function onBackendEvent(handler: (message: BackendEvent) => void): Promise<UnlistenFn> {
+  if (!("__TAURI_INTERNALS__" in window)) return Promise.resolve(() => {});
   return listen<BackendEvent>("backend-event", (event) => handler(event.payload));
 }
 
@@ -241,8 +242,8 @@ export const askGeneral = (query: string, history: AskTurn[] = []) =>
 export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
 export const getIgnoreRules = () => request<IgnoreRules>("files.ignore.get");
-export const setIgnoreRules = (content: string) =>
-  request<SaveIgnoreRulesResult>("files.ignore.set", { content });
+export const setIgnoreRules = (content: string, previous: string) =>
+  request<SaveIgnoreRulesResult>("files.ignore.set", { content, previous });
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
 export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
 export const nowPlaying = () => request<{ playing: NowPlaying[]; media: ComponentStatus }>("media.now");
@@ -266,3 +267,22 @@ export const mergeContexts = (id: number, into: number) =>
 export const moveSegment = (id: number, contextId: number | null) =>
   request<{ id: number; contextId: number }>("segments.move", { id, contextId });
 export const refreshContexts = () => request<Record<string, unknown>>("contexts.refresh");
+
+
+export interface ToolResult {
+  answer: string;
+  cited: number[];
+  sources: Array<{
+    number: number;
+    tool: string;
+    file?: number;
+    chunk?: number;
+    path?: string;
+    url?: string;
+    title?: string;
+    text?: string;
+    content?: string;
+  }>;
+}
+export const runTools = (query: string, approvedWebQuery?: string) =>
+  request<ToolResult | {approvalRequired: {query: string; provider: string}}>("tools.run", {query, approvedWebQuery});

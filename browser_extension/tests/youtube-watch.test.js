@@ -84,7 +84,7 @@ test("a video watched for 30 s or more is sent once, when the viewer leaves it",
 });
 
 
-test("short views, seeks and ads are not counted", async () => {
+test("brief views survive while seeks and ads are excluded", async () => {
   const f = fixture();
   f.play(20);
   f.video.currentTime += 200;  // a seek forward
@@ -98,7 +98,7 @@ test("short views, seeks and ads are not counted", async () => {
   f.play(5);
   f.listeners["yt-navigate-start"]();
   await f.settle();
-  assert.equal(f.delivered().length, 0);  // 25 s of the video itself: below 30 s
+  assert.equal(f.delivered()[0].data.watchedSeconds, 25);
 });
 
 
