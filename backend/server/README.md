@@ -41,8 +41,10 @@ recorded history. Two recorders used to write every window span twice.
 
 The recording server also groups the recorded activity into **segments** (one stretch of related
 work) and **contexts** (a project or interest segments come back to), with `backend/context`
-(design: `main_plan.md` section 6). The pipeline runs at start, every 5 minutes, and on
-`contexts.refresh`; a run takes well under a second on a few days of history and uses no LLM.
+(design: `main_plan.md` section 6). The pipeline runs at start, in batches of new rows (once 32
+windows, pages, or file results arrived, or 20 seconds after the first of them), every 5 minutes
+when nothing new came (to notice a closed session), and on `contexts.refresh`; a run takes well
+under a second on a few days of history and uses no LLM.
 Contexts it opens are `provisional` until the user confirms them; the user's renames, merges, and
 moves are never undone by later runs.
 

@@ -320,3 +320,38 @@ class ReviewTests(PipelineTests):
         with self.sessions() as db:
             self.assertEqual((db.get(Segment, pasta).context_id, db.get(Segment, pasta).decisions[-1]["verdict"]),
                              (1, "unclear"))
+
+
+class BatchTests(unittest.TestCase):
+    """New rows run the pipeline in batches: a full batch at once, else after the batch deadline."""
+
+    def test_runs_on_a_full_batch_or_after_the_deadline(self) -> None:
+        import threading
+        import time
+        from unittest.mock import patch
+        from backend.context.job import ContextJob
+
+        runs: list[float] = []
+        ran = threading.Event()
+
+        def fake_run(*args, **kwargs):
+            runs.append(time.monotonic())
+            ran.set()
+            return {"changed": False}
+
+        with patch("backend.context.job.pipeline.run", side_effect=fake_run):
+            job = ContextJob(Mock(), lambda texts: [], "test", interval=60, batch_size=3, batch_seconds=0.4)
+            job.start()
+            self.addCleanup(job.stop)
+            self.assertTrue(ran.wait(2))  # the first run at start
+            ran.clear()
+            job.trigger(); job.trigger()
+            self.assertFalse(ran.wait(0.15))  # two rows: not a batch yet
+            job.trigger()
+            self.assertTrue(ran.wait(0.2))    # the third fills the batch
+            ran.clear()
+            started = time.monotonic()
+            job.trigger()
+            self.assertTrue(ran.wait(2))      # one row: run at the deadline
+            self.assertGreaterEqual(runs[-1] - started, 0.35)
+            self.assertEqual(len(runs), 3)

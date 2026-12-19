@@ -6,6 +6,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime, timezone
 from threading import Event, Lock, Thread
+from time import monotonic
 from typing import Any
 
 import numpy as np
@@ -13,7 +14,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from . import pipeline, review
 
-INTERVAL_SECONDS = 300.0  # also how soon a session is noticed to have closed
+INTERVAL_SECONDS = 300.0  # with no new rows: how soon a session is noticed to have closed
+# New rows are handled in batches (as in Hakan's flow): a run once BATCH_SIZE rows arrived, or
+# BATCH_SECONDS after the first of them, not one run per window switch or capture.
+BATCH_SIZE = 32
+BATCH_SECONDS = 20.0
 CACHE_SIZE = 4096         # embedded texts kept in memory; the open session's titles repeat every run
 
 
@@ -21,12 +26,18 @@ class ContextJob:
     def __init__(self, sessions: sessionmaker[Session], encode: Callable[[list[str]], Any], model_name: str,
                  ongoing: Callable[[], datetime | None] | None = None,
                  on_update: Callable[[dict[str, Any]], None] | None = None,
-                 interval: float = INTERVAL_SECONDS) -> None:
+                 interval: float = INTERVAL_SECONDS, batch_size: int = BATCH_SIZE,
+                 batch_seconds: float = BATCH_SECONDS) -> None:
         self.sessions = sessions
         self.model_name = model_name
         self.ongoing = ongoing or (lambda: None)
         self.on_update = on_update or (lambda result: None)
         self.interval = interval
+        self.batch_size = batch_size
+        self.batch_seconds = batch_seconds
+        self._pending = 0
+        self._first: float | None = None   # monotonic time of the first row not run yet
+        self._pending_lock = Lock()
         self._encode = encode
         self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._cache_lock = Lock()
@@ -53,8 +64,25 @@ class ContextJob:
 
 
     def trigger(self) -> None:
-        """Run soon on the job's own thread."""
-        self._wake.set()
+        """A new row was recorded: counted toward the next batch (run on the job's own thread)."""
+        with self._pending_lock:
+            self._pending += 1
+            if self._first is None:
+                self._first = monotonic()
+        self._wake.set()  # the loop re-reads the deadline; it runs only when the batch is due
+
+
+    def _due(self) -> bool:
+        with self._pending_lock:
+            return self._pending >= self.batch_size or (
+                self._first is not None and monotonic() - self._first >= self.batch_seconds)
+
+
+    def _wait_seconds(self) -> float:
+        with self._pending_lock:
+            if self._first is None:
+                return self.interval
+            return max(0.0, self._first + self.batch_seconds - monotonic())
 
 
     def run_now(self, job: Any = None) -> dict[str, Any]:
@@ -62,6 +90,8 @@ class ContextJob:
         backend/server/jobs.py) the local model then checks the least certain decisions (review.py)."""
         if job is not None:
             job.check("Building segments")
+        with self._pending_lock:  # rows recorded from here on belong to the next batch
+            self._pending, self._first = 0, None
         result = pipeline.run(self.sessions, self.encode, self.model_name, ongoing=self.ongoing())
         if job is not None:
             checked = review.run(self.sessions, self.model_name, job)
@@ -113,5 +143,13 @@ class ContextJob:
             except Exception as error:  # keep the backend up; the next run tries again
                 traceback.print_exc(file=sys.stderr)
                 self.state, self.error = "failed", f"{type(error).__name__}: {error}"
-            self._wake.wait(self.interval)
-            self._wake.clear()
+            # Wait for a full batch, the batch deadline, or (no new rows) the idle interval.
+            while not self._stop.is_set():
+                wait = self._wait_seconds()
+                if wait <= 0:
+                    break
+                if not self._wake.wait(wait):
+                    break  # deadline or idle interval reached
+                self._wake.clear()
+                if self._due():
+                    break
