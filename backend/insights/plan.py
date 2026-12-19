@@ -666,6 +666,13 @@ def generate_insight_for_signal(
         input_hash = dossier["inputHash"]
         if store.is_failed_same_input(db, dedupe_key, input_hash):
             return {"status": "skipped", "reason": "previously_failed"}
+        rejected_same_input = db.scalar(
+            select(Insight.id)
+            .where(Insight.input_hash == input_hash, Insight.feedback == "not_useful")
+            .limit(1)
+        )
+        if rejected_same_input is not None:
+            return {"status": "skipped", "reason": "rejected_before"}
         if not manual and store.failed_recently(db, dedupe_key, stamp, RETRY_AFTER):
             return {"status": "skipped", "reason": "recently_failed"}
         if not manual and store.attempts_since(db, stamp - timedelta(hours=1)) >= MAX_ATTEMPTS_PER_HOUR:
@@ -758,6 +765,16 @@ def generate_insight_for_signal(
     with sessions.begin() as db:
         if db.scalar(select(Insight.id).where(Insight.dedupe_key == dedupe_key)) is not None:
             return {"status": "skipped", "reason": "duplicate"}
+        rejected_titles = {
+            " ".join(t.split()).casefold()
+            for t in db.scalars(
+                select(Insight.title)
+                .where(Insight.context_id == context_id, Insight.feedback == "not_useful")
+            )
+        }
+        if " ".join(written["title"].split()).casefold() in rejected_titles:
+            store.record_failure(db, dedupe_key, input_hash, "rejected_title", stamp)
+            return {"status": "skipped", "reason": "rejected_before"}
         row = Insight(
             context_id=context_id,
             signal=signal_name,

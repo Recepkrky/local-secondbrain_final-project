@@ -428,7 +428,7 @@ def set_feedback(
             row.feedback = value
             row.feedback_at = stamp
             row.updated_at = stamp
-            if value == "not_now":
+            if value in ("not_now", "not_useful"):
                 row.status = "dismissed"
                 delete_pending_web(db, row.id)
             elif row.status == "new":

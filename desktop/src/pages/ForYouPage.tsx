@@ -89,15 +89,15 @@ export function ForYouPage({
     setLoading(true);
     setError(null);
     try {
-      const statusParam: InsightStatus[] | undefined =
+      const statusParam: InsightStatus[] =
         filter === "active"
           ? ["new", "seen", "needs_approval"]
           : filter === "saved"
             ? ["saved"]
-            : undefined;
+            : ["new", "seen", "needs_approval", "saved"];
       const [listRes, setRes] = await Promise.all([
         listInsights({
-          ...(statusParam ? { status: statusParam } : {}),
+          status: statusParam,
           limit: 60,
         }),
         getInsightSettings(),
@@ -168,7 +168,7 @@ export function ForYouPage({
       if (value === "useful") {
         onNotify("Marked useful — future suggestions will learn from this.");
       } else if (value === "not_useful") {
-        onNotify("Marked not useful.");
+        onNotify("Card removed — won't show this again.");
       } else if (value === "not_now") {
         onNotify("Hidden for now.");
       } else {

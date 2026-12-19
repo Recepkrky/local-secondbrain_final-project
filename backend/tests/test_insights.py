@@ -742,13 +742,33 @@ class InsightsTests(unittest.TestCase):
         created2 = self.call("insights.refresh", {"contextId": 2})["result"]["insight"]
         self.assertIn(created["title"], planner_payloads[-1]["userFeedback"]["useful"])
 
-        # Mark second card not_useful and check insights.stats.
-        self.call("insights.feedback", {"id": created2["id"], "value": "not_useful"})
+        # Mark second card not_useful: immediately dismissed, hidden from active/all lists,
+        # recorded in stats, and never recreated even on a later run with a different dedupe_key.
+        fb2 = self.call("insights.feedback", {"id": created2["id"], "value": "not_useful"})["result"]
+        self.assertEqual(fb2["insight"]["status"], "dismissed")
+        active_ids = [
+            i["id"]
+            for i in self.call("insights.list", {"status": ["new", "seen", "needs_approval", "saved"]})["result"]["insights"]
+        ]
+        self.assertNotIn(created2["id"], active_ids)
+
+        # Attempting to generate the same card title again for context 2 is blocked.
+        with self.sessions() as db:
+            sig2 = signals.detect_returned(db, now=self.now, context_id=2, tz=TZ_PLUS3)
+            assert sig2 is not None
+        sig2_later = {**sig2, "dedupeKey": "returned:2:later-day"}
+        retry_res = plan.generate_insight_for_signal(
+            self.sessions, sig2_later, [sig2_later], now=self.now + timedelta(days=2),
+            tz=TZ_PLUS3, generate=recording_gen, allow_optional=lambda: True,
+        )
+        self.assertEqual((retry_res["status"], retry_res["reason"]), ("skipped", "rejected_before"))
+
         stats = self.call("insights.stats")["result"]
         self.assertEqual(stats["total"], 2)
         self.assertEqual(stats["byFeedback"]["useful"], 1)
         self.assertEqual(stats["byFeedback"]["not_useful"], 1)
         self.assertEqual(stats["byStatus"]["saved"], 1)
+        self.assertEqual(stats["byStatus"]["dismissed"], 1)
         self.assertIn("returned", stats["bySignal"])
 
     # --- 8. Replay CLI read-only + CSV output ---
