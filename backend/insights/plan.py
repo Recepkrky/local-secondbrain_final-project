@@ -42,6 +42,18 @@ MAX_ACTIONS = 2
 MAX_TOOL_RESULTS = 3
 MAX_PASSAGE_CHARS = 400
 TIMELINE_DAYS = 14
+# Automatic runs: every planner call costs a model call (2-5 s of GPU) whether or not a card
+# comes out, so attempts are capped, and a key that failed or was skipped waits before retrying
+# even though a live context's input changes every few minutes.
+MAX_ATTEMPTS_PER_HOUR = 4
+RETRY_AFTER = timedelta(hours=3)
+MEMORY_EVERY = timedelta(minutes=10)
+MEMORY_KEY = "insights.memory_at"
+# A cited source must share a word with the sentence (the validator otherwise only checks numbers).
+_WORD = __import__("re").compile(r"[^\W\d_]{4,}")
+_COMMON = set("this that with from have been were your their there about which into over also "
+              "work worked working recent recently context summary session sessions file files "
+              "including included involves involved user".split())
 
 PLANNER_PROMPT = (
     "You are a proactive assistant looking at the user's current context and recent work. "
@@ -50,7 +62,7 @@ PLANNER_PROMPT = (
     "resurfacing an older relevant file/article, or—only when `search_web` is listed in "
     "`availableTools`—suggesting a specific web search). "
     "Respect `userFeedback` (prefer styles like `useful`, avoid styles like `notUseful`). "
-    "Set `skip: true` if nothing genuinely useful is warranted. "
+    "Set `skip: true` if nothing genuinely useful is warranted, or if you would need to ask the user something. "
     "Otherwise give `need` (what would help, in your own words, <= 200 chars), `why` (<= 300 chars), "
     "and 0 to 2 tool actions from `availableTools`: "
     "`read` with integer `ref` (a 1-based candidate number — prefer calling `read` on a relevant "
@@ -522,6 +534,33 @@ def _compact_cited_sources(
     return remapped_body, compact_sources
 
 
+def _words(text: str) -> set[str]:
+    return {word for word in _WORD.findall(text.casefold()) if word not in _COMMON}
+
+
+def _supported(
+    sentences: list[dict[str, Any]], numbered_sources: list[dict[str, Any]], drops: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Keep a citation only when the source shares a word with the sentence; a sentence left
+    without sources is dropped (e.g. "110 minutes on kisisel-bellek" cited to an unrelated page).
+    A source without words of four or more letters cannot be judged and is kept."""
+    kept: list[dict[str, Any]] = []
+    for sentence in sentences:
+        words = _words(sentence["text"])
+        sources = []
+        for n in sentence["sources"]:
+            source = numbered_sources[n - 1]
+            source_words = _words(f"{source.get('title', '')} {source.get('excerpt', '')}")
+            if not source_words or words & source_words:  # nothing to compare: keep it
+                sources.append(n)
+        drops["dropped_sources"] = drops.get("dropped_sources", 0) + len(sentence["sources"]) - len(sources)
+        if sources:
+            kept.append({**sentence, "sources": sources})
+        else:
+            drops["dropped_sentences"] = drops.get("dropped_sentences", 0) + 1
+    return kept
+
+
 def _run_writer(
     *,
     need: str,
@@ -566,6 +605,7 @@ def _run_writer(
         }
 
     valid, drops = store.validate_sentences(parsed.body, len(numbered_sources), max_sentences=4)
+    valid = _supported(valid, numbered_sources, drops)
     if not valid:
         return {"ok": False, "error": "no_cited_sentences", "drops": drops}
 
@@ -626,6 +666,10 @@ def generate_insight_for_signal(
         input_hash = dossier["inputHash"]
         if store.is_failed_same_input(db, dedupe_key, input_hash):
             return {"status": "skipped", "reason": "previously_failed"}
+        if not manual and store.failed_recently(db, dedupe_key, stamp, RETRY_AFTER):
+            return {"status": "skipped", "reason": "recently_failed"}
+        if not manual and store.attempts_since(db, stamp - timedelta(hours=1)) >= MAX_ATTEMPTS_PER_HOUR:
+            return {"status": "skipped", "reason": "attempt_limit"}
 
     if not manual and not allow_optional():
         return {"status": "skipped", "reason": "budget"}
@@ -643,7 +687,7 @@ def generate_insight_for_signal(
             store.record_failure(db, dedupe_key, input_hash, f"planner:{type(error).__name__}: {error}", stamp)
         return {"status": "failed", "stage": "planner", "error": type(error).__name__}
 
-    if plan.skip or not plan.need.strip():
+    if plan.skip or not plan.need.strip() or "?" in plan.need:
         with sessions.begin() as db:
             store.record_failure(db, dedupe_key, input_hash, "planner_skipped", stamp)
         return {"status": "skipped", "reason": "planner_skipped"}
@@ -872,16 +916,30 @@ def run_auto_triggers(
     if not allow_optional():
         return {"created": 0, "skipped": "budget"}
 
-    # Step 1: update memory summaries first (cheap, bounded).
-    mem_counts = memory.refresh_memory(
-        sessions, generate=generate, allow_optional=allow_optional,
-        search_engine=search_engine, now=stamp, model_name=model_name, job=job, tz=tz,
-    )
-
     context_changed = last_ctx_id != current_ctx_id
     first_today = last_daily_date != today_iso
 
+    # Step 1: memory summaries, at most every MEMORY_EVERY (this runs on every pipeline batch).
+    mem_counts: dict[str, int] = {}
     with sessions() as db:
+        memory_row = db.get(RuntimeState, MEMORY_KEY)
+        try:
+            memory_due = memory_row is None or stamp - store.utc(datetime.fromisoformat(str(memory_row.value))) >= MEMORY_EVERY
+        except (TypeError, ValueError):
+            memory_due = True
+    if memory_due or context_changed:
+        mem_counts = memory.refresh_memory(
+            sessions, generate=generate, allow_optional=allow_optional,
+            search_engine=search_engine, now=stamp, model_name=model_name, job=job, tz=tz,
+        )
+        with sessions.begin() as db:
+            db.merge(RuntimeState(key=MEMORY_KEY, value=stamp.isoformat(timespec="seconds")))
+
+    with sessions() as db:
+        # The full signals (resurface scans files and captures) only when something may fire.
+        if not (context_changed or first_today) and signals.detect_returned(
+                db, context_id=current_ctx_id, now=stamp, tz=tz, latest_segment=latest) is None:
+            return {"created": 0, "insights": [], "memory": mem_counts, "contextId": current_ctx_id}
         fired = signals.collect_signals(
             db, current_ctx_id, now=stamp, tz=tz, latest_segment=latest,
             embeddings=embeddings, title_cache=title_cache,

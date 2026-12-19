@@ -4,7 +4,7 @@ All timestamps are stored in SQLite as UTC and formatted on the wire in local ti
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -79,11 +79,18 @@ def _setting_bool(db: Session, key: str, default: bool) -> bool:
 
 # --- Citation validation shared by memory.py and plan.py ---
 
-INLINE_CITE_RE = re.compile(r"\s*\[(?:\d+(?:\s*,\s*\d+)*)\]")
+# "[1]", "[1, 2]", and the "(source 1)" / "(sources 4, 5)" forms the model also writes.
+INLINE_CITE_RE = re.compile(
+    r"\s*(?:\[(?:\d+(?:\s*,\s*\d+)*)\]|\((?:sources?\s*\d+(?:\s*(?:,|and)\s*(?:sources?\s*)?\d+)*)\))",
+    re.IGNORECASE,
+)
 
 
 def _strip_inline_citations(text: str) -> str:
     cleaned = INLINE_CITE_RE.sub("", text)
+    # Commas left between removed citations ("extensions (source 2), (source 3).")
+    cleaned = re.sub(r"(?:\s*,)+(?=\s*(?:[.;:!?]|$))", "", cleaned)
+    cleaned = re.sub(r",(?:\s*,)+", ",", cleaned)
     # Collapse any double space left before punctuation.
     cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
     return " ".join(cleaned.split()).strip()
@@ -213,6 +220,32 @@ def record_failure(db: Session, dedupe_key: str, input_hash: str, error: str, st
             "at": utc(stamp).isoformat(timespec="seconds"),
         },
     ))
+
+
+def failed_recently(db: Session, dedupe_key: str, now: datetime, within: timedelta) -> bool:
+    """A failed or skipped attempt for this key, whatever its input: the input of a live context
+    changes every few minutes, so input-hash equality alone does not stop repeated attempts."""
+    row = db.get(RuntimeState, failed_key(dedupe_key))
+    if row is None or not isinstance(row.value, dict) or not row.value.get("at"):
+        return False
+    try:
+        at = datetime.fromisoformat(str(row.value["at"]))
+    except ValueError:
+        return False
+    return utc(now) - utc(at) < within
+
+
+def attempts_since(db: Session, since: datetime) -> int:
+    """Planner attempts since `since`: cards created plus failed or skipped attempts."""
+    created = int(db.scalar(select(func.count()).select_from(Insight).where(Insight.created_at >= utc(since))) or 0)
+    failed = 0
+    for value in db.scalars(select(RuntimeState.value).where(RuntimeState.key.like(f"{FAILED_PREFIX}%"))):
+        try:
+            if isinstance(value, dict) and utc(datetime.fromisoformat(str(value.get("at")))) >= utc(since):
+                failed += 1
+        except (TypeError, ValueError):
+            continue
+    return created + failed
 
 
 def clear_failure(db: Session, dedupe_key: str) -> None:

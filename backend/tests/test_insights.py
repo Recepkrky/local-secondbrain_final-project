@@ -466,13 +466,20 @@ class InsightsTests(unittest.TestCase):
             return schema.model_validate({
                 "title": "X" * 160,  # clipped to 120
                 "body": [
-                    {"text": "S" * 500, "sources": [1, 999]},   # keeps [1], drops 999, clips text to 400
+                    # keeps [1] (shares its title), drops 999, clips to 400
+                    {"text": payload["sources"][0]["title"] + " " + "S" * 500, "sources": [1, 999]},
                     {"text": "Unsourced dropped.", "sources": [888]},  # dropped
                 ],
             })
 
-        r3 = plan.generate_insight_for_signal(
+        # A key that failed waits RETRY_AFTER before an automatic retry, even with a new input.
+        r_wait = plan.generate_insight_for_signal(
             self.sessions, sig, [sig], now=self.now, tz=TZ_PLUS3, generate=partial_writer, allow_optional=lambda: True,
+        )
+        self.assertEqual((r_wait["status"], r_wait["reason"]), ("skipped", "recently_failed"))
+        r3 = plan.generate_insight_for_signal(
+            self.sessions, sig, [sig], now=self.now + plan.RETRY_AFTER, tz=TZ_PLUS3, generate=partial_writer,
+            allow_optional=lambda: True,
         )
         self.assertEqual(r3["status"], "created")
         self.assertEqual(len(r3["insight"]["title"]), 120)
@@ -490,6 +497,50 @@ class InsightsTests(unittest.TestCase):
         self.assertEqual(cleaned[0]["sources"], [1])
 
     # --- 5. Executor limits + planner limits, cooldown, mute, budget, settings, recording-only ---
+
+    def test_review_fixes_citations_overlap_question_need_and_attempt_cap(self) -> None:
+        # "(source 1)" forms are stripped like "[1]".
+        self.assertEqual(store._strip_inline_citations("Indexing with BGE (source 1). Done (sources 4, 5)."),
+                         "Indexing with BGE. Done.")
+        self.assertEqual(store._strip_inline_citations("Browser extensions (source 2), (source 3), (source 4)."),
+                         "Browser extensions.")
+        # A citation to an unrelated source is dropped; a sentence left without one is dropped.
+        sources = [{"number": 1, "title": "TU Munchen computer engineering master"},
+                   {"number": 2, "title": "kisisel-bellek session", "excerpt": "Indexing pipeline batches"}]
+        drops: dict[str, int] = {}
+        kept = plan._supported([{"text": "Spent 110 minutes on kisisel-bellek.", "sources": [1, 2]},
+                                {"text": "Applied for the master programme.", "sources": [2]}], sources, drops)
+        self.assertEqual(kept, [{"text": "Spent 110 minutes on kisisel-bellek.", "sources": [2]}])
+        self.assertEqual(drops, {"dropped_sources": 2, "dropped_sentences": 1})
+
+        self._add_context(1, "Core")
+        self._add_segment(context_id=1, started_at=self.now - timedelta(days=7), active_seconds=600, title="Old")
+        self._add_segment(context_id=1, started_at=self.now - timedelta(minutes=10), active_seconds=600, title="Now")
+        with self.sessions() as db:
+            sig = signals.detect_returned(db, now=self.now, context_id=1, tz=TZ_PLUS3)
+        calls = 0
+
+        def asks(prompt: str, payload: dict[str, Any], schema: Any, tokens: int = 256) -> Any:
+            nonlocal calls
+            calls += 1
+            return schema.model_validate({"skip": False, "need": "What would you like to do next?", "why": "",
+                                          "actions": []})
+
+        # A need that asks the user is a skip, recorded so it is not retried at once.
+        first = plan.generate_insight_for_signal(self.sessions, sig, [sig], now=self.now, tz=TZ_PLUS3,
+                                                 generate=asks, allow_optional=lambda: True)
+        self.assertEqual((first["status"], first["reason"]), ("skipped", "planner_skipped"))
+        # Attempts are capped per hour: three more keys fail, the fifth key is not tried.
+        for n in range(3):
+            other = {**sig, "contextId": 1, "signal": f"returned{n}", "dedupeKey": f"returned:1:extra{n}"}
+            plan.generate_insight_for_signal(self.sessions, other, [other], now=self.now, tz=TZ_PLUS3,
+                                             generate=asks, allow_optional=lambda: True)
+        self.assertEqual(calls, 4)
+        fifth = {**sig, "signal": "returned9", "dedupeKey": "returned:1:extra9"}
+        capped = plan.generate_insight_for_signal(self.sessions, fifth, [fifth], now=self.now, tz=TZ_PLUS3,
+                                                  generate=asks, allow_optional=lambda: True)
+        self.assertEqual((capped["status"], capped["reason"]), ("skipped", "attempt_limit"))
+        self.assertEqual(calls, 4)
 
     def test_executor_limits_and_planner_guards(self) -> None:
         self._add_context(1, "Core")
@@ -603,7 +654,8 @@ class InsightsTests(unittest.TestCase):
             # Writer: cite the web source (source #1 after deduplication).
             return schema.model_validate({
                 "title": "Tokio async mutex guidance",
-                "body": [{"text": "Avoid holding std::sync::Mutex across await points.", "sources": [1]}],
+                "body": [{"text": f"{(payload.get('sources') or [{'title': 'Rust'}])[0]['title']}: avoid holding std::sync::Mutex across await points.",
+                          "sources": [1]}],
             })
 
         def fake_web(query: str) -> list[dict[str, Any]]:
