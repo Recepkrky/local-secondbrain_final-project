@@ -3535,3 +3535,13 @@
 .watch-remove-confirm .btn-danger-ghost {
   height: 28px;
 }
+
+/* Watched locations while another Core window records: shown, not editable */
+.watch-readonly-note {
+  margin: 4px 0 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--badge-muted-bg);
+  color: var(--badge-muted-ink);
+  font-size: 12.5px;
+}

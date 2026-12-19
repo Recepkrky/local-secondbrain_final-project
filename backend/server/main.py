@@ -1075,11 +1075,14 @@ class Server:
 
 
     def _watch_list_payload(self, watcher: Watcher) -> dict[str, Any]:
-        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
-
         with watcher._lock:
             roots = list(watcher.roots)
             files = list(watcher.files)
+        return {**self._locations_payload(roots, files, watcher.handler.pipeline.ignores), "readOnly": False}
+
+
+    def _locations_payload(self, roots: list[Path], files: list[Path], ignores: dict[Path, Any]) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
 
         with self.sessions() as database:
             tracked_rows = list(database.execute(select(File.path, File.index_status)))
@@ -1098,7 +1101,7 @@ class Server:
             )
             gitignore = root / GITIGNORE_NAME
             has_local_gitignore = gitignore.is_file() and not gitignore.is_symlink()
-            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            matcher = ignores.get(root) or IgnoreMatcher(root)
             inherited = matcher.inherited_gitignore()
             root_entries.append({
                 "path": str(root),
@@ -1127,8 +1130,14 @@ class Server:
 
 
     def list_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:
-        watcher: Watcher = self._require_watcher()
-        return self._watch_list_payload(watcher)
+        if self.watcher is None:
+            # Another backend records (or watching is off): show what is saved, without changing it.
+            from backend.fileTrack.main import WATCH_FOLDER
+
+            roots, files = load_watch_paths(self.sessions, WATCH_FOLDER)
+            return {**self._locations_payload(roots, files, {}), "readOnly": True,
+                    "reason": self.recording_elsewhere or "file watching is off (--no-watch)"}
+        return self._watch_list_payload(self.watcher)
 
 
     def add_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:

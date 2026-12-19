@@ -478,6 +478,29 @@ class IgnorePipelineAndServerTests(unittest.TestCase):
         self.assertIsNone(escaped_matcher.inherited_gitignore())
         self.assertFalse(escaped_matcher.is_ignored(ignored_sub / "notes.md"))
 
+    def test_watch_list_is_read_only_where_another_backend_records(self) -> None:
+        from backend.server.main import save_watch_paths
+
+        stream = io.StringIO()
+        server = Server(Output(stream), self.sessions, search_engine=None)
+        self.addCleanup(server.close)
+        server.recording_elsewhere = "another Core backend (pid 123) is already recording to this database"
+        project = self.base / "saved_project"
+        project.mkdir()
+        save_watch_paths(self.sessions, [project], [])
+        future = server.handle_line(json.dumps({"id": 1, "method": "files.watch.list"}))
+        assert future is not None
+        future.result(timeout=10)
+        reply = json.loads(stream.getvalue().splitlines()[-1])["result"]
+        self.assertTrue(reply["readOnly"])
+        self.assertIn("pid 123", reply["reason"])
+        self.assertEqual([root["path"] for root in reply["roots"]], [str(project.resolve())])
+        # changing the locations still needs the watcher
+        future = server.handle_line(json.dumps({"id": 2, "method": "files.watch.add", "params": {"path": str(project)}}))
+        assert future is not None
+        future.result(timeout=10)
+        self.assertEqual(json.loads(stream.getvalue().splitlines()[-1])["error"]["code"], "unavailable")
+
     def test_multi_watch_add_remove_persistence_and_single_files(self) -> None:
         stream = io.StringIO()
         server = Server(Output(stream), self.sessions, search_engine=None)

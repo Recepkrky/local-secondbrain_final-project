@@ -117,6 +117,9 @@ export interface WatchedFile {
 export interface WatchList {
   roots: WatchedRoot[];
   files: WatchedFile[];
+  /** True where this backend does not watch (another Core records): saved locations, not editable here. */
+  readOnly?: boolean;
+  reason?: string;
 }
 
 export interface AddWatchResult extends WatchList {

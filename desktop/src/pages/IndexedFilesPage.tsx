@@ -288,12 +288,12 @@ export function IndexedFilesPage({
   }, [statusFilter, fileEventVersion, watcherAvailable, loadPage, loadIgnored]);
 
   useEffect(() => {
+    // The saved locations are shown even where this backend does not watch (read-only then).
+    void loadWatchList();
     if (!watcherAvailable) {
-      setWatchList(null);
       setIgnoredList(null);
       return;
     }
-    void loadWatchList();
     void loadIgnored();
   }, [watcherAvailable, fileEventVersion, loadWatchList, loadIgnored]);
 
@@ -467,7 +467,7 @@ export function IndexedFilesPage({
         className={className}
         aria-label={`Stop watching ${label}`}
         title={title}
-        disabled={watchBusy || removingWatch === path}
+        disabled={watchBusy || removingWatch === path || !watcherAvailable}
         onClick={() => setConfirmingRemove(path)}
       >
         {idle}
@@ -683,7 +683,7 @@ export function IndexedFilesPage({
       />
 
       <main id="main" className="page-main">
-        {watcherAvailable && (
+        {(watcherAvailable || watchList) && (
           <section className="settings-card watch-card" aria-label="Watched locations">
             <div className="setting-rows">
               <div className="setting-row watch-card-header">
@@ -700,7 +700,7 @@ export function IndexedFilesPage({
                   <button
                     type="button"
                     className="btn-primary btn-xs"
-                    disabled={watchBusy}
+                    disabled={watchBusy || !watcherAvailable}
                     onClick={() => void handlePick("folder")}
                   >
                     <PlusIcon />
@@ -709,7 +709,7 @@ export function IndexedFilesPage({
                   <button
                     type="button"
                     className="btn-secondary btn-xs"
-                    disabled={watchBusy}
+                    disabled={watchBusy || !watcherAvailable}
                     onClick={() => void handlePick("file")}
                   >
                     <PlusIcon />
@@ -718,7 +718,7 @@ export function IndexedFilesPage({
                   <button
                     type="button"
                     className="btn-secondary btn-xs"
-                    disabled={watchBusy}
+                    disabled={watchBusy || !watcherAvailable}
                     aria-expanded={pathInputOpen}
                     onClick={() => setPathInputOpen((open) => !open)}
                   >
@@ -733,6 +733,14 @@ export function IndexedFilesPage({
                   )}
                 </div>
               </div>
+
+              {!watcherAvailable && (
+                <div className="watch-readonly-note" role="status">
+                  <strong>Read-only here.</strong>{" "}
+                  {topbar.backendStatus?.watching.reason || watchList?.reason || "File watching is off in this window."}
+                  {" "}Close the other Core window, then restart this one to add or remove locations.
+                </div>
+              )}
 
               {pathInputOpen && (
                 <form className="setting-row watch-path-form" onSubmit={(e) => void handleAddManualPath(e)}>
@@ -815,6 +823,7 @@ export function IndexedFilesPage({
                         type="button"
                         className={isSelected ? "btn-primary btn-xs" : "btn-secondary btn-xs"}
                         aria-expanded={isSelected}
+                        disabled={!watcherAvailable}
                         onClick={() => handleOpenIgnoreForRoot(root.path)}
                       >
                         {root.coreignoreRuleCount > 0
