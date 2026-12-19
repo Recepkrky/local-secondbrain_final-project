@@ -15,13 +15,17 @@ WATCH_FOLDER: Path = Path(__file__).resolve().parent / "core"
 
 def start_watching(directory: Path, handler: customHandler) -> BaseObserver:
     # Also used by the stdin/stdout server (backend/server), which runs the watcher in a thread.
+    directory = directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    handler.pipeline.set_watch_root(directory)
     observer: BaseObserver = Observer()
     observer.schedule(handler, str(directory), recursive=True)
     observer.start()
 
-    # Files changed, added or deleted while nothing was watching.
-    for path in set(handler.pipeline.recover()) | set(directory.rglob("*")):
+    # Drop previously indexed files now matched by ignore rules, then queue files changed,
+    # added or deleted while nothing was watching.
+    handler.reconcile(directory, queue_new=False)
+    for path in set(handler.pipeline.recover()) | set(handler.pipeline.iter_watch_files(directory)):
         if path.is_file() or not path.exists():
             handler.dispatch(FileCreatedEvent(str(path)))
     return observer

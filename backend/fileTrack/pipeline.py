@@ -15,6 +15,7 @@ from backend.database.main import Chunk, File, VirtualFolderFile, Link, initiali
 from backend.activity.intake import link_document
 from backend.database.projects import find_project_id
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
+from backend.fileTrack.ignore import IGNORE_FILES, IgnoreMatcher
 from backend.parser import Document, SUPPORTED_SUFFIXES, parse_document
 from backend.parser.text import parse_markdown, parse_text
 
@@ -25,7 +26,32 @@ class FileChanged(Exception):
     pass
 
 
-def is_supported_file(path: Path, excluded_folders: tuple[Path, ...] = ()) -> bool:
+def is_ignore_file(path: Path, watch_root: Path | None) -> bool:
+    if watch_root is None or path.name not in IGNORE_FILES:
+        return False
+    resolved: Path = path.resolve()
+    if not resolved.is_relative_to(watch_root):
+        return False
+    parent_parts: tuple[str, ...] = resolved.parent.relative_to(watch_root).parts
+    return not any(part in EXCLUDED_NAMES or part.startswith(".") for part in parent_parts)
+
+
+def is_excluded_directory(
+    directory: Path, excluded_folders: tuple[Path, ...] = (), ignore: IgnoreMatcher | None = None,
+) -> bool:
+    name: str = directory.name
+    if name in EXCLUDED_NAMES or name.startswith("."):
+        return True
+    resolved: Path = directory.resolve()
+    if any(resolved == folder.resolve() or folder.resolve() in resolved.parents
+           for folder in excluded_folders):
+        return True
+    return ignore is not None and ignore.is_ignored(resolved, is_dir=True)
+
+
+def is_supported_file(
+    path: Path, excluded_folders: tuple[Path, ...] = (), ignore: IgnoreMatcher | None = None,
+) -> bool:
     path = path.absolute()
 
     if path.suffix.lower() not in SUPPORTED_SUFFIXES:
@@ -42,8 +68,10 @@ def is_supported_file(path: Path, excluded_folders: tuple[Path, ...] = ()) -> bo
         return False
 
     resolved: Path = path.resolve()
-    return not any(resolved == folder.resolve() or folder.resolve() in resolved.parents
-                   for folder in excluded_folders)
+    if any(resolved == folder.resolve() or folder.resolve() in resolved.parents
+           for folder in excluded_folders):
+        return False
+    return not (ignore is not None and ignore.is_ignored(resolved))
 
 
 def disk_path(path: Path) -> Path:
@@ -124,16 +152,52 @@ class FilePipeline:
         self, embeddings: EmbeddingStore | None = None,
         sessions: sessionmaker[Session] = session,
         excluded_folders: tuple[Path, ...] = (), stable_seconds: float = 2,
+        watch_root: Path | None = None,
     ) -> None:
         self.embeddings: EmbeddingStore = embeddings or EmbeddingStore()
         self.sessions: sessionmaker[Session] = sessions
         self.excluded_folders: tuple[Path, ...] = excluded_folders
         self.stable_seconds: float = stable_seconds
+        self.watch_root: Path | None = watch_root.resolve() if watch_root is not None else None
+        self.ignore: IgnoreMatcher | None = IgnoreMatcher(self.watch_root) if self.watch_root is not None else None
 
         self._lock: LockType = Lock()
 
         with sessions() as database:
             initialize_database(database.get_bind())
+
+
+    def set_watch_root(self, watch_root: Path) -> None:
+        resolved: Path = watch_root.resolve()
+        if self.watch_root == resolved and self.ignore is not None:
+            return
+        self.watch_root = resolved
+        self.ignore = IgnoreMatcher(resolved)
+
+
+    def is_supported(self, path: Path) -> bool:
+        return is_supported_file(path, self.excluded_folders, self.ignore)
+
+
+    def tracked_paths(self) -> set[str]:
+        with self.sessions() as database:
+            return set(database.scalars(select(File.path)))
+
+
+    def iter_watch_files(self, directory: Path) -> list[Path]:
+        root: Path = directory.resolve()
+        found: list[Path] = []
+        for current, dirnames, filenames in os.walk(root):
+            current_path: Path = Path(current)
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if not is_excluded_directory(current_path / name, self.excluded_folders, self.ignore)
+            )
+            for filename in sorted(filenames):
+                candidate: Path = current_path / filename
+                if self.is_supported(candidate):
+                    found.append(candidate)
+        return found
 
 
     def process(self, path: Path) -> dict[str, Any]:
@@ -143,7 +207,7 @@ class FilePipeline:
 
     def _process(self, path: Path) -> dict[str, Any]:
         info: dict[str, Any] = {"name": path.name, "path": str(path)}
-        if not is_supported_file(path, self.excluded_folders):
+        if not self.is_supported(path):
             return {**info, "status": "ignored"}
 
         file_id: int | None = None
@@ -272,7 +336,7 @@ class FilePipeline:
     def move(self, source: Path, destination: Path) -> dict[str, Any]:
         with self._lock:
             source, destination = source.resolve(), disk_path(destination)
-            if not is_supported_file(destination, self.excluded_folders):
+            if not self.is_supported(destination):
                 return self._delete(source)
             if exists_as_spelled(source) or not destination.exists():
                 return self._process(destination)

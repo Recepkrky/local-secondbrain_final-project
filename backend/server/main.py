@@ -39,6 +39,7 @@ MAX_PENDING: int = 16  # requests waiting or running; more are answered with "bu
 MAX_RESULTS: int = 50
 MAX_LIMIT: int = 500
 MAX_FILES: int = 1000  # per files.list page
+MAX_IGNORE_BYTES: int = 100_000
 
 
 def log(message: str) -> None:
@@ -425,6 +426,8 @@ class Server:
             "browser.recent": self.recent_browser,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
+            "files.ignore.get": self.get_ignore,
+            "files.ignore.set": self.set_ignore,
             "tracking.pause": self.pause_tracking,
             "tracking.resume": self.resume_tracking,
             "contexts.list": self.list_contexts,
@@ -774,6 +777,75 @@ class Server:
         return {"total": total, "files": listed}
 
 
+    def _require_watcher(self) -> Watcher:
+        if self.watcher is None:
+            raise RequestError("unavailable", self.recording_elsewhere
+                               or "file watching is off (--no-watch)")
+        return self.watcher
+
+
+    def _ignore_payload(self, folder: Path, content: str, exists: bool) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME
+        from backend.fileTrack.pipeline import EXCLUDED_NAMES
+
+        gitignore: Path = folder / GITIGNORE_NAME
+        return {
+            "folder": str(folder),
+            "path": str(folder / COREIGNORE_NAME),
+            "exists": exists,
+            "content": content,
+            "gitignore": {"path": str(gitignore), "exists": gitignore.is_file()},
+            "defaults": sorted(EXCLUDED_NAMES),
+        }
+
+
+    def get_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Read the watched folder's optional `.coreignore` file and default exclusions."""
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
+        folder: Path = self._require_watcher().folder
+        coreignore: Path = folder / COREIGNORE_NAME
+        if coreignore.is_dir():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} is a directory")
+        exists: bool = coreignore.is_file()
+        content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
+        return self._ignore_payload(folder, content, exists)
+
+
+    def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
+        watcher: Watcher = self._require_watcher()
+        content: Any = params.get("content")
+        if not isinstance(content, str) or len(content) > MAX_IGNORE_BYTES:
+            raise RequestError("invalid_params", f"content must be a string up to {MAX_IGNORE_BYTES} characters")
+
+        folder: Path = watcher.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        coreignore: Path = folder / COREIGNORE_NAME
+        if coreignore.is_dir():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} is a directory")
+
+        normalized: str = content.replace("\r\n", "\n").replace("\r", "\n")
+        if normalized == "":
+            if coreignore.is_file():
+                coreignore.unlink()
+            saved: str = ""
+        else:
+            saved = normalized if normalized.endswith("\n") else normalized + "\n"
+            coreignore.write_text(saved, encoding="utf-8")
+
+        watcher.handler.pipeline.set_watch_root(folder)
+        removed, queued = watcher.handler.reconcile(folder, queue_new=True)
+        removed_count: int = sum(1 for item in removed if item.get("status") == "deleted")
+        return {
+            **self._ignore_payload(folder, saved, coreignore.is_file()),
+            "removed": removed_count,
+            "queued": len(queued),
+        }
+
+
     def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
         # One switch for privacy: windows and media alike.
         for part in self.trackers():
@@ -891,8 +963,11 @@ def main() -> None:
 
             server.receiver = Receiver(args.browser_port or PORT, sessions, server.on_browser_capture)
         if not args.no_watch:
-            pipeline: FilePipeline = FilePipeline(EmbeddingStore(args.index_dir, model), sessions)
-            server.watcher = Watcher(args.watch.resolve(), pipeline, server.on_file_result)
+            watch_folder: Path = args.watch.resolve()
+            pipeline: FilePipeline = FilePipeline(
+                EmbeddingStore(args.index_dir, model), sessions, watch_root=watch_folder,
+            )
+            server.watcher = Watcher(watch_folder, pipeline, server.on_file_result)
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)
             if not args.no_media:

@@ -92,6 +92,21 @@ export interface IndexedFile {
   modified_at: string | null;
 }
 
+/** Optional `.coreignore` rules for the watched directory, plus whether `.gitignore` is present. */
+export interface IgnoreRules {
+  folder: string;
+  path: string;
+  exists: boolean;
+  content: string;
+  gitignore: { path: string; exists: boolean };
+  defaults: string[];
+}
+
+export interface SaveIgnoreRulesResult extends IgnoreRules {
+  removed: number;
+  queued: number;
+}
+
 /** A track playing right now (media.now, media.playing). */
 export interface NowPlaying {
   app_name: string;
@@ -225,6 +240,9 @@ export const askGeneral = (query: string, history: AskTurn[] = []) =>
   request<Answer>("ask", { query, general: true, history });
 export const listFiles = (options: { limit?: number; offset?: number; status?: string } = {}) =>
   request<{ total: number; files: IndexedFile[] }>("files.list", options);
+export const getIgnoreRules = () => request<IgnoreRules>("files.ignore.get");
+export const setIgnoreRules = (content: string) =>
+  request<SaveIgnoreRulesResult>("files.ignore.set", { content });
 export const recentActivity = (limit = 20) => request<FocusSpan[]>("activity.recent", { limit });
 export const recentMedia = (limit = 20) => request<MediaSpan[]>("media.recent", { limit });
 export const nowPlaying = () => request<{ playing: NowPlaying[]; media: ComponentStatus }>("media.now");

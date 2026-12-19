@@ -12,7 +12,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend.activity.intake import record_file_event
-from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_supported_file
+from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_ignore_file
 
 
 class customHandler(FileSystemEventHandler):
@@ -36,6 +36,7 @@ class customHandler(FileSystemEventHandler):
         self._timer: Timer | None = None
         self._generation: int = 0
         self._closed: bool = False
+        self._ignore_dirty: bool = False
 
 
     def record_and_print(self, info: dict[str, Any]) -> None:
@@ -46,19 +47,84 @@ class customHandler(FileSystemEventHandler):
         print(info, flush=True)
 
 
+    def _schedule_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._generation += 1
+        self._timer = Timer(self.buffer_seconds, self.flush, args=(self._generation,))
+        self._timer.daemon = True
+        self._timer.start()
+
+
+    def _reconcile_locked(self, root: Path) -> tuple[list[dict[str, Any]], list[Path]]:
+        if self.pipeline.ignore is not None:
+            self.pipeline.ignore.clear()
+        tracked: set[str] = self.pipeline.tracked_paths()
+        removed: list[dict[str, Any]] = []
+        for path_string in sorted(tracked):
+            path: Path = Path(path_string)
+            resolved: Path = path.resolve()
+            if resolved.is_relative_to(root) and not self.pipeline.is_supported(resolved):
+                info: dict[str, Any] = self.pipeline.remove(path)
+                self.on_result(info)
+                removed.append(info)
+                if info["status"] == "deleted":
+                    tracked.discard(path_string)
+        added: list[Path] = []
+        if root.is_dir():
+            for candidate in self.pipeline.iter_watch_files(root):
+                if str(candidate.resolve()) not in tracked:
+                    added.append(candidate)
+        return removed, added
+
+
+    def reconcile(
+        self, directory: Path | None = None, *, queue_new: bool = True,
+    ) -> tuple[list[dict[str, Any]], list[Path]]:
+        """Drop indexed files now excluded by ignore rules and return untracked supported files."""
+        with self._processing_lock:
+            target: Path | None = directory.resolve() if directory is not None else self.pipeline.watch_root
+            if target is None:
+                return [], []
+            removed, added = self._reconcile_locked(target)
+        if queue_new:
+            for path in added:
+                self.dispatch(FileCreatedEvent(str(path)))
+        return removed, added
+
+
     def dispatch(self, event: FileSystemEvent) -> None:
         if event.is_directory:
             # A folder moved out of the watched tree (e.g. to the Trash) reports only itself.
             if event.event_type == "deleted":
                 for path in self.pipeline.paths_under(Path(event.src_path)):
                     self.dispatch(FileDeletedEvent(str(path)))
+            elif event.event_type == "moved" and self.pipeline.ignore is not None:
+                src_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.src_path), is_dir=True)
+                dest_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.dest_path), is_dir=True)
+                if not src_ignored and dest_ignored:
+                    for path in self.pipeline.paths_under(Path(event.src_path)):
+                        self.dispatch(FileDeletedEvent(str(path)))
+                elif src_ignored and not dest_ignored:
+                    for path in self.pipeline.iter_watch_files(Path(event.dest_path)):
+                        self.dispatch(FileCreatedEvent(str(path)))
             return
         if event.event_type not in {"created", "modified", "deleted", "moved"}:
             return
 
-        source_supported: bool = is_supported_file(Path(event.src_path), self.pipeline.excluded_folders)
-        destination_supported: bool = event.event_type == "moved" and is_supported_file(
-            Path(event.dest_path), self.pipeline.excluded_folders
+        watch_root: Path | None = self.pipeline.watch_root
+        if (is_ignore_file(Path(event.src_path), watch_root)
+                or (event.event_type == "moved" and is_ignore_file(Path(event.dest_path), watch_root))):
+            with self._lock:
+                if self._closed:
+                    return
+                self._ignore_dirty = True
+                self._schedule_locked()
+            return
+
+        source_supported: bool = self.pipeline.is_supported(Path(event.src_path))
+        destination_supported: bool = event.event_type == "moved" and self.pipeline.is_supported(
+            Path(event.dest_path)
         )
         if not source_supported and not destination_supported:
             return
@@ -69,12 +135,7 @@ class customHandler(FileSystemEventHandler):
             self.buffer.append(event)
 
             # Restart debounce after each event.
-            if self._timer is not None:
-                self._timer.cancel()
-            self._generation += 1
-            self._timer = Timer(self.buffer_seconds, self.flush, args=(self._generation,))
-            self._timer.daemon = True
-            self._timer.start()
+            self._schedule_locked()
 
 
     def flush(self, generation: int | None = None) -> list[dict[str, Any]]:
@@ -91,18 +152,27 @@ class customHandler(FileSystemEventHandler):
                 self._generation += 1
                 events: list[FileSystemEvent] = self.buffer
                 self.buffer = []
+                ignore_dirty: bool = self._ignore_dirty
+                self._ignore_dirty = False
+                closed: bool = self._closed
 
+            data: list[dict[str, Any]] = []
+            reconcile_added: list[Path] = []
+            if ignore_dirty and self.pipeline.watch_root is not None:
+                removed, reconcile_added = self._reconcile_locked(self.pipeline.watch_root)
+                data.extend(removed)
 
             # Process each final path once.
             paths: dict[str, FileSystemEvent] = {}
+            if not closed:
+                for added_path in reconcile_added:
+                    resolved_added: str = str(added_path.resolve())
+                    paths[resolved_added] = FileCreatedEvent(resolved_added)
             for event in events:
                 paths[str(Path(event.src_path).resolve())] = event
                 if event.event_type == "moved":
                     destination: str = str(Path(event.dest_path).resolve())
                     paths[destination] = FileCreatedEvent(destination)
-
-
-            data: list[dict[str, Any]] = []
             moves: dict[str, str] = {
                 str(Path(event.src_path).resolve()): str(Path(event.dest_path).resolve())
                 for event in events if event.event_type == "moved"
@@ -128,7 +198,7 @@ class customHandler(FileSystemEventHandler):
                 if path_string in consumed:
                     continue
                 path: Path = Path(path_string)
-                if not is_supported_file(path, self.pipeline.excluded_folders):
+                if not self.pipeline.is_supported(path):
                     continue
 
                 if not path.exists():

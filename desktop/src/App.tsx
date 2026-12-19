@@ -598,6 +598,7 @@ function App() {
           key={`directories-${workspaceResetKey}`}
           topbar={topbarShared}
           fileEventVersion={fileEventVersion}
+          onNotify={notify}
         />
       )}
 
