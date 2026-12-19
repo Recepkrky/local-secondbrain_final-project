@@ -1,3 +1,4 @@
+import { useNoteCount } from "../notes";
 import { RuntimeSettings } from "../components/RuntimeSettings";
 import { pauseTracking, resumeTracking } from "../backend";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -380,6 +381,7 @@ export function SettingsPage({
     ];
   }, [settings.quietEnabled, settings.quietStart, settings.quietEnd]);
 
+  const noteCount = useNoteCount();
   const storageStats = useMemo(
     () => getLocalWorkspaceStats(),
     [activeTab, settings, promptState],
@@ -1610,8 +1612,8 @@ export function SettingsPage({
                 <div className="settings-card">
                   <div className="storage-stats">
                     <div className="storage-stat">
-                      <strong>{storageStats.noteCount}</strong>
-                      <span>Generated notes</span>
+                      <strong>{noteCount}</strong>
+                      <span>Notes</span>
                     </div>
                     <div className="storage-stat">
                       <strong>{storageStats.reminderCount}</strong>
@@ -1639,8 +1641,7 @@ export function SettingsPage({
                       <div className="setting-copy">
                         <strong>Export workspace</strong>
                         <span>
-                          Download all notes, reminders, prompts, and
-                          preferences as JSON
+                          Download reminders, prompts and preferences as JSON. Note files stay in the watched folder.
                         </span>
                       </div>
                       <div className="setting-control">
@@ -1666,7 +1667,7 @@ export function SettingsPage({
               <div className="section-intro">
                 <h2>Reset</h2>
                 <p>
-                  Restore UI preferences, notes, reminders, and presets
+                  Restore UI preferences, reminders and presets
                   to defaults. Your indexed backend files are not touched.
                 </p>
               </div>
@@ -1677,7 +1678,7 @@ export function SettingsPage({
                       <div className="setting-copy">
                         <strong>Reset local workspace</strong>
                         <span>
-                          Clears saved notes, reminders, custom presets, and UI
+                          Clears reminders, custom presets and UI
                           settings
                         </span>
                       </div>

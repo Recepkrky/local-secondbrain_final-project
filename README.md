@@ -1,6 +1,6 @@
 # Core
 
-Core indexes local files with ONNX BGE, FAISS and SQLite. The Tauri workspace includes chat with numbered sources, Indexed files, activity and context review. The Python child also receives browser captures over loopback HTTP and records supported macOS window and media spans. Linux AT-SPI remains a separate collector.
+Core indexes local files with ONNX BGE, FAISS and SQLite. The Tauri workspace includes chat with numbered sources, Indexed files, activity and context review. The Python child also receives browser captures over loopback HTTP and records Linux and macOS window spans. Media tracking is macOS-specific.
 
 ## Backend setup
 
@@ -23,12 +23,11 @@ uv pip install -r backend/requirements.txt
 
 The desktop app uses `backend/.venv`, or `backend/venv` if there is no `.venv`.
 
-The Linux activity collector (`backend/activity/desktop/main.py`) additionally uses
-the system `pyatspi` package. To run it, install it and create the environment with
+Linux window capture uses system PyGObject, python-xlib on X11 and pyatspi for the accessibility fallback. To run it, install it and create the environment with
 system package access:
 
 ```bash
-sudo apt install python3-pyatspi
+sudo apt install python3-pyatspi python3-gi python3-xlib
 /usr/bin/python3 -m venv --system-site-packages backend/venv
 source backend/venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -93,9 +92,7 @@ python -m backend.activity.desktop.tracker
 Prints one focus span per stretch of work in a window: app, window title, document
 path, start, end and why it ended (switch, idle, lock, sleep…). Window titles need the
 Accessibility permission for the terminal running Python (System Settings → Privacy &
-Security → Accessibility); without it only app names are recorded. On Linux, the AT-SPI
-collector (`python -m backend.activity.desktop.main`) records window events; focus spans
-are macOS-only for now. See the
+Security → Accessibility); without it only app names are recorded. On Linux the integrated tracker uses the X11 foreground window or AT-SPI. The standalone point-event script is unnecessary. See the
 [activity tracking README](backend/activity/desktop/README.md).
 
 ## Desktop app and the stdin/stdout backend
@@ -161,7 +158,7 @@ Run just one watcher per index. See [desktop setup](desktop/README.md) and the
 
 ## Local AI
 
-`backend/AI/` exposes a lazy, process-wide CPU model. Download it once using the HF CLI:
+`backend/AI/` exposes a lazy, process-wide GGUF model. Download it once using the HF CLI:
 
 ```bash
 hf download unsloth/Qwen3.5-2B-GGUF Qwen3.5-2B-Q5_K_M.gguf --local-dir backend/models/qwen3.5-2b
@@ -177,7 +174,7 @@ answer = generate_response([
 print(answer)
 ```
 
-Defaults: `n_ctx=4096`, `n_threads=4`, `n_gpu_layers=0`. Set
+Defaults: `n_ctx=4096`, `n_threads=4`, automatic GPU offload when supported. Set `SECOND_BRAIN_GPU_LAYERS=0` for CPU inference. Set
 `SECOND_BRAIN_MODEL_PATH` before the first call to use another local GGUF;
 `SECOND_BRAIN_N_CTX` and `SECOND_BRAIN_N_THREADS` override the other defaults.
 One model instance is reused per process, with serialized inference. Nothing is

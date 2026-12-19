@@ -51,7 +51,7 @@ function plural(count: number, word: string): string {
 }
 
 interface ContextsViewProps {
-  /** Incremented by the page's "Update now" button. */
+  /** Incremented by the page's "Classify now" button. */
   refreshKey: number;
   onBusyChange: (busy: boolean) => void;
 }
@@ -65,6 +65,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   const [merging, setMerging] = useState<{ id: number; into: number } | null>(null);
   const [acting, setActing] = useState(false);
   const [hintHidden, setHintHidden] = useState(loadContextsHintHidden);
+  const [summary, setSummary] = useState("");
   const lastRefresh = useRef(refreshKey);
   const openRef = useRef<ListKey[]>([]);
   const unassignedRef = useRef<HTMLElement | null>(null);
@@ -120,8 +121,17 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
     lastRefresh.current = refreshKey;
     let cancelled = false;
     onBusyChange(true);
+    setSummary("");
     refreshContexts()
-      .catch((reason) => !cancelled && setError(toBackendError(reason)))
+      .then((result) => {
+        if (cancelled) return;
+        const counts = result.segments
+          ? `Assigned ${result.assigned} of ${result.segments} segments to contexts.`
+          : "No changed segments were ready to classify.";
+        setSummary(counts + (result.deferredLatest ? " The latest segment was left out." : "") +
+          (result.reviewError ? ` Review incomplete. ${result.reviewError}` : ""));
+      })
+      .catch((reason) => !cancelled && setSummary(toBackendError(reason).message))
       .finally(() => {
         onBusyChange(false);
         if (!cancelled) {
@@ -368,11 +378,13 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
     <>
       <p className="activity-intro">
         A segment groups related activities and can resume after an interruption. Core reviews segments hourly
-        and suggests contexts for shared goals. You can confirm, rename or merge suggestions.
+        and suggests contexts for shared goals. Classify now skips the latest segment so you can keep working.
         {job?.state === "off" &&
           " The recording backend handles processing."}
         {job?.lastRun && ` Last updated ${clock(job.lastRun)}.`}
       </p>
+
+      {summary && <p role="status" className="activity-intro">{summary}</p>}
 
       {!hintHidden && (
         <div className="context-hint" role="note">
@@ -421,7 +433,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
       {list && contexts.length === 0 && !waiting?.segments && (
         <div className="empty-state">
           <h3>No contexts yet</h3>
-          <p>Core reviews new work hourly. Use Update now to run a review sooner.</p>
+          <p>Core reviews new work hourly. Use Classify now to run a review sooner.</p>
         </div>
       )}
 

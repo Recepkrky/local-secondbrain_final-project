@@ -259,7 +259,7 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
               onClick={() => setContextsRefresh((count) => count + 1)}
             >
               <RefreshIcon />
-              <span>{contextsBusy ? "Updating…" : "Update now"}</span>
+              <span>{contextsBusy ? "Classifying…" : "Classify now"}</span>
             </button>
           )
         }
@@ -334,6 +334,9 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
             {!loading && days.length === 0 && errors.length === 0 && (
               <div className="empty-state">
                 <h3>Nothing recorded yet</h3>
+                {topbar.backendStatus?.tracking.state === "unavailable" && (
+                  <p>Desktop window tracking is unavailable. Browser captures and watched file changes can still appear here.</p>
+                )}
                 <p>View tracking status in Settings → Workspace.</p>
               </div>
             )}

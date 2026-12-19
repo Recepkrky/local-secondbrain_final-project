@@ -286,3 +286,17 @@ export interface ToolResult {
 }
 export const runTools = (query: string, approvedWebQuery?: string) =>
   request<ToolResult | {approvalRequired: {query: string; provider: string}}>("tools.run", {query, approvedWebQuery});
+  
+  
+  
+  // Dev helper: log all backend events (and raw Python logs if Rust emits them)
+if (import.meta.env.DEV && "__TAURI_INTERNALS__" in window) {
+  listen("backend-event", (event) => {
+    console.log("[backend-event]", event.payload);
+  });
+
+  // If Rust emits Python stdout/stderr to a separate "backend-log" event:
+  listen<{ level?: string; message?: string } | string>("backend-log", (event) => {
+    console.log("[python]", event.payload);
+  });
+}

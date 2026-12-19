@@ -53,8 +53,8 @@ class ContextJob:
             self.on_update(result)
         return result["count"]
 
-    def review(self, job):
-        result = review.run(self.sessions, self.model_name, job)
+    def review(self, job, *, manual=False):
+        result = review.run(self.sessions, self.model_name, job, manual=manual)
         self.last_run = datetime.now(timezone.utc)
         self.error = result.get("reviewError")
         if result["changed"]:
@@ -63,8 +63,9 @@ class ContextJob:
 
     def run_now(self, job):
         job.check("Flushing current observations")
-        self.batch(force=True)
-        return self.review(job)
+        while self.batch(force=True) == self.max_batch:
+            job.check("Flushing current observations")
+        return self.review(job, manual=True)
 
     def _loop(self):
         while not self._stop.is_set():

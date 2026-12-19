@@ -120,7 +120,7 @@ a normal priority turn after aged work. Memory budgets are estimates. Background
 work waits for available RAM above `CORE_RESERVE_MIB` (768) plus a 256 MiB margin,
 the unloaded GGUF size and a context cache estimate (`CORE_KV_KIB_PER_TOKEN`, 128).
 `CORE_MAX_RSS_MIB` (0 disables it) checks projected process RSS. Resident allocations
-include loaded models. The model is CPU-only. GPU memory and utilization are unknown.
+include loaded models. The GGUF uses GPU offload when supported. Single-NVIDIA systems can report device-wide free VRAM and utilization through nvidia-smi. Optional work checks free VRAM when known.
 These checks do not impose OS limits.
 
 Index completion stores one pending request per file version. Repeated changes replace
@@ -173,7 +173,7 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | --- | --- | --- |
 | `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`), `contexts` (the segment builder: `state`, `lastRun`, `error`) |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
-| `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (configurable CPU GGUF, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). `unavailable` if the GGUF model is not downloaded |
+| `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (configurable GGUF, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). `unavailable` if the GGUF model is not downloaded |
 | `files.list` | `limit` (1–1000, default 100), `offset` (default 0), `status` (optional, e.g. `"indexed"`, `"failed"`) | `total` and `files`: every file the watcher knows, by path (ignoring case) |
 | `files.recent` | `limit` (1–500, default 20) | latest file events, newest first |
 | `files.ignore.get` | — | `folder`, `path` (`<folder>/.coreignore`), `exists`, `content`, `gitignore` (`path`, `exists`), `defaults`; `unavailable` when file watching is off |
@@ -190,12 +190,13 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | `contexts.confirm` | `id` | `{id, status: "active"}` |
 | `contexts.merge` | `id`, `into` | `{id, moved}`: the segments of `id` move to `into`, and `id` is removed |
 | `segments.move` | `id`, `contextId` (a context, or `null` for a new context of its own) | `{id, contextId}` |
-| `contexts.refresh` | — | Explicit batch flush and review. Returns `changed`, `corrected`, `reviewError` and classification counts when applicable |
+| `contexts.refresh` | — | Flush batches and review changed segments except the most recent one. Hourly review can include it after the session gap. Returns `changed`, `corrected`, `reviewError` and classification counts when applicable |
 | `jobs.status` | — | Active jobs, recent completions, progress, errors and estimated resources |
 | `jobs.cancel` | `id` | `cancelled` records whether cancellation was requested |
 | `links.list` | — | Up to 200 file relationships with paths, versions, chunk IDs, explanation and decision |
 | `links.passages` | `source`, `target`, `versions` | Re-read both supporting passages with source hash checks |
 | `links.decide` | `source`, `target`, `versions`, `decision` | Accept or reject with `accepted` or `rejected` |
+| `assistance.save` | `id` | Save the selected recap under the watched root in generated/ without replacing existing edits |
 | `assistance.get` / `assistance.set` | — / boolean `enabled` | Preference and latest ten draft recaps with sources |
 | `tools.run` | `query`, optional `approvedWebQuery` | Answer with sources or `approvalRequired` for the exact web query |
 | `shutdown` | — | `{"stopped": true}`, sent after the last span and file results are saved; then the process exits |
@@ -208,7 +209,7 @@ format parameter are sent. There is no MCP, shell execution or application write
 
 `watching` is `{"state": "starting" | "running" | "failed" | "stopped" | "off", "folder": ...}`.
 `tracking` is `{"state": "running" | "paused" | "unavailable" | "stopped" | "off", "warnings": [...]}`,
-with a `reason` when it is unavailable (e.g. no Linux source yet). `media` has the same
+with a `reason` when it is unavailable (e.g. missing desktop session bus). `media` has the same
 states (without `warnings`).
 
 A search result:
@@ -293,7 +294,7 @@ started is unknown (no span, empty `media.now`) until the player's next announce
 | `invalid_request` | not an object, or `id`/`method` missing or of the wrong type |
 | `invalid_params` | a parameter is missing or out of range |
 | `unknown_method` | no such method |
-| `unavailable` | the feature is off or not available here (e.g. tracking on Linux) |
+| `unavailable` | the feature is off or not available here (e.g. media tracking on Linux) |
 | `busy` | too many requests waiting, or the backend is shutting down |
 | `internal_error` | an unexpected failure; details are on stderr |
 

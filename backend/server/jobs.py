@@ -1,6 +1,8 @@
 """One non-preemptive inference worker. Only the recorder owns the two fixed schedules."""
 import os
 import time
+import subprocess
+from functools import lru_cache
 from collections import deque
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field
@@ -27,6 +29,19 @@ def _setting(name, default, minimum=0):
         return default
 
 
+@lru_cache(maxsize=1)
+def _nvidia_stats(time_bucket):
+    """Device-wide snapshot for a single NVIDIA adapter. Cache for five seconds."""
+    try:
+        output = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free,utilization.gpu",
+                                 "--format=csv,noheader,nounits"],
+                                timeout=1, check=True, capture_output=True, text=True)
+        total, free, utilization = map(int, output.stdout.strip().split(","))
+        return total, free, utilization
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None, None
+
+
 def budget():
     """Available memory already excludes resident allocations. Estimates aren't OS limits."""
     path = Path(os.getenv("SECOND_BRAIN_MODEL_PATH", llm.DEFAULT_MODEL_PATH)).expanduser()
@@ -42,10 +57,20 @@ def budget():
     limit = _setting("CORE_MAX_RSS_MIB", 0)
     # Include projected remaining context allocation even after a partial warmup.
     extra = 256 + kv + (size if llm._model is None else 0)
+    device = llm.inference_device()
+    gpu = device == "gpu-offload"
+    if device == "unloaded":
+        try:
+            gpu = bool(llm.gpu_layers())
+        except (ImportError, OSError, ValueError, RuntimeError):
+            gpu = False
+    total, free, utilization = _nvidia_stats(int(time.monotonic() // 5)) if gpu else (None, None, None)
+    gpu_extra = extra if device == "unloaded" else 256
     return dict(availableMiB=available, rssMiB=rss, reserveMiB=reserve, ggufMiB=size,
                 loaded=llm._model is not None, contextTokens=tokens, estimatedKVMiB=kv,
-                estimatedExtraMiB=extra, maxRssMiB=limit, device="cpu", gpuMemoryMiB=None,
-                gpuUtilization=None, optionalAllowed=available >= reserve + extra
+                estimatedExtraMiB=extra, maxRssMiB=limit, device=device, gpuMemoryMiB=total, gpuFreeMiB=free,
+                gpuUtilization=utilization, optionalAllowed=available >= reserve + extra
+                and (free is None or free >= gpu_extra)
                 and (not limit or rss + extra <= limit))
 
 

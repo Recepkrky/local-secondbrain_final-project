@@ -438,11 +438,14 @@ class Server:
             "links.decide": self.decide_link,
             "links.passages": self.link_passages,
             "assistance.get": self.assistance,
+            "assistance.save": self.save_recap,
             "assistance.set": self.set_assistance,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
             "media.now": self.media_now,
             "browser.recent": self.recent_browser,
+            **{f"notes.{operation}": lambda params, op=operation: self.notes(op, params)
+               for operation in ("list", "count", "save", "delete")},
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "files.ignore.get": self.get_ignore,
@@ -573,6 +576,45 @@ class Server:
                         raise RequestError("invalid_params", "File changed. Refresh the file list.")
             edge.decision = choice
         return {"decision": choice}
+
+    def notes(self, operation, params):
+        from backend.server.notes import handle
+        try:
+            return handle(self._require_watcher().folder, self.sessions, operation, params)
+        except (OSError, ValueError) as exc:
+            raise RequestError("invalid_params", str(exc)) from exc
+
+    def save_recap(self, params):
+        """Only an explicit desktop request may publish a draft into the watched root."""
+        root = self._require_watcher().folder.resolve()
+        with self.sessions() as db:
+            draft = db.get(Recap, self._id_param(params, "id"))
+            if draft is None:
+                raise RequestError("invalid_params", "Unknown recap")
+            name = f"recap-{draft.id}-{draft.fingerprint[:12]}.md"
+            if Path(name).name != name:
+                raise RequestError("invalid_params", "Invalid recap identifier")
+            lines = ["# Core recap", "", "AI-generated draft · " + local_time(draft.created_at),
+                     "", draft.text, "", "## Source activities", ""]
+            for source in draft.sources:
+                refs = ", ".join(f"{table} #{key}" for table, key in source["refs"])
+                lines.append(f"- {source['text']} ({refs})")
+        folder = root / "generated"
+        if folder.is_symlink():
+            raise RequestError("invalid_params", "The generated directory cannot be a symbolic link")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / name
+        data = ("\n".join(lines) + "\n").encode()
+        # Publish a complete file atomically. A user's edits always take precedence.
+        with tempfile.NamedTemporaryFile(dir=folder) as temp:
+            temp.write(data)
+            temp.flush()
+            try:
+                os.link(temp.name, path)
+            except FileExistsError:
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+                    raise RequestError("invalid_params", "A different file already exists. Your edits were preserved.")
+        return {"path": str(path)}
 
     def assistance(self, params):
         with self.sessions() as db:

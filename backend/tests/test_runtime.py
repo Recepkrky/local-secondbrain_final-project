@@ -180,6 +180,24 @@ class ScheduleTests(DatabaseTest):
         background.assist(job(), self.sessions, BASE+timedelta(hours=1), disable)
         self.assertEqual(self.rows(Recap), [])
 
+    def test_explicit_recap_export_preserves_edits_and_sources(self):
+        from backend.server.main import Server, RequestError
+        from pathlib import Path
+        server = Server(None, self.sessions)
+        self.addCleanup(server.close)
+        server.watcher = Mock(folder=self.root)
+        with self.sessions.begin() as db:
+            db.add(Recap(id=1, text="Review the search index.", fingerprint="abcd",
+                         sources=[dict(text="Core", refs=[["desktop_activities",7]])]))
+        path = Path(server.save_recap({"id":1})["path"])
+        self.assertEqual(path.parent, self.root / "generated")
+        self.assertIn("desktop_activities #7", path.read_text())
+        server.save_recap({"id":1})
+        path.write_text("my edits")
+        with self.assertRaises(RequestError):
+            server.save_recap({"id":1})
+        self.assertEqual(path.read_text(), "my edits")
+
     def test_recap_opt_in_provenance_and_dedup(self):
         generate = Mock(return_value=background.Draft(text="Review vector retrieval.", citations=[1]))
         now = BASE + timedelta(minutes=50)

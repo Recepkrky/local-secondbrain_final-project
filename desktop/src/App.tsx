@@ -1,3 +1,4 @@
+import { GeneratedFilesPage } from "./pages/GeneratedFilesPage";
 import {
   useCallback,
   useEffect,
@@ -617,6 +618,8 @@ function App() {
           onNotify={notify}
         />
       )}
+
+      {activePage === "generated" && <GeneratedFilesPage topbar={topbarShared} />}
 
       {activePage === "notes" && (
         <NotesPage

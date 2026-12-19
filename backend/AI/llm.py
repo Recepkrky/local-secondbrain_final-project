@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from threading import Lock
 from typing import Any, Sequence
@@ -11,6 +12,24 @@ _load_lock = Lock()
 _inference_lock = Lock()
 
 
+def gpu_layers() -> int:
+    layers = int(os.getenv("SECOND_BRAIN_GPU_LAYERS", "-1"))
+    if layers < -1:
+        raise ValueError("Use -1 for all layers, 0 for CPU or a positive layer count")
+    if layers:
+        from llama_cpp import llama_supports_gpu_offload
+        if llama_supports_gpu_offload():
+            return layers
+    return 0
+
+
+def inference_device() -> str:
+    if _model is None:
+        return "unloaded"
+    params = getattr(_model, "model_params", None)
+    return "gpu-offload" if getattr(params, "n_gpu_layers", 0) else "cpu"
+
+
 def _get_model() -> Any:
     global _model
     with _load_lock:
@@ -20,13 +39,22 @@ def _get_model() -> Any:
             path = Path(os.environ.get("SECOND_BRAIN_MODEL_PATH", str(DEFAULT_MODEL_PATH))).expanduser().resolve()
             if not path.is_file():
                 raise FileNotFoundError(f"Download the GGUF first or set SECOND_BRAIN_MODEL_PATH: {path}")
-            _model = Llama(
-                model_path=str(path), n_gpu_layers=0,
+            layers = gpu_layers()
+            options = dict(
+                model_path=str(path),
                 n_ctx=int(os.environ.get("SECOND_BRAIN_N_CTX", "4096")),
                 n_threads=int(os.environ.get("SECOND_BRAIN_N_THREADS", "4")),
                 n_threads_batch=int(os.environ.get("SECOND_BRAIN_N_THREADS", "4")),
                 verbose=False,
             )
+            try:
+                _model = Llama(n_gpu_layers=layers, **options)
+            except (ValueError, RuntimeError, MemoryError) as exc:
+                if not layers:
+                    raise
+                print(f"GPU load failed ({exc}). Retrying on CPU.", file=sys.stderr)
+                _model = Llama(n_gpu_layers=0, **options)
+            print(f"Core LLM loaded ({inference_device()})", file=sys.stderr)
         return _model
 
 

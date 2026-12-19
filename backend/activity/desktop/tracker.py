@@ -13,26 +13,23 @@ import sys
 from collections.abc import Callable
 from datetime import datetime
 from threading import Event
-from types import ModuleType
+from typing import Any
 
 from backend.activity.desktop.spans import (
     IDLE_SECONDS, MIN_SPAN_SECONDS, POLL_SECONDS, Focus, FocusSpan, SpanBuilder,
 )
 
 
-def load_source() -> ModuleType:
+def load_source() -> Any:
     if sys.platform == "darwin":
         from backend.activity.desktop import macos
         return macos
     if sys.platform.startswith("linux"):
+        from backend.activity.desktop.linux import LinuxSource
         try:
-            from backend.activity.desktop import linux
-        except ImportError as error:
-            raise SystemExit(
-                "Focus spans are not available on Linux yet (backend/activity/desktop/linux.py); "
-                f"the AT-SPI collector records window events: python -m backend.activity.desktop.main ({error})"
-            )
-        return linux
+            return LinuxSource()
+        except Exception as error:
+            raise SystemExit(f"Linux window tracking unavailable: {error}") from error
     raise SystemExit(f"Activity tracking is not supported on {sys.platform}")
 
 
@@ -45,13 +42,13 @@ def local_now() -> datetime:
 class ActivityTracker:
     def __init__(
         self,
-        source: ModuleType,
+        source: Any,
         on_span: Callable[[FocusSpan], None],
         builder: SpanBuilder | None = None,
         poll_seconds: float = POLL_SECONDS,
         clock: Callable[[], datetime] = local_now,
     ) -> None:
-        self.source: ModuleType = source
+        self.source: Any = source
         self.on_span: Callable[[FocusSpan], None] = on_span
         self.builder: SpanBuilder = builder or SpanBuilder(source.PLATFORM)
         self.poll_seconds: float = poll_seconds
@@ -75,9 +72,9 @@ class ActivityTracker:
 
     def sample(self) -> None:
         try:
-            focus: Focus | None = self.source.get_focus()
-            idle: float = self.source.idle_seconds()
             locked: bool = self.source.is_locked()
+            focus: Focus | None = None if locked else self.source.get_focus()
+            idle: float = 0.0 if locked else self.source.idle_seconds()
         except Exception as error:
             # One failed read must not stop tracking; a long outage shows up as a sleep gap.
             print(f"activity: sample skipped: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
@@ -98,8 +95,12 @@ class ActivityTracker:
                     self.sample()
                 stop.wait(self.poll_seconds)
         finally:
-            for span in self.builder.close(self.clock()):
-                self.on_span(span)
+            try:
+                for span in self.builder.close(self.clock()):
+                    self.on_span(span)
+            finally:
+                if hasattr(self.source, "close"):
+                    self.source.close()
 
 
 def main() -> None:
@@ -109,7 +110,7 @@ def main() -> None:
     parser.add_argument("--poll-seconds", type=float, default=POLL_SECONDS)
     args = parser.parse_args()
 
-    source: ModuleType = load_source()
+    source: Any = load_source()
     for warning in source.warnings():
         print(f"warning: {warning}", file=sys.stderr, flush=True)
 

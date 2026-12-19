@@ -4,6 +4,7 @@ export type AppPage =
   | "chat"
   | "activity"
   | "indexed-files"
+  | "generated"
   | "notes"
   | "reminders"
   | "tools"
@@ -14,7 +15,7 @@ export const STORAGE_KEYS = {
   theme: "core.theme",
   settings: "core.settings.v1",
   systemPrompt: "core.systemPrompt.v1",
-  notes: "core.generatedNotes.v2",
+  legacyNotes: "core.generatedNotes.v2",
   reminders: "core.reminders.cal.v2",
   profile: "core.profile.v2",
   contextsHint: "core.contextsHint.v1",
@@ -239,42 +240,12 @@ export function savePromptState(state: SystemPromptState) {
   }
 }
 
-/* ---------- Generated Notes ---------- */
-export type NoteCategory = "Research" | "Meetings" | "Ideas";
-
-export interface GeneratedNote {
-  id: string;
-  title: string;
-  category: NoteCategory;
-  source: string;
-  updated: string;
-  pinned: boolean;
-  body: string[];
-  takeaways: string[];
-}
-
-
-export function loadNotes(): GeneratedNote[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.notes);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed;
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return [];
-}
-
-export function saveNotes(notes: GeneratedNote[]) {
-  try {
-    localStorage.setItem(STORAGE_KEYS.notes, JSON.stringify(notes));
-  } catch {
-    // ignore
-  }
+// Read-only compatibility with notes written before file storage.
+export function legacyNotes() {
+  const raw = localStorage.getItem(STORAGE_KEYS.legacyNotes);
+  const notes = raw ? JSON.parse(raw) : [];
+  if (!Array.isArray(notes)) throw new Error("Cannot read old notes.");
+  return notes;
 }
 
 /* ---------- Reminders ---------- */
@@ -419,7 +390,6 @@ export function getLocalWorkspaceStats() {
   } catch {
     // ignore
   }
-  const notes = loadNotes();
   const reminders = loadRemindersState();
   const prompts = loadPromptState();
   const activePreset =
@@ -428,7 +398,6 @@ export function getLocalWorkspaceStats() {
 
   return {
     bytes,
-    noteCount: notes.length,
     reminderCount: reminders.items.length,
     upcomingReminderCount: reminders.items.filter((item) => !item.done).length,
     presetCount: prompts.presets.length,
@@ -472,7 +441,7 @@ export function clearLocalWorkspaceStorage() {
     const keys: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
-      if (key && key.startsWith("core.")) {
+      if (key && key.startsWith("core.") && key !== STORAGE_KEYS.legacyNotes) {
         keys.push(key);
       }
     }

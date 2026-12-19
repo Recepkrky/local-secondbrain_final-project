@@ -56,6 +56,22 @@ class DatabaseTest(unittest.TestCase):
 
 
 class PipelineTests(DatabaseTest):
+    def test_manual_classification_skips_resumed_segment_across_batches(self):
+        runner = ContextJob(self.sessions, encode, "test", max_batch=1)
+        self.window("Core vector search", 0, 600)
+        self.assertFalse(runner.run_now(job())["changed"])
+        self.window("Send passport confirmation", 601, app="Mail")
+        self.window("Core vector search", 603)
+        result = runner.run_now(job())
+        self.assertTrue(result["deferredLatest"])
+        self.assertEqual(result["segments"], 1)
+        core, mail = self.rows(Segment)
+        self.assertIsNone(core.assigned_at)
+        self.assertIsNotNone(mail.assigned_at)
+        self.assertFalse(runner.run_now(job())["changed"])
+        self.assertTrue(review.run(self.sessions, "test", job(), now=BASE + timedelta(minutes=12))["deferredLatest"])
+        self.assertEqual(review.run(self.sessions, "test", job(), now=BASE + timedelta(hours=1))["assigned"], 1)
+
     def test_processing_copies_and_short_actions(self):
         self.assertEqual(describe_window("Terminal", "core — ✳ fix tests — 120×40")[0], "core: fix tests")
         title = "(3) Send passport - Gmail - Google Chrome"

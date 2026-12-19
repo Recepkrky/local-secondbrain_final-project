@@ -5,8 +5,8 @@ JSON lines over stdin/stdout (protocol: [backend/server/README.md](../backend/se
 Chat and Indexed files use the integrated Python backend. Activity → Contexts
 retains review and edit controls. The model settings show CPU estimates, jobs,
 cancellation and opt-in local recaps. Plugins/Tools displays example MCP cards only.
-Notes and reminders still use local browser storage. Managed Markdown notes,
-backed artifacts, calendar scheduling, persisted conversations, token streaming,
+The Notes editor saves Markdown or plain text in the watched folder. Reminders still use local browser storage.
+Backend artifacts, calendar scheduling, persisted conversations, token streaming,
 Ollama and MCP execution remain future work. The word reveal animates a complete answer.
 
 

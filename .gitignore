@@ -42,3 +42,10 @@ node_modules/
 Thumbs.db
 
 .activity-classifier.lock
+
+.agents
+.gemini
+.gitignore
+.codex
+.aws
+.agent

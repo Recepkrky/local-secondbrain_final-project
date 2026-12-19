@@ -1,4 +1,4 @@
-# Local CPU inference
+# Local GGUF inference
 
 ```python
 from backend.AI import generate_response
@@ -13,7 +13,7 @@ text = generate_response([
 first call, once per Python process. Calls share the instance under an inference
 lock. Pass conversation history explicitly; conversations are not stored here.
 
-The default is `backend/models/qwen3.5-2b/Qwen3.5-2B-Q5_K_M.gguf`, CPU only,
+The default is `backend/models/qwen3.5-2b/Qwen3.5-2B-Q5_K_M.gguf`, with automatic GPU offload when supported,
 4096 context tokens and 4 threads. The context window includes input, chat-template
 tokens and generated tokens; overly long prompts must be shortened by the caller.
 The model's embedded chat template is used. Response content may include reasoning
@@ -24,6 +24,7 @@ Set these environment variables **before the first call**:
 | Variable | Default |
 | --- | --- |
 | `SECOND_BRAIN_MODEL_PATH` | GGUF path above |
+| `SECOND_BRAIN_GPU_LAYERS` | `-1` requests all layers, `0` forces CPU, positive values request partial offload |
 | `SECOND_BRAIN_N_CTX` | `4096` |
 | `SECOND_BRAIN_N_THREADS` | `4` |
 

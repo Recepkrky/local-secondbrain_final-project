@@ -167,8 +167,15 @@ class ServerTests(unittest.TestCase):
             db.add(DesktopActivity(platform="darwin", application="Terminal", type="active", started_at=started,
                                    window_title="core — python3 -m backend.server — 120×40",
                                    ended_at=started.replace(minute=20)))
-        words = lambda texts: [[1.0, 0.0] for _ in texts]
+        words = lambda texts: [[0.0, 1.0] if "Passport" in text else [1.0, 0.0] for text in texts]
         self.server.contexts = ContextJob(self.sessions, words, "test", on_update=self.server.on_contexts_updated)
+        first = self.call({"id": 40, "method": "contexts.refresh"})["result"]
+        self.assertTrue(first["deferredLatest"])
+        self.assertFalse(first["changed"])
+        with self.sessions.begin() as db:
+            db.add(DesktopActivity(platform="darwin", application="Mail", type="active",
+                                   window_title="Passport renewal", started_at=started.replace(minute=45),
+                                   ended_at=started.replace(minute=46)))
         built = self.call({"id": 4, "method": "contexts.refresh"})["result"]
         self.assertEqual((built["segments"], built["contextsOpened"]), (1, 1))
         self.assertEqual(self.messages()[-2]["event"], "contexts.updated")

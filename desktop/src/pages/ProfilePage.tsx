@@ -1,3 +1,4 @@
+import { useNoteCount } from "../notes";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditIcon, MonitorIcon } from "../components/Icons";
 import { Topbar, type TopbarSharedProps } from "../components/Topbar";
@@ -53,6 +54,7 @@ export function ProfilePage({ topbar, onNotify }: ProfilePageProps) {
   const [dirty, setDirty] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const noteCount = useNoteCount();
   const pulse = useMemo(() => getLocalWorkspaceStats(), []);
   const platformLabel = useMemo(() => detectPlatformLabel(), []);
 
@@ -191,7 +193,7 @@ export function ProfilePage({ topbar, onNotify }: ProfilePageProps) {
                 </div>
               )}
               <div className="pulse-tile">
-                <strong>{pulse.noteCount}</strong>
+                <strong>{noteCount}</strong>
                 <span>Notes</span>
               </div>
               <div className="pulse-tile">

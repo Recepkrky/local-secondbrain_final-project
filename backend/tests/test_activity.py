@@ -225,6 +225,59 @@ class SpanBuilderTests(unittest.TestCase):
         })
 
 
+class LinuxSourceTests(unittest.TestCase):
+    def test_x11_window_switch_reaches_span_builder(self):
+        from unittest.mock import Mock
+        from backend.activity.desktop.linux import LinuxSource, X11Windows
+        source = LinuxSource.__new__(LinuxSource)
+        source.windows = windows = X11Windows.__new__(X11Windows)
+        windows.root = Mock()
+        windows.root.get_full_property.return_value.value = [17]
+        windows.active, windows.title, windows.any_type = 1, 2, 0
+        windows.display = Mock()
+        window = windows.display.create_resource_object.return_value
+        window.get_wm_class.side_effect = [("code", "Code"), ("firefox", "Firefox")]
+        window.get_full_property.return_value.value = "Core – FAISS".encode()
+        source.has_idle = True
+        source.lock_service = "org.gnome.ScreenSaver"
+        source.bus_error = RuntimeError
+        source._read = Mock(side_effect=[False, 200, False, 0])
+        spans = []
+        tracker = ActivityTracker(source, spans.append, clock=iter([at(0), at(1)]).__next__)
+        tracker.sample()
+        tracker.sample()
+        self.assertEqual(len(spans), 1)
+        self.assertEqual((spans[0].platform, spans[0].window_title, spans[0].duration_seconds),
+                         ("linux", "Core – FAISS", 1))
+        self.assertEqual(spans[0].end_reason, "switch")
+
+    def test_accessibility_reads_only_active_top_level_window(self):
+        from unittest.mock import Mock
+        from backend.activity.desktop.linux import AccessibleWindows
+        windows = AccessibleWindows.__new__(AccessibleWindows)
+        windows.api = SimpleNamespace(STATE_ACTIVE=1)
+        inactive, active = Mock(), Mock()
+        inactive.getState.return_value.contains.return_value = False
+        active.getState.return_value.contains.return_value = True
+        active.name = "FAISS tutorial"
+        class App(list):
+            name = "Firefox"
+        windows.desktop = [None, App([inactive, active])]
+        self.assertEqual(windows.get_focus(), Focus("Firefox", window_title="FAISS tutorial"))
+
+    def test_locked_and_lost_lock_service_never_read_window(self):
+        from unittest.mock import Mock
+        from backend.activity.desktop.linux import LinuxSource
+        source = LinuxSource.__new__(LinuxSource)
+        source.bus_error = RuntimeError
+        source._lock_state = Mock(side_effect=[True, RuntimeError("offline")])
+        source.windows = Mock()
+        tracker = ActivityTracker(source, self.fail)
+        tracker.sample()
+        tracker.sample()
+        source.windows.get_focus.assert_not_called()
+
+
 class ActivityTrackerTests(unittest.TestCase):
     def test_run_samples_until_stopped_and_reports_the_open_span(self) -> None:
         focuses = iter([EDITOR, EDITOR, BROWSER, BROWSER])

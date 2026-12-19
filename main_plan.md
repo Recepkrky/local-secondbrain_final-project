@@ -5,7 +5,7 @@ over local HTTP. [Backend protocol and operating rules](backend/server/README.md
 describe the implementation. The REST/SSE appendix remains a design draft.
 
 The Swiss workspace exposes Activity → Contexts and Indexed files. Chat animates
-a completed response. Managed Markdown notes under `core/`, backend artifacts,
+a completed response. Backend artifacts,
 calendar scheduling, conversation storage, token streaming, Ollama and an MCP
 client are future work. MCP cards are examples. Leave the reminder UI as it is
 until product behavior is decided.
@@ -61,11 +61,11 @@ until product behavior is decided.
 - [ ] Let users control tracked roots and captured resources and stop tracking them.
 - [x] Verify unchanged files avoid unnecessary parsing and embedding work.
 
-## 4. Add the notes editor
+## 4. Notes editor
 
-- [ ] Create a text editor page for user notes.
-- [ ] Save notes in the application's `core/` directory; define the exact location, file format, filenames, and save behavior before implementation.
-- [ ] Integrate saved notes with file tracking and retrieval without creating duplicate resources.
+- [x] Create a text editor page for user notes.
+- [x] Save Markdown or plain text directly in the watched folder as Title.note.md or Title.note.txt.
+- [x] Integrate saved notes with file tracking and retrieval without creating duplicate resources.
 - [ ] Define note creation, loading, editing, deletion, and unsaved-change behavior through the communication contract.
 
 ## 5. Evaluate the decision model with synthetic data
@@ -159,7 +159,7 @@ This document describes the proposed endpoints between Core’s frontend and bac
 - Data is exchanged as JSON, except for file uploads, original file downloads, and the live event stream.
 - List endpoints support pagination through `limit` and `cursor`. Filters are supplied as query parameters.
 - Timestamps include a time zone; backend responses use UTC.
-- Editor notes are real Markdown files stored in the configured Core directory. A note’s ID is its file ID.
+- Editor notes are Markdown or plain text files stored in the configured Core directory. A note’s ID is its file ID.
 - An **artifact** is a persistent AI output, such as a generated note, summary, or recommendation. A **job** is the background operation that produces or updates something.
 - Text artifacts reference their underlying files through `file_id`; their full content is not duplicated in SQLite.
 

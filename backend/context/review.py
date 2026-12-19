@@ -22,7 +22,7 @@ class Review(Strict):
     changes: list[Correction] = Field(max_length=6)
 
 
-def inspect(db, rows):
+def inspect(db, rows, excluded=()):
     exceptions = {}
     for row, desc in rows:
         seg = db.get(Segment, row.segment_id)
@@ -38,7 +38,7 @@ def inspect(db, rows):
         options = {}
         for entry in board[:3]:
             other = db.get(Segment, entry["segment"])
-            if (other and other.id != seg.id and other.assignment_method != "user"
+            if (other and other.id not in excluded and other.id != seg.id and other.assignment_method != "user"
                     and other.embedding_model == seg.embedding_model and entry["centroid"] >= .65):
                 options[other.id] = other.title[:160] if other.title else ""
         if options or db.scalar(select(Evidence.id).where(Evidence.segment_id == seg.id, Evidence.id != row.id)):
@@ -87,12 +87,12 @@ def apply(db, exception, change, now):
     return {old.id, dest.id}
 
 
-def classify(db, changed, model, now):
+def classify(db, changed, model, now, excluded=()):
     # Read compact, relevant prototypes, never send historical contexts to the model.
     representatives = {}
     resources = {}
     q = (select(Segment).join(Context).where(Context.status != "archived", Segment.embedding_model == model,
-         Segment.centroid.is_not(None), Segment.id.not_in(changed))
+         Segment.centroid.is_not(None), Segment.id.not_in(changed.union(excluded)))
          .order_by(Segment.ended_at.desc()).limit(200))
     for seg in db.scalars(q):
         representatives.setdefault(seg.context_id, []).append(np.frombuffer(seg.centroid, np.float32))
@@ -147,15 +147,25 @@ def classify(db, changed, model, now):
     return dict(segments=len(changed), assigned=assigned, contextsOpened=opened)
 
 
-def run(sessions, model, job, generate=structured, now=None):
+def latest_segment(db, model, now, manual):
+    # Resuming earlier work advances its end time without changing its ID.
+    query = select(Segment.id).where(Segment.embedding_model == model)
+    if not manual:
+        query = query.where(Segment.ended_at > now - SESSION_GAP)
+    return db.scalar(query.order_by(Segment.ended_at.desc(), Segment.id.desc()).limit(1))
+
+
+def run(sessions, model, job, generate=structured, now=None, *, manual=False):
     now = now or datetime.now(timezone.utc)
     job.check("Inspecting changed segments")
     with sessions() as db:
+        latest = latest_segment(db, model, now, manual)
+        excluded = {latest} if latest is not None else set()
         rows = db.execute(select(Evidence, Description).join(Description).join(Segment, Evidence.segment_id == Segment.id)
-                          .where(Evidence.dirty, Segment.embedding_model == model)
+                          .where(Evidence.dirty, Segment.embedding_model == model, Segment.id.not_in(excluded))
                           .order_by(Evidence.id).limit(512)).all()
         pending = {row.id: (row.segment_id, len(row.refs)) for row,_ in rows}
-        exceptions = inspect(db, rows)
+        exceptions = inspect(db, rows, excluded)
     changes, error = [], None
     if exceptions:
         job.check("Reviewing exceptions")
@@ -172,15 +182,19 @@ def run(sessions, model, job, generate=structured, now=None):
             error = str(exc)[:240]
     job.check("Applying validated changes")
     with WRITE_LOCK, sessions.begin() as db:
-        db.execute(update(Segment).where(Segment.status.in_(("active", "suspended")), Segment.ended_at <= now - SESSION_GAP)
+        # Batches can resume another segment while the model reviews exceptions.
+        current = latest_segment(db, model, now, manual)
+        if current is not None:
+            excluded.add(current)
+        db.execute(update(Segment).where(Segment.id.not_in(excluded), Segment.status.in_(("active", "suspended")), Segment.ended_at <= now - SESSION_GAP)
                    .values(status="closed").execution_options(synchronize_session=False))
         dirty = {row.id: row for row in db.scalars(select(Evidence).where(Evidence.id.in_(pending), Evidence.dirty))
-                 if pending[row.id] == (row.segment_id, len(row.refs))}
+                 if row.segment_id not in excluded and pending[row.id] == (row.segment_id, len(row.refs))}
         changed = {r.segment_id for r in dirty.values()}
         corrected = 0
         seen = set()
         for change in changes:
-            if change.item in exceptions and change.item in dirty and change.item not in seen:
+            if change.target not in excluded and change.item in exceptions and change.item in dirty and change.item not in seen:
                 seen.add(change.item)
                 affected = apply(db, exceptions[change.item], change, now)
                 changed.update(affected)
@@ -196,6 +210,6 @@ def run(sessions, model, job, generate=structured, now=None):
             row.dirty = bool(error and row.id in exceptions)
         job.check("Classifying corrected segments")
         delayed = set(db.scalars(select(Evidence.segment_id).where(Evidence.dirty, Evidence.segment_id.in_(changed))))
-        result = classify(db, changed - delayed, model, now) if changed else {}
+        result = classify(db, changed - delayed, model, now, excluded) if changed else {}
         job.check()
-        return dict(changed=bool(changed), corrected=corrected, reviewError=error, **result)
+        return dict(deferredLatest=bool(excluded), changed=bool(changed), corrected=corrected, reviewError=error, **result)

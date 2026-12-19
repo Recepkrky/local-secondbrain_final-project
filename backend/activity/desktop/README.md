@@ -116,9 +116,20 @@ python -m backend.activity.desktop.media    # prints each announcement and each 
   that covers every app (MediaRemote) is private and closed to other apps in recent macOS.
 - Linux: the same `MediaTracker` can be fed from MPRIS (D-Bus `PropertiesChanged`).
 
-## Adding a platform (Linux)
+## Linux window tracking
 
-`main.py` imports `macos.py` on macOS and `linux.py` on Linux. A platform module
+The integrated recorder starts the tracker on Linux. GNOME on X11 uses the active
+window ID, window class and title. Wayland and sessions without X11 support use
+active AT-SPI top-level windows where applications expose them. Core checks the
+screen lock before reading titles and needs a compatible screen saver service.
+GNOME Mutter supplies idle seconds. Without it, unlocked time may include idle
+time and the recorder reports a warning. No keystrokes, selections or text fields
+are read. Very short switches between one-second samples may be missed.
+A span appears in Activity when the window changes, tracking pauses or Core closes.
+
+## Source interface
+
+`tracker.py` imports `macos.py` on macOS and `linux.py` on Linux. A platform module
 provides:
 
 | Name | Returns |
