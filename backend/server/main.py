@@ -948,7 +948,25 @@ class Server:
         with self.sessions() as database:
             rows = database.scalars(select(BrowserResource).order_by(
                 BrowserResource.updated_at.desc(), BrowserResource.id.desc()).limit(limit))
+            rows = list(rows)
+            from backend.database.main import Evidence, Description, BrowserCaptureRecord
+            keywords = {}
+            for resource_id, capture_id in database.execute(select(
+                    BrowserCaptureRecord.resource_id, BrowserCaptureRecord.id).where(
+                        BrowserCaptureRecord.resource_id.in_([row.id for row in rows])).order_by(BrowserCaptureRecord.occurred_at)):
+                keywords.setdefault(resource_id, {})[capture_id] = None
+            descriptions = {}
+            for refs, text in database.execute(select(Evidence.refs, Description.text).join(
+                    Description, Evidence.description == Description.key).where(Evidence.segment_id.in_(
+                        select(BrowserCaptureRecord.segment_id).where(BrowserCaptureRecord.resource_id.in_([row.id for row in rows]))))):
+                if "\nKeywords: " in text:
+                    for table, key in refs:
+                        if table == "browser_captures":
+                            descriptions[key] = text.split("\nKeywords: ", 1)[1]
+            latest = {resource: next((descriptions[key] for key in reversed(captures) if key in descriptions), "")
+                      for resource, captures in keywords.items()}
             return [{
+                "keywords": latest.get(row.id, ""),
                 "resourceId": row.id, "schemaVersion": row.schema_version, "id": row.event_id,
                 "itemId": row.item_id, "mainType": row.main_type, "adapter": row.adapter, "type": row.type,
                 "occurredAt": row.occurred_at.replace(tzinfo=timezone.utc)

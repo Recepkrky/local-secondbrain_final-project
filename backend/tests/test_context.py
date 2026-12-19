@@ -72,6 +72,60 @@ class PipelineTests(DatabaseTest):
         self.assertTrue(review.run(self.sessions, "test", job(), now=BASE + timedelta(minutes=12))["deferredLatest"])
         self.assertEqual(review.run(self.sessions, "test", job(), now=BASE + timedelta(hours=1))["assigned"], 1)
 
+    def test_only_bare_desktop_focus_is_removed_before_embedding(self):
+        empty = self.window("desktop", 0, 45, app="Desktop")
+        with self.sessions.begin() as db:
+            db.get(DesktopActivity, empty).data = {
+                "kind": "focus_span", "app_id": "desktop", "document_path": None, "end_reason": "no_focus"}
+        encoder = Mock(side_effect=encode)
+        self.assertEqual(self.batch(encoder)["noise"], 1)
+        encoder.assert_not_called()
+        self.assertFalse(self.rows(Segment))
+        self.assertEqual(self.batch()["count"], 0)
+        self.assertEqual(self.rows(DesktopActivity)[0].assignment_reason, "noise: empty desktop focus")
+
+        for i, payload in enumerate([{"document_path": "/work/report"}, {"text": "important"}]):
+            key = self.window("desktop", 50+i, app="Desktop")
+            with self.sessions.begin() as db:
+                db.get(DesktopActivity, key).data = payload
+        self.window("desktop", 53, kind="click", app="Desktop")
+        self.window("desktop", 55, app="Code")
+        self.window("Select File", 57, app="Desktop")
+        self.window("Passport renewal", 59, app="Mail")
+        self.assertEqual(self.batch()["noise"], 0)
+        self.assertTrue(all(row.segment_id for row in self.rows(DesktopActivity)[1:]))
+
+    def test_content_keywords_are_embedded_and_cached(self):
+        key = self.window("Untitled", 0)
+        with self.sessions.begin() as db:
+            db.get(DesktopActivity, key).data = {"content": "FAISS embeddings similarity vector search"}
+        encoder = Mock(side_effect=encode)
+        self.batch(encoder)
+        self.assertIn("Keywords:", encoder.call_args.args[0][0])
+        self.assertIn("faiss", encoder.call_args.args[0][0])
+        listed = queries.list_segments(self.sessions, None, 10)
+        self.assertIn("Keywords:", listed[0]["items"][0]["text"])
+        key = self.window("Untitled", 2)
+        with self.sessions.begin() as db:
+            db.get(DesktopActivity, key).data = {"content": "FAISS embeddings similarity vector search"}
+        encoder.reset_mock()
+        self.batch(encoder)
+        encoder.assert_not_called()
+
+    def test_browser_capture_replaces_matching_window_in_batch(self):
+        from backend.context.items import Rows, build_items
+        rows = Rows(
+            desktop=[dict(id=1, application="Google Chrome", window_title="Passport renewal - Gmail - Google Chrome",
+                          type="active", started_at=BASE, ended_at=BASE + timedelta(seconds=30), data={})],
+            captures=[dict(id=2, adapter="gmail", type="email_viewed", title="Passport renewal",
+                           occurred_at=BASE + timedelta(seconds=10), data={"data": {"subject": "Passport renewal",
+                           "body": "Please renew the passport"}})])
+        result = build_items(rows)
+        self.assertEqual(len(result.items), 1)
+        self.assertEqual(result.items[0].source, "browser")
+        self.assertEqual(result.items[0].seconds, 30)
+        self.assertEqual(len(result.items[0].refs), 2)
+
     def test_processing_copies_and_short_actions(self):
         self.assertEqual(describe_window("Terminal", "core — ✳ fix tests — 120×40")[0], "core: fix tests")
         title = "(3) Send passport - Gmail - Google Chrome"

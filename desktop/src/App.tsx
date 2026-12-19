@@ -1,3 +1,4 @@
+import "./assets/orb/particles.css";
 import { GeneratedFilesPage } from "./pages/GeneratedFilesPage";
 import {
   useCallback,
@@ -45,7 +46,6 @@ import {
   type ThemeMode,
 } from "./storage";
 import { toBackendError } from "./utils";
-import "./assets/orb/particles.css";
 import "./App.css";
 import "./workspace.css";
 
@@ -132,7 +132,7 @@ function App() {
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
-  // Sync reduced motion setting with body.motion-paused (used by orb particles.css & App.css)
+  // Sync reduced motion setting with body.motion-paused
   useEffect(() => {
     document.body.classList.toggle("motion-paused", settings.reducedMotion);
   }, [settings.reducedMotion]);

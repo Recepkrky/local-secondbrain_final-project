@@ -311,6 +311,9 @@ input {
 }
 
 .wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   border: 0;
   padding: 0;
   background: transparent;
@@ -428,6 +431,8 @@ input {
 }
 
 .orb-stage {
+  display: grid;
+  place-items: center;
   width: 440px;
   height: 330px;
   position: relative;

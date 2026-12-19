@@ -149,6 +149,21 @@ def capture_payload(data: Any) -> dict[str, Any]:
     return inner if isinstance(inner, dict) else data
 
 
+def empty_desktop_focus(row: dict[str, Any]) -> bool:
+    """Only drop the bare desktop surface. Unknown payload fields may carry content."""
+    data = row.get("data") or {}
+    return (
+        row.get("type") == "active"
+        and clean(row.get("application")).casefold() == "desktop"
+        and clean(row.get("window_title")).casefold() in {"", "desktop"}
+        and row.get("file_id") is None
+        and data.get("kind") in (None, "focus_span")
+        and clean(data.get("app_id")).casefold() in {"", "desktop"}
+        and not data.get("document_path")
+        and data.keys() <= {"kind", "app_id", "document_path", "end_reason"}
+    )
+
+
 def build_items(rows: Rows) -> Built:
     items, noise = [], {}
 
@@ -168,6 +183,9 @@ def build_items(rows: Rows) -> Built:
                           text or label or kind, resources, [ref], label, weak, identity=digest))
 
     for row in rows.desktop:
+        if empty_desktop_focus(row):
+            noise[("desktop_activities", row["id"])] = "empty desktop focus"
+            continue
         app = clean(row.get("application"))
         path = (row.get("data") or {}).get("document_path")
         add("desktop_activities", row, row["started_at"], row.get("ended_at"), app, "desktop",
@@ -191,5 +209,21 @@ def build_items(rows: Rows) -> Built:
         path = row.get("path") or ""
         add("file_events", row, row["occurred_at"], None, "file", "file",
             (os.path.basename(path), set(), f"file {row['type']}"), f"path:{path}")
+    # Prefer the browser payload only for an exact page-title match during
+    # the captured focus span. Keep the duration and both source references.
+    removed = set()
+    for window in items:
+        if window.source != "desktop" or window.app not in BROWSERS or window.weak:
+            continue
+        matches = [page for page in items if page.source == "browser"
+                   and window.start <= page.start <= window.end
+                   and clean(page.text).casefold() == clean(window.text).casefold()]
+        if len(matches) == 1:
+            page = matches[0]
+            page.refs.extend(window.refs)
+            page.start, page.end, page.kind = window.start, window.end, "span"
+            page.anchors.update(window.anchors)
+            removed.add(id(window))
+    items = [item for item in items if id(item) not in removed]
     items.sort(key=lambda item: item.start)
     return Built(items, noise)

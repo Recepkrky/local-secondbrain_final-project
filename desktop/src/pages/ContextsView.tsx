@@ -230,7 +230,12 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
               {segment.items.map((item, index) => (
                 <li key={index}>
                   <span className="context-segment-text" title={item.text}>
-                    {item.text}
+                    {item.text.split("\nKeywords: ")[0]}
+                    {item.text.includes("\nKeywords: ") && (
+                      <small style={{ display: "block", whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                        Important words · {item.text.split("\nKeywords: ")[1]}
+                      </small>
+                    )}
                   </span>
                   {item.label && <span className="context-segment-label">{item.label}</span>}
                   <span className="activity-duration">{formatDuration(item.seconds)}</span>

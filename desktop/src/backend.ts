@@ -146,6 +146,7 @@ export interface Answer {
 /** A page or item captured by the browser extension (browser.recent). Times are UTC with "Z". */
 export interface BrowserResource {
   resourceId: number;
+  keywords?: string;
   schemaVersion: number;
   id: string;
   itemId: string | null;

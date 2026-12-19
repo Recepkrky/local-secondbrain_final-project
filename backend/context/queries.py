@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import (
-    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, FileEvent, MediaSpanRecord, Segment,
+    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, FileEvent, MediaSpanRecord, Segment, Evidence, Description,
 )
 from backend.server.history import local_time
 
@@ -112,11 +112,17 @@ def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]
                           .where(FileEvent.segment_id.in_(segment_ids))):
         files.append(dict(row._mapping))
         owner[("file_events", row.id)] = row.segment_id
+    # Display the persisted input BGE actually received, including cached keywords.
+    processed = {}
+    for refs, text in db.execute(select(Evidence.refs, Description.text).join(
+            Description, Evidence.description == Description.key).where(Evidence.segment_id.in_(segment_ids))):
+        for table, key in refs:
+            processed[(table, key)] = text
     totals: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
     for item in build_items(Rows(desktop, captures, files)).items:
         segment_id = owner.get(item.refs[0])
         if segment_id is not None:
-            totals[segment_id][(item.text, item.label)] += item.seconds
+            totals[segment_id][(processed.get(item.refs[0], item.text), item.label)] += item.seconds
     return {segment_id: [{"text": text, "label": label, "seconds": round(seconds)}
                          for (text, label), seconds in sorted(texts.items(), key=lambda pair: -pair[1])[:TOP_ITEMS]]
             for segment_id, texts in totals.items()}

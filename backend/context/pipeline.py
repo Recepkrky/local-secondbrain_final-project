@@ -190,7 +190,11 @@ def run(sessions, encode, model_name, *, now=None, ongoing=None, limit=MAX_BATCH
             batch = snapshot(db, limit)
             if not batch:
                 return {"changed": False, "count": 0}
-            built = build_items(read_rows(db, batch))
+            rows = read_rows(db, batch)
+            built = build_items(rows)
+        from .keywords import enrich
+        with sessions.begin() as db:
+            enrich(db, built.items, rows)
             keys = {item.text: sha256((model_name + "\0" + item.text).encode()).hexdigest()
                     for item in built.items}
             cached = set(db.scalars(select(Description.key).where(Description.key.in_(keys.values()))))

@@ -27,6 +27,7 @@ interface Entry {
   kind: Kind;
   at: Date;
   title: string;
+  keywords?: string;
   detail: string;
   seconds: number | null;
 }
@@ -116,6 +117,7 @@ function fromBrowser(item: BrowserResource): Entry {
   return {
     key: `b${item.resourceId}`,
     kind: "browser",
+    keywords: item.keywords,
     at: new Date(item.occurredAt),
     title: text("videoTitle") || item.title || item.url,
     detail: [site, playlist ? `${verb} “${playlist}”` : verb, text("channelName")].filter(Boolean).join(" · "),
@@ -354,6 +356,7 @@ export function ActivityPage({ topbar }: ActivityPageProps) {
                       <div className="activity-copy">
                         <strong title={entry.title}>{entry.title}</strong>
                         {entry.detail && <span title={entry.detail}>{entry.detail}</span>}
+                        {entry.keywords && <span style={{whiteSpace: "normal"}}>Important words · {entry.keywords}</span>}
                       </div>
                       <span className="activity-duration">{formatDuration(entry.seconds)}</span>
                     </li>

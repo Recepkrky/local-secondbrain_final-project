@@ -758,8 +758,7 @@ export function SettingsPage({
               <div className="section-intro">
                 <h2>Motion &amp; calm</h2>
                 <p>
-                  Control ambient transitions across drawers, dialogs, and the
-                  home orb.
+                  Control transitions across drawers and dialogs.
                 </p>
               </div>
               <div className="section-body">
@@ -769,7 +768,7 @@ export function SettingsPage({
                       <div className="setting-copy">
                         <strong>Reduce motion</strong>
                         <span>
-                          Keep transitions instant and still the background orb
+                          Keep transitions instant
                         </span>
                       </div>
                       <div className="setting-control">
