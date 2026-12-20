@@ -1,3 +1,7 @@
+// University-specific Moodle course site origin. Change this (together with manifest.json
+// host_permissions and MOODLE_HOST in backend/activity/browser/schema.py) for another university.
+export const MOODLE_ORIGIN = "https://obs.yildiz.edu.tr";
+
 export const ADAPTERS = Object.freeze([
   Object.freeze({
     id: "gmail",
@@ -5,6 +9,35 @@ export const ADAPTERS = Object.freeze([
     origins: ["https://mail.google.com"],
     matches: ["https://mail.google.com/*"],
     scripts: ["adapters/gmail/selectors.js", "adapters/gmail/content.js"],
+  }),
+  Object.freeze({
+    id: "outlook",
+    name: "Outlook",
+    origins: [
+      "https://outlook.office.com",
+      "https://outlook.office365.com",
+      "https://outlook.live.com",
+    ],
+    matches: [
+      "https://outlook.office.com/mail/*",
+      "https://outlook.office365.com/mail/*",
+      "https://outlook.live.com/mail/*",
+    ],
+    scripts: ["adapters/outlook/selectors.js", "adapters/outlook/content.js"],
+  }),
+  Object.freeze({
+    id: "google_calendar",
+    name: "Google Calendar",
+    origins: ["https://calendar.google.com"],
+    matches: ["https://calendar.google.com/calendar/*"],
+    scripts: ["adapters/google_calendar/selectors.js", "adapters/google_calendar/content.js"],
+  }),
+  Object.freeze({
+    id: "moodle",
+    name: "Course site (Moodle)",
+    origins: [MOODLE_ORIGIN],
+    matches: [`${MOODLE_ORIGIN}/*`],
+    scripts: ["adapters/moodle/selectors.js", "adapters/moodle/content.js"],
   }),
   Object.freeze({
     id: "youtube",

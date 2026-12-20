@@ -5,13 +5,18 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from typing import Any
+from uuid import uuid4
 
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from backend.activity.browser.schema import MOODLE_HOST
 from backend.database.main import (
     BrowserCaptureRecord,
     BrowserResource,
@@ -20,6 +25,8 @@ from backend.database.main import (
     RuntimeState,
     initialize_database,
 )
+from backend.database.migrations import REMINDERS_SOURCES_REVISION
+from backend.server.http import create_app
 from backend.server.jobs import Job, LINK
 from backend.server.main import Output, Server
 from backend.server import reminders as reminder_store
@@ -522,9 +529,15 @@ class RemindersServerTests(unittest.TestCase):
         self.assertNotIn("cap-email-broken", reminder_store.unprocessed_email_capture_ids(self.sessions, now=self.now))
 
     def test_settings_toggles_stop_email_and_video_jobs(self) -> None:
-        self.assertEqual(self.call("reminders.settings.get")["result"], {"fromEmail": True, "fromVideos": True})
+        self.assertEqual(
+            self.call("reminders.settings.get")["result"],
+            {"fromEmail": True, "fromVideos": True, "fromCalendar": True, "fromCourses": True},
+        )
         self.call("reminders.settings.set", {"fromEmail": False, "fromVideos": False})
-        self.assertEqual(self.call("reminders.settings.get")["result"], {"fromEmail": False, "fromVideos": False})
+        self.assertEqual(
+            self.call("reminders.settings.get")["result"],
+            {"fromEmail": False, "fromVideos": False, "fromCalendar": True, "fromCourses": True},
+        )
 
         self.server.recording = True
         _add_capture(
@@ -681,6 +694,613 @@ class RemindersServerTests(unittest.TestCase):
         self.call("reminders.delete", {"id": accepted["reminder"]["id"]})
         self.assertEqual(reminder_store.generate_video_suggestions(self.sessions, now=now, local_tz=TZ_PLUS3), 0)
         self.assertEqual(self.call("reminders.suggestions")["result"]["suggestions"], [])
+
+    def test_outlook_emails_go_through_extraction_like_gmail(self) -> None:
+        self.server.recording = True
+        ref_utc = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        _add_capture(
+            self.sessions,
+            capture_id="cap-outlook-in",
+            adapter="outlook",
+            ctype="email_viewed",
+            occurred_at=ref_utc,
+            url="https://outlook.office.com/mail/inbox/id/out-1",
+            data={
+                "account": "me@yildiz.edu.tr",
+                "messageId": "out-msg-1",
+                "subject": "Advisor review",
+                "sender": {"email": "advisor@yildiz.edu.tr", "name": "Advisor"},
+                "recipients": [{"email": "me@yildiz.edu.tr", "name": "Me"}],
+                "body": "Please bring the revised draft on Monday at 10:30.",
+            },
+        )
+        _add_capture(
+            self.sessions,
+            capture_id="cap-outlook-sent",
+            adapter="outlook",
+            ctype="email_send_clicked",
+            occurred_at=ref_utc,
+            url="https://outlook.live.com/mail/0/inbox",
+            data={
+                "subject": "Lab slides",
+                "to": [{"email": "team@yildiz.edu.tr", "name": "Team"}],
+                "cc": [],
+                "bcc": [],
+                "body": "I will share the slides tomorrow.",
+            },
+        )
+
+        self.assertTrue(reminder_store.is_email_capture(self.sessions, "cap-outlook-in"))
+        self.assertTrue(reminder_store.is_email_capture(self.sessions, "cap-outlook-sent"))
+        pending = reminder_store.unprocessed_email_capture_ids(self.sessions, now=self.now)
+        self.assertIn("cap-outlook-in", pending)
+        self.assertIn("cap-outlook-sent", pending)
+
+        def fake_generate(prompt: str, payload: dict[str, Any], schema: Any, tokens: int = 256) -> Any:
+            if payload["source"] == "sent_email":
+                return schema.model_validate({
+                    "items": [{
+                        "title": "Share lab slides", "kind": "commitment",
+                        "date": "2026-12-20", "time": None, "quote": "I will share the slides tomorrow.",
+                    }],
+                })
+            return schema.model_validate({
+                "items": [{
+                    "title": "Bring revised draft", "kind": "meeting",
+                    "date": "2026-12-21", "time": "10:30",
+                    "quote": "bring the revised draft on Monday at 10:30.",
+                }],
+            })
+
+        self.server._email_generate = fake_generate
+        self.server.on_browser_capture({"id": "cap-outlook-in", "resourceId": 1, "duplicate": False, "updated": True})
+        with self.server.jobs.condition:
+            job1 = self.server.jobs.active.get("reminder-email-cap-outlook-in")
+        if job1 is not None:
+            job1.future.result(timeout=10)
+
+        res_sent = reminder_store.extract_email_suggestions(
+            _dummy_job(), self.sessions, "cap-outlook-sent",
+            generate=fake_generate, now=self.now, local_tz=TZ_PLUS3,
+        )
+        self.assertEqual(res_sent, {"processed": True, "created": 1})
+
+        suggestions = reminder_store.list_suggestions(self.sessions, local_tz=TZ_PLUS3)["suggestions"]
+        by_source = {s["sourceKind"]: s for s in suggestions}
+        self.assertEqual(by_source["email"]["title"], "Bring revised draft")
+        self.assertEqual(by_source["email"]["sourceRef"]["adapter"], "outlook")
+        self.assertEqual(by_source["email_sent"]["title"], "Share lab slides")
+
+        # Toggling fromEmail off stops Outlook captures too.
+        self.call("reminders.settings.set", {"fromEmail": False})
+        _add_capture(
+            self.sessions,
+            capture_id="cap-outlook-off",
+            adapter="outlook",
+            ctype="email_viewed",
+            occurred_at=self.now,
+            url="https://outlook.office365.com/mail/inbox/id/out-2",
+            data={"messageId": "out-msg-2", "subject": "Ignored", "body": "Do tomorrow"},
+        )
+        self.assertFalse(reminder_store.is_email_capture(self.sessions, "cap-outlook-off"))
+
+    def test_calendar_suggestions_rules_dedupe_moved_declined_and_toggle(self) -> None:
+        self.server.recording = True
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=TZ_PLUS3)
+        self.now = now.astimezone(timezone.utc)
+
+        _add_capture(
+            self.sessions,
+            capture_id="cal-1",
+            adapter="google_calendar",
+            ctype="events_viewed",
+            occurred_at=now,
+            url="https://calendar.google.com/calendar/u/0/r/week",
+            data={
+                "view": "week",
+                "events": [
+                    {
+                        "eventId": "ev-future",
+                        "title": "Team Standup",
+                        "start": "2026-12-22T10:00:00+03:00",
+                        "end": "2026-12-22T10:30:00+03:00",
+                        "allDay": False,
+                        "calendarName": "Work",
+                        "location": "Room 4",
+                    },
+                    {
+                        "eventId": "ev-allday",
+                        "title": "Thesis Demo",
+                        "start": "2026-12-24T00:00:00+03:00",
+                        "end": "2026-12-25T00:00:00+03:00",
+                        "allDay": True,
+                        "calendarName": "University",
+                    },
+                    {
+                        "eventId": "ev-past",
+                        "title": "Past Meeting",
+                        "start": "2026-12-18T10:00:00+03:00",
+                        "end": "2026-12-18T11:00:00+03:00",
+                        "allDay": False,
+                    },
+                    {
+                        "eventId": "ev-far",
+                        "title": "Next Quarter Planning",
+                        "start": "2027-02-15T10:00:00+03:00",
+                        "end": "2027-02-15T11:00:00+03:00",
+                        "allDay": False,
+                    },
+                    {
+                        "eventId": "ev-declined",
+                        "title": "Skipped Sync",
+                        "start": "2026-12-23T15:00:00+03:00",
+                        "end": "2026-12-23T16:00:00+03:00",
+                        "allDay": False,
+                        "response": "declined",
+                    },
+                ],
+            },
+        )
+
+        # Runs synchronously via on_browser_capture without touching the LLM queue.
+        self.server.on_browser_capture({"id": "cal-1", "resourceId": 1, "duplicate": False, "updated": True})
+        suggestions = reminder_store.list_suggestions(self.sessions, local_tz=TZ_PLUS3)["suggestions"]
+        by_title = {s["title"]: s for s in suggestions}
+        self.assertEqual(set(by_title), {"Team Standup", "Thesis Demo"})
+
+        standup = by_title["Team Standup"]
+        self.assertEqual(standup["kind"], "meeting")
+        self.assertEqual(standup["sourceKind"], "calendar")
+        self.assertEqual(standup["sourceTitle"], "Team Standup")
+        self.assertEqual(standup["due"], "2026-12-22T10:00:00+03:00")
+        self.assertFalse(standup["allDay"])
+        self.assertIn("Room 4", standup["note"])
+        self.assertIn("Work", standup["note"])
+        self.assertIn("Team Standup", standup["sourceQuote"])
+
+        demo = by_title["Thesis Demo"]
+        self.assertTrue(demo["allDay"])
+        self.assertEqual(demo["sourceKind"], "calendar")
+
+        # Dismissing keeps the event from returning on identical capture.
+        self.call("reminders.dismiss", {"id": standup["id"]})
+        _add_capture(
+            self.sessions,
+            capture_id="cal-1-repeat",
+            adapter="google_calendar",
+            ctype="events_viewed",
+            occurred_at=now + timedelta(minutes=5),
+            url="https://calendar.google.com/calendar/u/0/r/week",
+            data={
+                "events": [{
+                    "eventId": "ev-future",
+                    "title": "Team Standup",
+                    "start": "2026-12-22T10:00:00+03:00",
+                    "end": "2026-12-22T10:30:00+03:00",
+                    "allDay": False,
+                }],
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_calendar_capture(self.sessions, "cal-1-repeat", now=now, local_tz=TZ_PLUS3),
+            {"created": 0},
+        )
+
+        # Moving the same event to a new date creates a new suggestion.
+        _add_capture(
+            self.sessions,
+            capture_id="cal-moved",
+            adapter="google_calendar",
+            ctype="event_viewed",
+            occurred_at=now + timedelta(minutes=10),
+            item_id="b" * 64,
+            url="https://calendar.google.com/calendar/u/0/r/week",
+            data={
+                "eventId": "ev-future",
+                "title": "Team Standup",
+                "start": "2026-12-23T10:00:00+03:00",
+                "end": "2026-12-23T10:30:00+03:00",
+                "allDay": False,
+                "response": "accepted",
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_calendar_capture(self.sessions, "cal-moved", now=now, local_tz=TZ_PLUS3),
+            {"created": 1},
+        )
+        updated_sugs = reminder_store.list_suggestions(self.sessions, local_tz=TZ_PLUS3)["suggestions"]
+        self.assertIn("2026-12-23T10:00:00+03:00", [s["due"] for s in updated_sugs])
+
+        # Turning fromCalendar off produces nothing.
+        self.call("reminders.settings.set", {"fromCalendar": False})
+        _add_capture(
+            self.sessions,
+            capture_id="cal-off",
+            adapter="google_calendar",
+            ctype="event_viewed",
+            occurred_at=now + timedelta(minutes=15),
+            item_id="c" * 64,
+            url="https://calendar.google.com/calendar/u/0/r/week",
+            data={
+                "eventId": "ev-off",
+                "title": "Ignored Meeting",
+                "start": "2026-12-25T11:00:00+03:00",
+                "allDay": False,
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_calendar_capture(self.sessions, "cal-off", now=now, local_tz=TZ_PLUS3),
+            {"created": 0},
+        )
+
+    def test_course_suggestions_rules_submitted_auto_dismiss_and_toggle(self) -> None:
+        self.server.recording = True
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=TZ_PLUS3)
+        self.now = now.astimezone(timezone.utc)
+
+        # 1. Upcoming deadlines: future assignment & quiz kept; past, >120d, and type='other' skipped.
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-deadlines",
+            adapter="moodle",
+            ctype="deadlines_viewed",
+            occurred_at=now,
+            url=f"https://{MOODLE_HOST}/calendar/view.php?view=upcoming",
+            data={
+                "source": "upcoming",
+                "items": [
+                    {
+                        "eventId": "ev-hw2",
+                        "title": "Homework 2",
+                        "course": "BLM3021 Operating Systems",
+                        "type": "assignment",
+                        "due": "2026-12-25T23:59:00+03:00",
+                        "url": f"https://{MOODLE_HOST}/mod/assign/view.php?id=4567",
+                    },
+                    {
+                        "eventId": "ev-quiz1",
+                        "title": "Quiz 1",
+                        "course": "BLM3041 Compilers",
+                        "type": "quiz",
+                        "due": "2027-01-10T20:00:00+03:00",
+                        "url": f"https://{MOODLE_HOST}/mod/quiz/view.php?id=8901",
+                    },
+                    {
+                        "eventId": "ev-past",
+                        "title": "Old Homework",
+                        "course": "BLM3021",
+                        "type": "assignment",
+                        "due": "2026-12-10T23:59:00+03:00",
+                        "url": f"https://{MOODLE_HOST}/mod/assign/view.php?id=111",
+                    },
+                    {
+                        "eventId": "ev-too-far",
+                        "title": "Summer Project",
+                        "course": "BLM4000",
+                        "type": "assignment",
+                        "due": "2027-06-01T23:59:00+03:00",
+                        "url": f"https://{MOODLE_HOST}/mod/assign/view.php?id=222",
+                    },
+                    {
+                        "eventId": "ev-forum",
+                        "title": "Announcement",
+                        "course": "BLM3041",
+                        "type": "other",
+                        "due": "2026-12-24T12:00:00+03:00",
+                        "url": f"https://{MOODLE_HOST}/mod/forum/view.php?id=333",
+                    },
+                ],
+            },
+        )
+        self.server.on_browser_capture({"id": "moodle-deadlines", "resourceId": 1, "duplicate": False, "updated": True})
+
+        suggestions = reminder_store.list_suggestions(self.sessions, local_tz=TZ_PLUS3)["suggestions"]
+        by_title = {s["title"]: s for s in suggestions}
+        self.assertEqual(
+            set(by_title),
+            {"Homework 2 — BLM3021 Operating Systems", "Quiz 1 — BLM3041 Compilers"},
+        )
+        hw = by_title["Homework 2 — BLM3021 Operating Systems"]
+        self.assertEqual(hw["kind"], "deadline")
+        self.assertEqual(hw["sourceKind"], "course")
+        self.assertEqual(hw["sourceTitle"], "BLM3021 Operating Systems")
+
+        # Accept Quiz 1 into an active reminder; leave Homework 2 pending.
+        quiz = by_title["Quiz 1 — BLM3041 Compilers"]
+        accepted_quiz = self.call("reminders.accept", {"id": quiz["id"]})["result"]["reminder"]
+        self.assertEqual(accepted_quiz["sourceKind"], "course")
+
+        # 2. Visiting Homework 2 while unsubmitted (same cmid=4567, same due date) does NOT duplicate it.
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-hw2-open",
+            adapter="moodle",
+            ctype="activity_viewed",
+            occurred_at=now + timedelta(minutes=5),
+            item_id="d" * 64,
+            url=f"https://{MOODLE_HOST}/mod/assign/view.php?id=4567",
+            data={
+                "cmid": "4567",
+                "activityType": "assignment",
+                "title": "Homework 2",
+                "course": "BLM3021 Operating Systems",
+                "due": "2026-12-25T23:59:00+03:00",
+                "submissionStatus": "Draft (not submitted)",
+                "gradingStatus": "Not graded",
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_course_capture(self.sessions, "moodle-hw2-open", now=now, local_tz=TZ_PLUS3),
+            {"created": 0, "dismissed": 0},
+        )
+
+        # 3. Visiting a brand-new already-submitted assignment creates NO suggestion (Turkish label).
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-already-sub",
+            adapter="moodle",
+            ctype="activity_viewed",
+            occurred_at=now + timedelta(minutes=6),
+            item_id="e" * 64,
+            url=f"https://{MOODLE_HOST}/mod/assign/view.php?id=9999",
+            data={
+                "cmid": "9999",
+                "title": "Ödev 1",
+                "course": "BLM3011",
+                "due": "2026-12-28T23:59:00+03:00",
+                "submissionStatus": "Notlandırma için gönderildi",
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_course_capture(self.sessions, "moodle-already-sub", now=now, local_tz=TZ_PLUS3),
+            {"created": 0, "dismissed": 0},
+        )
+
+        # 4. Submitting Homework 2 auto-dismisses the pending suggestion (decided_at set).
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-hw2-submitted",
+            adapter="moodle",
+            ctype="activity_viewed",
+            occurred_at=now + timedelta(minutes=10),
+            item_id="d" * 64,
+            url=f"https://{MOODLE_HOST}/mod/assign/view.php?id=4567",
+            data={
+                "cmid": "4567",
+                "title": "Homework 2",
+                "course": "BLM3021 Operating Systems",
+                "due": "2026-12-25T23:59:00+03:00",
+                "submissionStatus": "Submitted for grading",
+                "gradingStatus": "Not graded",
+            },
+        )
+        self.server.on_browser_capture({
+            "id": "moodle-hw2-submitted", "resourceId": 2, "duplicate": False, "updated": True,
+        })
+        self.assertEqual(reminder_store.list_suggestions(self.sessions)["suggestions"], [])
+        with self.sessions() as db:
+            hw_row = db.get(ReminderSuggestion, hw["id"])
+            self.assertEqual(hw_row.status, "dismissed")
+            self.assertIsNotNone(hw_row.decided_at)
+
+        # 5. Finishing Quiz 1 does NOT touch the already-accepted reminder.
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-quiz1-finished",
+            adapter="moodle",
+            ctype="activity_viewed",
+            occurred_at=now + timedelta(minutes=12),
+            item_id="f" * 64,
+            url=f"https://{MOODLE_HOST}/mod/quiz/view.php?id=8901",
+            data={
+                "cmid": "8901",
+                "title": "Quiz 1",
+                "course": "BLM3041 Compilers",
+                "closes": "2027-01-10T20:00:00+03:00",
+                "submissionStatus": "Tamamlandı",
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_course_capture(self.sessions, "moodle-quiz1-finished", now=now, local_tz=TZ_PLUS3),
+            {"created": 0, "dismissed": 0},
+        )
+        with self.sessions() as db:
+            quiz_rem = db.get(Reminder, accepted_quiz["id"])
+            self.assertEqual(quiz_rem.status, "active")
+
+        # 6. Turning fromCourses off creates nothing.
+        self.call("reminders.settings.set", {"fromCourses": False})
+        _add_capture(
+            self.sessions,
+            capture_id="moodle-off",
+            adapter="moodle",
+            ctype="activity_viewed",
+            occurred_at=now + timedelta(minutes=15),
+            item_id="1" * 64,
+            url=f"https://{MOODLE_HOST}/mod/assign/view.php?id=7777",
+            data={
+                "cmid": "7777",
+                "title": "Lab 9",
+                "course": "BLM1001",
+                "due": "2026-12-30T23:59:00+03:00",
+                "submissionStatus": "Deneme yok",
+            },
+        )
+        self.assertEqual(
+            reminder_store.process_course_capture(self.sessions, "moodle-off", now=now, local_tz=TZ_PLUS3),
+            {"created": 0, "dismissed": 0},
+        )
+
+    def test_receiver_accepts_new_adapters_only_from_allowed_hosts(self) -> None:
+        engine = create_engine(
+            f"sqlite:///{Path(self.temporary.name) / 'http.db'}",
+            connect_args={"check_same_thread": False},
+        )
+        sessions = sessionmaker(bind=engine)
+        try:
+            with TestClient(create_app(sessions), base_url="http://127.0.0.1") as client:
+                def post(adapter: str, url: str, main_type: str = "event", ctype: str = "events_viewed") -> int:
+                    payload = {
+                        "schemaVersion": 1,
+                        "id": str(uuid4()),
+                        "itemId": "a" * 64 if main_type == "item" else None,
+                        "mainType": main_type,
+                        "adapter": adapter,
+                        "type": ctype,
+                        "occurredAt": "2026-12-19T10:00:00.000Z",
+                        "url": url,
+                        "title": "Test",
+                        "data": {"ok": True},
+                    }
+                    return client.post(
+                        "/events", json=payload, headers={"X-Second-Brain": "browser-extension"},
+                    ).status_code
+
+                for adapter, good_url, bad_url in (
+                    ("outlook", "https://outlook.office.com/mail/inbox", "https://mail.google.com/mail/u/0/"),
+                    ("outlook", "https://outlook.office365.com/mail/inbox", "https://evil.example/mail/"),
+                    ("outlook", "https://outlook.live.com/mail/0/inbox", "http://outlook.live.com/mail/0/inbox"),
+                    ("google_calendar", "https://calendar.google.com/calendar/u/0/r/week", "https://google.com/calendar/"),
+                    ("moodle", f"https://{MOODLE_HOST}/calendar/view.php?view=upcoming", "https://other.edu.tr/calendar/view.php"),
+                ):
+                    self.assertEqual(post(adapter, good_url), 200, (adapter, good_url))
+                    self.assertEqual(post(adapter, bad_url), 422, (adapter, bad_url))
+        finally:
+            engine.dispose()
+
+
+class RemindersSourcesMigrationTest(unittest.TestCase):
+    def test_v10_migration_rebuilds_tables_keeps_rows_and_allows_calendar_and_course(self) -> None:
+        from contextlib import closing
+
+        old_reminders_ddl = """CREATE TABLE reminders (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            title VARCHAR(200) NOT NULL,
+            note VARCHAR(2000) DEFAULT '' NOT NULL,
+            due_at DATETIME,
+            all_day BOOLEAN DEFAULT 0 NOT NULL,
+            repeat VARCHAR DEFAULT 'once' NOT NULL,
+            status VARCHAR DEFAULT 'active' NOT NULL,
+            done_at DATETIME,
+            notified_at DATETIME,
+            source_kind VARCHAR DEFAULT 'manual' NOT NULL,
+            source_ref JSON,
+            source_quote VARCHAR(300),
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL,
+            CHECK (length(trim(title)) > 0 AND length(title) <= 200),
+            CHECK (length(note) <= 2000),
+            CHECK (repeat IN ('once','daily','weekly')),
+            CHECK (status IN ('active','done')),
+            CHECK (source_kind IN ('manual','email','email_sent','video','import')),
+            CHECK (source_quote IS NULL OR length(source_quote) <= 300)
+        )"""
+        old_suggestions_ddl = """CREATE TABLE reminder_suggestions (
+            id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+            title VARCHAR(200) NOT NULL,
+            note VARCHAR(2000) DEFAULT '' NOT NULL,
+            due_at DATETIME,
+            all_day BOOLEAN DEFAULT 0 NOT NULL,
+            repeat VARCHAR DEFAULT 'once' NOT NULL,
+            kind VARCHAR(32) NOT NULL,
+            source_kind VARCHAR(32) NOT NULL,
+            source_ref JSON,
+            source_quote VARCHAR(300),
+            status VARCHAR DEFAULT 'pending' NOT NULL,
+            decided_at DATETIME,
+            dedupe_key VARCHAR NOT NULL UNIQUE,
+            reminder_id INTEGER REFERENCES reminders (id) ON DELETE SET NULL,
+            created_at DATETIME NOT NULL,
+            CHECK (length(trim(title)) > 0 AND length(title) <= 200),
+            CHECK (length(note) <= 2000),
+            CHECK (repeat IN ('once','daily','weekly')),
+            CHECK (kind IN ('deadline','meeting','todo','commitment','watch_later','continue')),
+            CHECK (source_kind IN ('manual','email','email_sent','video','import')),
+            CHECK (source_quote IS NULL OR length(source_quote) <= 300),
+            CHECK (status IN ('pending','accepted','dismissed'))
+        )"""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v9.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            engine.dispose()
+
+            # Take the database back to v9 CHECK constraints with populated reminder & suggestion rows.
+            with closing(sqlite3.connect(path)) as raw:
+                raw.execute("PRAGMA foreign_keys=OFF")
+                raw.execute("DROP TABLE reminder_suggestions")
+                raw.execute("DROP TABLE reminders")
+                raw.execute(old_reminders_ddl)
+                raw.execute(old_suggestions_ddl)
+                raw.execute("DELETE FROM core_schema_version WHERE revision=?", (REMINDERS_SOURCES_REVISION,))
+                raw.execute(
+                    "INSERT INTO reminders (id, title, note, due_at, all_day, repeat, status, source_kind, created_at, updated_at) "
+                    "VALUES (5, 'Existing manual', 'Keep note', '2026-12-25 10:00:00', 0, 'once', 'active', 'manual', "
+                    "'2026-12-19 09:00:00', '2026-12-19 09:00:00')"
+                )
+                raw.execute(
+                    "INSERT INTO reminders (id, title, note, due_at, all_day, repeat, status, source_kind, created_at, updated_at) "
+                    "VALUES (6, 'Accepted email', '', '2026-12-26 11:00:00', 0, 'once', 'active', 'email', "
+                    "'2026-12-19 09:00:00', '2026-12-19 09:00:00')"
+                )
+                raw.execute(
+                    "INSERT INTO reminder_suggestions (id, title, note, kind, source_kind, status, dedupe_key, reminder_id, created_at) "
+                    "VALUES (10, 'Accepted email', '', 'todo', 'email', 'accepted', 'email:m1:accepted:2026-12-26', 6, '2026-12-19 09:00:00')"
+                )
+                raw.execute(
+                    "INSERT INTO reminder_suggestions (id, title, note, kind, source_kind, status, dedupe_key, reminder_id, created_at) "
+                    "VALUES (11, 'Pending video', '', 'continue', 'video', 'pending', 'continue:v1', NULL, '2026-12-19 09:00:00')"
+                )
+                raw.commit()
+                # Confirm old v9 schema rejects 'calendar'.
+                with self.assertRaises(sqlite3.IntegrityError):
+                    raw.execute(
+                        "INSERT INTO reminders (title, source_kind, created_at, updated_at) "
+                        "VALUES ('Blocked', 'calendar', '2026-12-19 09:00:00', '2026-12-19 09:00:00')"
+                    )
+
+            engine = create_engine(f"sqlite:///{path}")
+            try:
+                initialize_database(engine)
+                initialize_database(engine)  # idempotent
+
+                [backup] = list(Path(directory).glob("v9.db.before-reminder-sources-*.db"))
+                with closing(sqlite3.connect(backup)) as copy:
+                    self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                    self.assertEqual(copy.execute("SELECT count(*) FROM reminders").fetchone()[0], 2)
+
+                with sessionmaker(engine)() as db:
+                    r5 = db.get(Reminder, 5)
+                    r6 = db.get(Reminder, 6)
+                    s10 = db.get(ReminderSuggestion, 10)
+                    s11 = db.get(ReminderSuggestion, 11)
+                    self.assertEqual((r5.title, r5.note, r5.source_kind), ("Existing manual", "Keep note", "manual"))
+                    self.assertEqual((r6.title, r6.source_kind), ("Accepted email", "email"))
+                    # FK link must survive table rebuild (not cleared by ON DELETE SET NULL).
+                    self.assertEqual((s10.status, s10.reminder_id), ("accepted", 6))
+                    self.assertEqual((s11.status, s11.source_kind), ("pending", "video"))
+
+                with engine.connect() as conn:
+                    revisions = {r for (r,) in conn.exec_driver_sql("SELECT revision FROM core_schema_version")}
+                    self.assertIn(REMINDERS_SOURCES_REVISION, revisions)
+                    self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+                    self.assertEqual(conn.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+
+                # New source_kind values ('calendar', 'course') succeed on both tables; invalid still fails.
+                with sessionmaker(engine).begin() as db:
+                    db.add(Reminder(title="Cal event", source_kind="calendar"))
+                    db.add(Reminder(title="Course due", source_kind="course"))
+                    db.add(ReminderSuggestion(
+                        title="Cal sug", kind="meeting", source_kind="calendar", dedupe_key="calendar:e1:2026-12-22",
+                    ))
+                    db.add(ReminderSuggestion(
+                        title="Course sug", kind="deadline", source_kind="course", dedupe_key="course:c1:2026-12-25",
+                    ))
+                with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
+                    db.add(Reminder(title="Invalid", source_kind="unknown"))
+            finally:
+                engine.dispose()
 
 
 if __name__ == "__main__":

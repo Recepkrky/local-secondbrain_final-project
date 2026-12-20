@@ -38,6 +38,8 @@ INSIGHTS_REVISION = "insights_v6"
 FULLTEXT_REVISION = "fulltext_v7"
 FILES_OUT_REVISION = "files_out_of_contexts_v8"
 CHUNK_TEXTS_REVISION = "chunk_texts_v9"
+REMINDERS_SOURCES_REVISION = "reminders_sources_v10"
+REMINDERS_TABLES = ("reminders", "reminder_suggestions")
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -88,6 +90,7 @@ def migrate(engine: Engine) -> None:
     _migrate_fulltext(engine)
     _migrate_files_out_of_contexts(engine)
     _migrate_chunk_texts(engine)
+    _migrate_reminders_sources(engine)
 
 
 def _migrate_reminders(engine: Engine) -> None:
@@ -192,6 +195,64 @@ def _migrate_chunk_texts(engine: Engine) -> None:
             return
         conn.exec_driver_sql(fulltext.CREATE_TEXTS)
         conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (CHUNK_TEXTS_REVISION,))
+
+
+def _migrate_reminders_sources(engine: Engine) -> None:
+    """reminders_sources_v10: rebuild `reminders` and `reminder_suggestions` so `source_kind`
+    CHECK constraints allow 'calendar' and 'course', preserving every existing row and FK."""
+    from .main import Base
+
+    with engine.connect() as conn:
+        if conn.exec_driver_sql(
+            "SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_SOURCES_REVISION,),
+        ).first():
+            return
+        table_sql = {
+            name: sql or ""
+            for name, sql in conn.exec_driver_sql(
+                "SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('reminders','reminder_suggestions')"
+            )
+        }
+        has_rows = any(
+            conn.exec_driver_sql(f'SELECT 1 FROM "{name}" LIMIT 1').first() is not None
+            for name in table_sql
+        )
+        needs_backup = bool(table_sql) and (
+            has_rows or any("'calendar'" not in sql or "'course'" not in sql for sql in table_sql.values())
+        )
+    if needs_backup:
+        _copy_database(engine, "before-reminder-sources")
+
+    raw = engine.raw_connection()
+    connection = raw.driver_connection
+    previous = connection.isolation_level
+    # Disable foreign keys while rebuilding `reminders` so dropping it does not trigger
+    # ON DELETE SET NULL on `reminder_suggestions.reminder_id`.
+    connection.isolation_level = None
+    try:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            applied = connection.execute(
+                "SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_SOURCES_REVISION,),
+            ).fetchone()
+            if not applied:
+                for name in REMINDERS_TABLES:
+                    _rebuild(connection, Base.metadata.tables[name], revision=REMINDERS_SOURCES_REVISION)
+                broken = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise RuntimeError(f"{REMINDERS_SOURCES_REVISION} would leave broken references: {broken[:5]}")
+                connection.execute(
+                    "INSERT INTO core_schema_version(revision) VALUES (?)", (REMINDERS_SOURCES_REVISION,),
+                )
+            connection.execute("COMMIT")
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.isolation_level = previous
+        raw.close()
 
 
 def _migrate_source_history(engine: Engine) -> None:
@@ -395,14 +456,14 @@ _CONVERSIONS = {
 }
 
 
-def _rebuild(connection: Any, table: Table) -> None:
+def _rebuild(connection: Any, table: Table, revision: str = CONTEXT_FLOW_REVISION) -> None:
     """Recreate `table` from the current model and copy every row over (SQLite's documented procedure:
     create the new table, copy, drop the old one, rename the new one)."""
     dialect = sqlite.dialect()
     existing = [row[1] for row in connection.execute(f'PRAGMA table_info("{table.name}")')]
     if not existing:
         return  # created by create_all in source_history_v2 already in its current form
-    temporary = f"{table.name}__context_flow_v3"
+    temporary = f"{table.name}__{revision}"
     ddl = str(CreateTable(table).compile(dialect=dialect)).strip()
     ddl, replaced = re.subn(rf'^CREATE TABLE "?{re.escape(table.name)}"? ', f'CREATE TABLE "{temporary}" ', ddl, count=1)
     if not replaced:
@@ -419,4 +480,4 @@ def _rebuild(connection: Any, table: Table) -> None:
         connection.execute(str(CreateIndex(index).compile(dialect=dialect)))
     after = connection.execute(f'SELECT count(*) FROM "{table.name}"').fetchone()[0]
     if before != after:
-        raise RuntimeError(f"context_flow_v3 copied {after} of {before} rows of {table.name}")
+        raise RuntimeError(f"{revision} copied {after} of {before} rows of {table.name}")

@@ -139,6 +139,10 @@ function sourceChipLabel(kind: ReminderSourceKind): string | null {
       return "Sent email";
     case "video":
       return "YouTube";
+    case "calendar":
+      return "Calendar";
+    case "course":
+      return "Course site";
     case "import":
       return "Imported";
     default:
@@ -156,6 +160,12 @@ function suggestionSourceLabel(suggestion: ReminderSuggestionRecord): string {
   }
   if (suggestion.sourceKind === "video") {
     return title ? `From YouTube: ${title}` : "From YouTube";
+  }
+  if (suggestion.sourceKind === "calendar") {
+    return title ? `From Calendar: ${title}` : "From Calendar";
+  }
+  if (suggestion.sourceKind === "course") {
+    return title ? `From course site: ${title}` : "From course site";
   }
   return title || "Suggested";
 }
@@ -1000,7 +1010,8 @@ export function RemindersPage({
                   <p className="side-empty">Checking suggestions…</p>
                 ) : suggestions.length === 0 ? (
                   <p className="side-empty">
-                    No pending suggestions from emails or videos.
+                    No pending suggestions from emails, calendar, courses, or
+                    videos.
                   </p>
                 ) : (
                   suggestions.map((suggestion) => {
@@ -1538,6 +1549,32 @@ export function RemindersPage({
                       checked={Boolean(reminderSettings?.fromVideos)}
                       disabled={!reminderSettings || busy}
                       onChange={() => void handleToggleSetting("fromVideos")}
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+                <label className="reminder-toggle-item">
+                  <span>From Google Calendar</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      aria-label="Suggest reminders from Google Calendar"
+                      checked={Boolean(reminderSettings?.fromCalendar)}
+                      disabled={!reminderSettings || busy}
+                      onChange={() => void handleToggleSetting("fromCalendar")}
+                    />
+                    <span className="switch-track" />
+                  </span>
+                </label>
+                <label className="reminder-toggle-item">
+                  <span>From course site</span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      aria-label="Suggest reminders from course site"
+                      checked={Boolean(reminderSettings?.fromCourses)}
+                      disabled={!reminderSettings || busy}
+                      onChange={() => void handleToggleSetting("fromCourses")}
                     />
                     <span className="switch-track" />
                   </span>

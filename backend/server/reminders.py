@@ -1,9 +1,10 @@
-"""Reminders CRUD, due/missed checks, LLM email extraction, and YouTube rule suggestions.
+"""Reminders CRUD, due/missed checks, LLM email extraction, and deterministic rule suggestions.
 
 All timestamps are stored in SQLite as UTC and returned on the protocol wire in local time with
-UTC offset (`local_time`). Processed email captures are recorded individually in `runtime_state`
-under `reminders.email:<capture_id>` so each capture is inspected at most once (including on
-parse/model failure, never retried every tick).
+UTC offset (`local_time`). Processed email captures (Gmail and Outlook) are recorded individually
+in `runtime_state` under `reminders.email:<capture_id>` so each capture is inspected at most once
+(including on parse/model failure, never retried every tick). Google Calendar and Moodle course
+captures have explicit dates and produce suggestions deterministically on capture without the LLM.
 
 Performance note: Gemma 4 E2B takes ~2–5 s per structured call on the Mac GPU, so email
 extraction runs asynchronously through the shared `Queue` at `LINK` priority (behind user chat
@@ -17,6 +18,7 @@ from concurrent.futures import CancelledError
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 import re
 from typing import Any, Literal
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, ValidationError, field_validator
 from sqlalchemy import func, select
@@ -34,12 +36,18 @@ from backend.server.history import local_time
 
 SETTING_FROM_EMAIL = "reminders.fromEmail"
 SETTING_FROM_VIDEOS = "reminders.fromVideos"
+SETTING_FROM_CALENDAR = "reminders.fromCalendar"
+SETTING_FROM_COURSES = "reminders.fromCourses"
 PROCESSED_EMAIL_PREFIX = "reminders.email:"
+EMAIL_ADAPTERS: tuple[str, ...] = ("gmail", "outlook")
 
 DUE_CHECK_INTERVAL = 30.0
 VIDEO_SCAN_INTERVAL = 6 * 3600.0
 EMAIL_BACKFILL_DAYS = 14
 VIDEO_WINDOW_DAYS = 30
+CALENDAR_WINDOW_DAYS = 30
+COURSE_WINDOW_DAYS = 120
+MAX_CAPTURE_ITEMS = 200
 MAX_AHEAD_DAYS = 400
 MAX_IMPORT_ITEMS = 500
 # An all-day reminder is announced in the morning, not at midnight.
@@ -165,7 +173,12 @@ def suggestion_dict(row: ReminderSuggestion, local_tz: tzinfo | None = None) -> 
     ref = row.source_ref or {}
     source_title = ""
     if isinstance(ref, dict):
-        source_title = str(ref.get("subject") or ref.get("videoTitle") or "")
+        if row.source_kind == "calendar":
+            source_title = str(ref.get("title") or row.title or "")
+        elif row.source_kind == "course":
+            source_title = str(ref.get("course") or ref.get("activity") or "")
+        else:
+            source_title = str(ref.get("subject") or ref.get("videoTitle") or "")
     return {
         "id": row.id,
         "title": row.title,
@@ -274,17 +287,23 @@ def get_settings(sessions: sessionmaker[Session]) -> dict[str, bool]:
         return {
             "fromEmail": _setting_bool(db, SETTING_FROM_EMAIL, True),
             "fromVideos": _setting_bool(db, SETTING_FROM_VIDEOS, True),
+            "fromCalendar": _setting_bool(db, SETTING_FROM_CALENDAR, True),
+            "fromCourses": _setting_bool(db, SETTING_FROM_COURSES, True),
         }
 
 
 def set_settings(sessions: sessionmaker[Session], params: dict[str, Any]) -> dict[str, bool]:
     updates: dict[str, bool] = {}
-    if "fromEmail" in params:
-        updates[SETTING_FROM_EMAIL] = _validate_bool(params["fromEmail"], "fromEmail")
-    if "fromVideos" in params:
-        updates[SETTING_FROM_VIDEOS] = _validate_bool(params["fromVideos"], "fromVideos")
+    for param, key in (
+        ("fromEmail", SETTING_FROM_EMAIL),
+        ("fromVideos", SETTING_FROM_VIDEOS),
+        ("fromCalendar", SETTING_FROM_CALENDAR),
+        ("fromCourses", SETTING_FROM_COURSES),
+    ):
+        if param in params:
+            updates[key] = _validate_bool(params[param], param)
     if not updates:
-        raise ReminderValidationError("Provide fromEmail and/or fromVideos")
+        raise ReminderValidationError("Provide at least one of fromEmail, fromVideos, fromCalendar, or fromCourses")
     with sessions.begin() as db:
         for key, value in updates.items():
             db.merge(RuntimeState(key=key, value=value))
@@ -675,7 +694,7 @@ def is_email_capture(sessions: sessionmaker[Session], capture_id: str) -> bool:
             return False
         resource = db.get(BrowserResource, capture.resource_id)
         adapter, ctype, _, _ = _capture_meta(capture, resource)
-        return adapter == "gmail" and ctype in ("email_viewed", "email_send_clicked")
+        return adapter in EMAIL_ADAPTERS and ctype in ("email_viewed", "email_send_clicked")
 
 
 def unprocessed_email_capture_ids(
@@ -695,7 +714,7 @@ def unprocessed_email_capture_ids(
         rows = db.execute(
             select(BrowserCaptureRecord, BrowserResource)
             .join(BrowserResource, BrowserResource.id == BrowserCaptureRecord.resource_id)
-            .where(BrowserResource.adapter == "gmail", BrowserCaptureRecord.occurred_at >= cutoff)
+            .where(BrowserResource.adapter.in_(EMAIL_ADAPTERS), BrowserCaptureRecord.occurred_at >= cutoff)
             .order_by(BrowserCaptureRecord.occurred_at.desc())
         ).all()
         pending: list[str] = []
@@ -703,7 +722,7 @@ def unprocessed_email_capture_ids(
             if capture.id in processed:
                 continue
             adapter, ctype, _, _ = _capture_meta(capture, resource)
-            if adapter == "gmail" and ctype in ("email_viewed", "email_send_clicked"):
+            if adapter in EMAIL_ADAPTERS and ctype in ("email_viewed", "email_send_clicked"):
                 pending.append(capture.id)
         return pending
 
@@ -729,7 +748,7 @@ def extract_email_suggestions(
     now: datetime | None = None,
     local_tz: tzinfo | None = None,
 ) -> dict[str, Any]:
-    """Extract reminder suggestions from one Gmail capture via the local LLM."""
+    """Extract reminder suggestions from one Gmail or Outlook capture via the local LLM."""
     job.check("Reading email capture")
     tz = _local_tz(local_tz)
     stamp = _utc(now or datetime.now(timezone.utc))
@@ -744,7 +763,7 @@ def extract_email_suggestions(
             return {"processed": False, "created": 0, "skipped": "missing"}
         resource = db.get(BrowserResource, capture.resource_id)
         adapter, ctype, email_data, fallback_title = _capture_meta(capture, resource)
-        if adapter != "gmail" or ctype not in ("email_viewed", "email_send_clicked"):
+        if adapter not in EMAIL_ADAPTERS or ctype not in ("email_viewed", "email_send_clicked"):
             return {"processed": False, "created": 0, "skipped": "not_email"}
 
         occurred_utc = _utc(capture.occurred_at)
@@ -806,6 +825,7 @@ def extract_email_suggestions(
     source_ref: dict[str, Any] = {
         "table": "browser_captures",
         "id": capture_id,
+        "adapter": adapter,
         "messageId": message_id,
         "subject": subject[:200],
         "sender": sender[:200],
@@ -1103,3 +1123,396 @@ def generate_video_suggestions(
             ))
             created += 1
     return created
+
+
+# --- Calendar and course site deterministic suggestions (no LLM) ---
+
+_COURSE_NOT_SUBMITTED_RE = re.compile(
+    r"\b(?:not\s+submitted|no\s+attempt|no\s+attempts|no\s+submission|no\s+submissions|"
+    r"never\s+submitted|nothing\s+has\s+been\s+submitted|draft|in\s+progress|"
+    r"g[öo]nderilmedi|teslim\s+edilmedi|deneme\s+yok|g[öo]nderim\s+yok|"
+    r"hen[üu]z\s+g[öo]nderim|taslak|devam\s+ediyor)\b",
+    re.IGNORECASE,
+)
+_COURSE_SUBMITTED_RE = re.compile(
+    r"\b(?:submitted|turned\s+in|finished|completed|"
+    r"g[öo]nderildi|teslim\s+edildi|tamamland[ıi]|bitirildi)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_course_submitted(status: Any) -> bool:
+    if not isinstance(status, str):
+        return False
+    text = _norm_ws(status).replace("İ", "i").replace("I", "i").lower()
+    if not text:
+        return False
+    if _COURSE_NOT_SUBMITTED_RE.search(text):
+        return False
+    return bool(_COURSE_SUBMITTED_RE.search(text))
+
+
+def _extract_cmid_from_url(url: str) -> str:
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if "/mod/" not in parts.path:
+        return ""
+    ids = parse_qs(parts.query).get("id")
+    if not ids:
+        return ""
+    candidate = ids[0].strip()
+    return candidate if candidate.isdigit() else ""
+
+
+def _parse_event_datetime(
+    raw: Any, all_day: bool, tz: tzinfo,
+) -> tuple[datetime, date, bool] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if DATE_RE.match(text):
+        try:
+            parsed_date = date.fromisoformat(text)
+        except ValueError:
+            return None
+        due_utc = datetime(parsed_date.year, parsed_date.month, parsed_date.day, 0, 0, tzinfo=tz).astimezone(timezone.utc)
+        return due_utc, parsed_date, True
+    try:
+        parsed_dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed_dt.tzinfo is None:
+        parsed_dt = parsed_dt.replace(tzinfo=tz)
+    local_dt = parsed_dt.astimezone(tz)
+    start_date = local_dt.date()
+    if all_day:
+        due_utc = datetime(start_date.year, start_date.month, start_date.day, 0, 0, tzinfo=tz).astimezone(timezone.utc)
+        return due_utc, start_date, True
+    return parsed_dt.astimezone(timezone.utc), start_date, False
+
+
+def _format_calendar_time(
+    start_utc: datetime, end_raw: Any, all_day: bool, tz: tzinfo,
+) -> str:
+    start_local = start_utc.astimezone(tz)
+    if all_day:
+        return f"{start_local.date().isoformat()} (All day)"
+    start_label = start_local.strftime("%Y-%m-%d %H:%M")
+    end_parsed = _parse_event_datetime(end_raw, False, tz) if end_raw else None
+    if end_parsed is not None:
+        end_local = end_parsed[0].astimezone(tz)
+        if end_local.date() == start_local.date():
+            return f"{start_label}–{end_local.strftime('%H:%M')}"
+        return f"{start_label} – {end_local.strftime('%Y-%m-%d %H:%M')}"
+    return start_label
+
+
+def process_calendar_capture(
+    sessions: sessionmaker[Session],
+    capture_id: str,
+    *,
+    now: datetime | None = None,
+    local_tz: tzinfo | None = None,
+) -> dict[str, int]:
+    """Turn a Google Calendar capture into deterministic meeting suggestions (no LLM)."""
+    tz = _local_tz(local_tz)
+    stamp = _utc(now or datetime.now(timezone.utc))
+    today_local = stamp.astimezone(tz).date()
+    horizon_utc = stamp + timedelta(days=CALENDAR_WINDOW_DAYS)
+    horizon_date = today_local + timedelta(days=CALENDAR_WINDOW_DAYS)
+
+    with sessions() as db:
+        if not _setting_bool(db, SETTING_FROM_CALENDAR, True):
+            return {"created": 0}
+        capture = db.get(BrowserCaptureRecord, capture_id)
+        if capture is None:
+            return {"created": 0}
+        resource = db.get(BrowserResource, capture.resource_id)
+        adapter, ctype, data, fallback_title = _capture_meta(capture, resource)
+        if adapter != "google_calendar" or ctype not in ("events_viewed", "event_viewed"):
+            return {"created": 0}
+        capture_url = str((capture.data or {}).get("url") or (resource.url if resource else ""))
+
+    raw_events = data.get("events") if ctype == "events_viewed" else [data]
+    if not isinstance(raw_events, list):
+        return {"created": 0}
+
+    candidates: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for ev in raw_events[:MAX_CAPTURE_ITEMS]:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("declined") is True or str(ev.get("response") or "").strip().lower() == "declined":
+            continue
+        event_id = str(ev.get("eventId") or "").strip()
+        title = _norm_ws(str(ev.get("title") or (fallback_title if ctype == "event_viewed" else "")))[:200]
+        if not event_id or not title:
+            continue
+        parsed = _parse_event_datetime(ev.get("start"), bool(ev.get("allDay", False)), tz)
+        if parsed is None:
+            continue
+        due_utc, start_date, all_day = parsed
+        if all_day:
+            if start_date < today_local or start_date > horizon_date:
+                continue
+        else:
+            if due_utc <= stamp or due_utc > horizon_utc:
+                continue
+
+        dedupe_key = f"calendar:{event_id}:{start_date.isoformat()}"
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+
+        location = _norm_ws(str(ev.get("location") or ""))
+        calendar_name = _norm_ws(str(ev.get("calendarName") or ""))
+        note = " · ".join(part for part in (location, calendar_name) if part)[:2000]
+        time_text = _norm_ws(str(ev.get("timeText") or "")) or _format_calendar_time(
+            due_utc, ev.get("end"), all_day, tz,
+        )
+        quote = f"{title} — {time_text}"[:300]
+        candidates.append({
+            "title": title,
+            "note": note,
+            "due_at": due_utc,
+            "all_day": all_day,
+            "dedupe_key": dedupe_key,
+            "source_quote": quote,
+            "source_ref": {
+                "table": "browser_captures",
+                "id": capture_id,
+                "eventId": event_id,
+                "title": title[:200],
+                "calendarName": calendar_name[:120],
+                "location": location[:200],
+                "url": capture_url[:500],
+            },
+        })
+
+    if not candidates:
+        return {"created": 0}
+
+    created = 0
+    with sessions.begin() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if not _setting_bool(db, SETTING_FROM_CALENDAR, True):
+            return {"created": 0}
+        for entry in candidates:
+            if db.scalar(
+                select(ReminderSuggestion.id).where(ReminderSuggestion.dedupe_key == entry["dedupe_key"])
+            ) is not None:
+                continue
+            db.add(ReminderSuggestion(
+                title=entry["title"],
+                note=entry["note"],
+                due_at=entry["due_at"],
+                all_day=entry["all_day"],
+                repeat="once",
+                kind="meeting",
+                source_kind="calendar",
+                source_ref=entry["source_ref"],
+                source_quote=entry["source_quote"],
+                status="pending",
+                dedupe_key=entry["dedupe_key"],
+                created_at=stamp,
+            ))
+            created += 1
+    return {"created": created}
+
+
+def _dismiss_submitted_course_suggestions(
+    db: Session,
+    *,
+    ids: set[str],
+    cmids: set[str],
+    stamp: datetime,
+) -> int:
+    if not ids and not cmids:
+        return 0
+    pending = list(db.scalars(
+        select(ReminderSuggestion).where(
+            ReminderSuggestion.source_kind == "course",
+            ReminderSuggestion.status == "pending",
+        )
+    ))
+    dismissed = 0
+    for row in pending:
+        ref = row.source_ref if isinstance(row.source_ref, dict) else {}
+        ref_cmid = str(ref.get("cmid") or "").strip()
+        ref_event_id = str(ref.get("eventId") or "").strip()
+        matched = (
+            (ref_cmid and ref_cmid in cmids)
+            or (ref_event_id and ref_event_id in ids)
+            or any(row.dedupe_key.startswith(f"course:{key_id}:") for key_id in ids)
+            or any(row.dedupe_key.startswith(f"course:{cmid}:") for cmid in cmids)
+        )
+        if matched:
+            row.status = "dismissed"
+            row.decided_at = stamp
+            dismissed += 1
+    return dismissed
+
+
+def process_course_capture(
+    sessions: sessionmaker[Session],
+    capture_id: str,
+    *,
+    now: datetime | None = None,
+    local_tz: tzinfo | None = None,
+) -> dict[str, int]:
+    """Turn a Moodle course site capture into deadline suggestions and auto-dismiss submitted ones."""
+    tz = _local_tz(local_tz)
+    stamp = _utc(now or datetime.now(timezone.utc))
+    today_local = stamp.astimezone(tz).date()
+    horizon_utc = stamp + timedelta(days=COURSE_WINDOW_DAYS)
+    horizon_date = today_local + timedelta(days=COURSE_WINDOW_DAYS)
+
+    with sessions() as db:
+        if not _setting_bool(db, SETTING_FROM_COURSES, True):
+            return {"created": 0, "dismissed": 0}
+        capture = db.get(BrowserCaptureRecord, capture_id)
+        if capture is None:
+            return {"created": 0, "dismissed": 0}
+        resource = db.get(BrowserResource, capture.resource_id)
+        adapter, ctype, data, fallback_title = _capture_meta(capture, resource)
+        if adapter != "moodle" or ctype not in ("deadlines_viewed", "activity_viewed"):
+            return {"created": 0, "dismissed": 0}
+        capture_url = str((capture.data or {}).get("url") or (resource.url if resource else ""))
+
+    raw_items: list[dict[str, Any]]
+    if ctype == "deadlines_viewed":
+        items = data.get("items")
+        raw_items = [item for item in items[:MAX_CAPTURE_ITEMS] if isinstance(item, dict)] if isinstance(items, list) else []
+    else:
+        raw_items = [data] if isinstance(data, dict) else []
+
+    candidates: list[dict[str, Any]] = []
+    submitted_ids: set[str] = set()
+    submitted_cmids: set[str] = set()
+    seen_keys: set[str] = set()
+
+    for item in raw_items:
+        if ctype == "deadlines_viewed":
+            item_type = str(item.get("type") or "").strip().lower()
+            if item_type and item_type not in ("assignment", "quiz"):
+                continue
+
+        event_id = str(item.get("eventId") or "").strip()
+        item_url = str(item.get("url") or capture_url or "").strip()
+        cmid = str(item.get("cmid") or _extract_cmid_from_url(item_url) or "").strip()
+        key_id = event_id or cmid
+        if not key_id:
+            continue
+
+        submission_status = _norm_ws(str(item.get("submissionStatus") or ""))
+        if _is_course_submitted(submission_status):
+            if event_id:
+                submitted_ids.add(event_id)
+            if cmid:
+                submitted_cmids.add(cmid)
+                submitted_ids.add(cmid)
+            continue
+
+        activity_title = _norm_ws(str(item.get("title") or (fallback_title if ctype == "activity_viewed" else "")))
+        course = _norm_ws(str(item.get("course") or ""))
+        if not activity_title:
+            continue
+
+        raw_due = item.get("due") or item.get("closes") or item.get("cutoff")
+        parsed = _parse_event_datetime(raw_due, False, tz)
+        if parsed is None:
+            continue
+        due_utc, due_date, all_day = parsed
+        if all_day:
+            if due_date < today_local or due_date > horizon_date:
+                continue
+        else:
+            if due_utc <= stamp or due_utc > horizon_utc:
+                continue
+
+        dedupe_key = f"course:{key_id}:{due_date.isoformat()}"
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+
+        if course and not activity_title.lower().endswith(course.lower()):
+            title = f"{activity_title} — {course}"[:200]
+        else:
+            title = activity_title[:200]
+        due_display = due_utc.astimezone(tz).strftime("%Y-%m-%d" if all_day else "%Y-%m-%d %H:%M")
+        quote = f"{title} — Due {due_display}"[:300]
+        candidates.append({
+            "title": title,
+            "note": submission_status[:2000],
+            "due_at": due_utc,
+            "all_day": all_day,
+            "dedupe_key": dedupe_key,
+            "due_date": due_date.isoformat(),
+            "cmid": cmid,
+            "source_quote": quote,
+            "source_ref": {
+                "table": "browser_captures",
+                "id": capture_id,
+                "eventId": event_id,
+                "cmid": cmid,
+                "course": course[:200],
+                "activity": activity_title[:200],
+                "url": item_url[:500],
+            },
+        })
+
+    if not candidates and not submitted_ids and not submitted_cmids:
+        return {"created": 0, "dismissed": 0}
+
+    created = 0
+    dismissed = 0
+    with sessions.begin() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if not _setting_bool(db, SETTING_FROM_COURSES, True):
+            return {"created": 0, "dismissed": 0}
+        dismissed = _dismiss_submitted_course_suggestions(
+            db, ids=submitted_ids, cmids=submitted_cmids, stamp=stamp,
+        )
+        if candidates:
+            existing_course_rows = list(db.scalars(
+                select(ReminderSuggestion).where(ReminderSuggestion.source_kind == "course")
+            ))
+            existing_keys = {row.dedupe_key for row in existing_course_rows}
+            existing_cmid_dates: set[tuple[str, str]] = set()
+            for row in existing_course_rows:
+                ref = row.source_ref if isinstance(row.source_ref, dict) else {}
+                ref_cmid = str(ref.get("cmid") or "").strip()
+                if ref_cmid and ":" in row.dedupe_key:
+                    existing_cmid_dates.add((ref_cmid, row.dedupe_key.rsplit(":", 1)[-1]))
+
+            for entry in candidates:
+                key = entry["dedupe_key"]
+                if key in existing_keys:
+                    continue
+                if entry["cmid"] and (entry["cmid"], entry["due_date"]) in existing_cmid_dates:
+                    continue
+                if db.scalar(select(ReminderSuggestion.id).where(ReminderSuggestion.dedupe_key == key)) is not None:
+                    continue
+                db.add(ReminderSuggestion(
+                    title=entry["title"],
+                    note=entry["note"],
+                    due_at=entry["due_at"],
+                    all_day=entry["all_day"],
+                    repeat="once",
+                    kind="deadline",
+                    source_kind="course",
+                    source_ref=entry["source_ref"],
+                    source_quote=entry["source_quote"],
+                    status="pending",
+                    dedupe_key=key,
+                    created_at=stamp,
+                ))
+                existing_keys.add(key)
+                if entry["cmid"]:
+                    existing_cmid_dates.add((entry["cmid"], entry["due_date"]))
+                created += 1
+    return {"created": created, "dismissed": dismissed}

@@ -1372,6 +1372,21 @@ class Server:
             self.output.event("reminders.updated", {"action": "video_suggestions", "created": created})
         return created
 
+    def process_capture_reminders(self, capture_id: str) -> None:
+        if not self.recording or self._closed:
+            return
+        cal = reminder_store.process_calendar_capture(self.sessions, capture_id, now=self._now())
+        if cal["created"] > 0:
+            self.output.event("reminders.updated", {
+                "action": "calendar_suggestions", "created": cal["created"],
+            })
+        course = reminder_store.process_course_capture(self.sessions, capture_id, now=self._now())
+        if course["created"] > 0 or course["dismissed"] > 0:
+            self.output.event("reminders.updated", {
+                "action": "course_suggestions", "created": course["created"], "dismissed": course["dismissed"],
+            })
+        self.queue_email_capture(capture_id)
+
     def queue_email_capture(self, capture_id: str) -> Any:
         if not self.recording or self._closed:
             return None
@@ -1873,7 +1888,7 @@ class Server:
         capture_id = result.get("id")
         if self.recording and not result.get("duplicate") and isinstance(capture_id, str) and capture_id:
             try:
-                self.queue_email_capture(capture_id)
+                self.process_capture_reminders(capture_id)
             except Exception:
                 traceback.print_exc(file=sys.stderr)
 

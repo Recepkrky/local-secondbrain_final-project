@@ -8,8 +8,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+# University-specific Moodle course site host. Change this (together with MOODLE_ORIGIN in
+# browser_extension/shared/adapters.js and browser_extension/manifest.json) for another university.
+MOODLE_HOST = "obs.yildiz.edu.tr"
+
 ADAPTER_HOSTS: dict[str, set[str]] = {
     "gmail": {"mail.google.com"},
+    "outlook": {"outlook.office.com", "outlook.office365.com", "outlook.live.com"},
+    "google_calendar": {"calendar.google.com"},
+    "moodle": {MOODLE_HOST},
     "youtube": {"www.youtube.com", "youtube.com"},
     "google_docs": {"docs.google.com"},
     "medium": {"medium.com", "www.medium.com"},

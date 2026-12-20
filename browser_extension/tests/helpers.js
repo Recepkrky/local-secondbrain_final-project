@@ -120,6 +120,9 @@ export function assertRecord(record, adapter, mainType) {
   const data = record.data;
   const sourceId = {
     gmail: mainType === "item" ? JSON.stringify([data.account, data.messageId]) : null,
+    outlook: mainType === "item" ? JSON.stringify([data.account, data.messageId]) : null,
+    google_calendar: mainType === "item" ? data.eventId : null,
+    moodle: mainType === "item" ? data.cmid : null,
     google_docs: JSON.stringify([data.documentId, data.tabId]),
     medium: data.articleId?.toLowerCase(),
     arxiv: data.paperId?.replace(/v\d+$/i, "").toLowerCase(),

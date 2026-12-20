@@ -281,7 +281,14 @@ export interface ContextList {
 
 export type ReminderRepeat = "once" | "daily" | "weekly";
 export type ReminderStatus = "active" | "done";
-export type ReminderSourceKind = "manual" | "email" | "email_sent" | "video" | "import";
+export type ReminderSourceKind =
+  | "manual"
+  | "email"
+  | "email_sent"
+  | "video"
+  | "import"
+  | "calendar"
+  | "course";
 export type ReminderSuggestionKind =
   | "deadline"
   | "meeting"
@@ -328,6 +335,8 @@ export interface ReminderSuggestionRecord {
 export interface ReminderSettings {
   fromEmail: boolean;
   fromVideos: boolean;
+  fromCalendar: boolean;
+  fromCourses: boolean;
 }
 
 export interface LegacyReminderImportItem {

@@ -1,11 +1,14 @@
 # Second Brain tarayıcı eklentisi
 
-Manifest V3 altyapısı hazırdır. Gmail, YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
+Manifest V3 altyapısı hazırdır. Gmail, Outlook, Google Calendar, Course site (Moodle), YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
 YouTube ana sayfasındaki playlist/Watch later eklemeleri sekme konsoluna yazılır.
 On YouTube watch pages, every viewing with measured playback becomes a `video_watched` item
 (title, channel, length, seconds actually watched; seeks and ads are not counted). Watching a
 video again adds a new item; items of the same video share its `videoId`.
 Gmail gönder düğmesi tıklamaları ve görüntülenen gelen mesajlar da konsola yazılır.
+Outlook Web (`outlook.office.com`, `outlook.office365.com`, `outlook.live.com` `/mail/*`) captures `email_viewed` items and `email_send_clicked` events using the same schema as Gmail (no attachments, collapsed messages, or own sent copies).
+Google Calendar (`calendar.google.com/calendar/*`) captures visible non-declined range events (`events_viewed`) and open event details (`event_viewed`, with video-call presence boolean only, never the link).
+Course site / Moodle (`MOODLE_ORIGIN` in `shared/adapters.js`, configured for `https://obs.yildiz.edu.tr`) captures Upcoming events and Dashboard Timeline deadlines (`deadlines_viewed`) plus assignment/quiz dates and submission/grading status (`activity_viewed`, supporting English and Turkish interfaces without reading submission contents or other students' grades).
 Google Docs görüntülemelerinde başlık ve kaydedilmiş metin export ile alınır.
 Medium üzerinde erişime açık yazılar alınır; kesilmiş yazılar atlanır.
 arXiv abstract sayfalarından makale başlığı ve özeti alınır.
@@ -44,6 +47,9 @@ planda hemen reddedilir.
 | `background/transport.js` | HTTP POST, onay kontrolü ve kalıcı kuyruk üzerinden teslim. |
 | `options/` | Adapter, bağlantı, debug ayarları ve kuyruk kullanımını gösteren arayüz. |
 | `adapters/gmail/` | Gönderim tıklamasında taslak ve görünür gelen mesaj çıkarımı. |
+| `adapters/outlook/` | Outlook Web (`/mail/*`) received message (`email_viewed`) and send click (`email_send_clicked`) capture. |
+| `adapters/google_calendar/` | Google Calendar visible range (`events_viewed`) and open event details (`event_viewed`) capture. |
+| `adapters/moodle/` | University Moodle course site (`MOODLE_ORIGIN`) deadlines (`deadlines_viewed`) and assignment/quiz status (`activity_viewed`) capture (EN/TR). |
 | `adapters/youtube/` | Ana sayfadaki playlist/Watch later eklemelerini izleme; `watch.js`: watched videos on watch pages. |
 | `adapters/google_docs/` | Görüntülenen dokümanın başlığı ve kaydedilmiş düz metni. |
 | `adapters/medium/` | Erişime açık yazı metni; kayıt/üyelik duvarında capture atlama. |
@@ -184,6 +190,9 @@ ayarlarını kaydedip sayfayı yeniden açın. Ayarlar korunmalı, kuyruk sayac�
 ve service worker konsolunda başlangıç hatası olmamalıdır. YouTube kaydetme
 verileri YouTube sekmesinin konsoluna yazılır ve kuyruğa gönderilir.
 Gmail test adımları: [Gmail TESTING.md](adapters/gmail/TESTING.md).
+Outlook manual test steps: [Outlook TESTING.md](adapters/outlook/TESTING.md).
+Google Calendar manual test steps: [Google Calendar TESTING.md](adapters/google_calendar/TESTING.md).
+Course site (Moodle) manual test steps: [Moodle TESTING.md](adapters/moodle/TESTING.md).
 Google Docs açıklaması: [Google Docs TESTING.md](adapters/google_docs/TESTING.md).
 Medium açıklaması: [Medium TESTING.md](adapters/medium/TESTING.md).
 arXiv açıklaması: [arXiv TESTING.md](adapters/arxiv/TESTING.md).

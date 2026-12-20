@@ -295,7 +295,7 @@ class Reminder(Base):
         alchemy.CheckConstraint("length(note) <= 2000"),
         alchemy.CheckConstraint("repeat IN ('once','daily','weekly')"),
         alchemy.CheckConstraint("status IN ('active','done')"),
-        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import')"),
+        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import','calendar','course')"),
         alchemy.CheckConstraint("source_quote IS NULL OR length(source_quote) <= 300"),
         {"sqlite_autoincrement": True},
     )
@@ -323,7 +323,7 @@ class ReminderSuggestion(Base):
         alchemy.CheckConstraint("length(note) <= 2000"),
         alchemy.CheckConstraint("repeat IN ('once','daily','weekly')"),
         alchemy.CheckConstraint("kind IN ('deadline','meeting','todo','commitment','watch_later','continue')"),
-        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import')"),
+        alchemy.CheckConstraint("source_kind IN ('manual','email','email_sent','video','import','calendar','course')"),
         alchemy.CheckConstraint("source_quote IS NULL OR length(source_quote) <= 300"),
         alchemy.CheckConstraint("status IN ('pending','accepted','dismissed')"),
         {"sqlite_autoincrement": True},
