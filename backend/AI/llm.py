@@ -69,9 +69,20 @@ def generate_response(messages: Sequence[dict[str, str]], *, max_tokens: int = 5
         raise ValueError("Provide non-empty messages with a role and text content")
     if max_tokens < 1:
         raise ValueError("max_tokens must be positive")
-    model = _get_model()
     # One model instance is shared per process; calls use it sequentially.
     with _inference_lock:
+        # A local Ollama model chosen in Settings (AI/provider.py, AI/ollama.py; from Hakan's branch)
+        # replaces the built-in one; the built-in model is unloaded to free its memory.
+        from . import ollama, provider
+        selection = provider.get()
+        if selection["provider"] == "ollama":
+            global _model
+            with _load_lock:
+                if _model is not None:
+                    _model.close()
+                    _model = None
+            return ollama.generate(selection["model"], messages, max_tokens, temperature, json_schema)
+        model = _get_model()
         result = model.create_chat_completion(
             messages=[dict(message) for message in messages],
             max_tokens=max_tokens, temperature=temperature,

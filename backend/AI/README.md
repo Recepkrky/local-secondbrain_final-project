@@ -92,3 +92,12 @@ backend exposes it as the `ask` request (`backend/server/README.md`); in the ter
   - After the fix: 8 of 8 conversations answered, and 20 of 20 sampled answers.
 - **Known limit:** bge-small is an English model, so Turkish questions find their files less
   reliably (lower scores, sometimes a wrong passage). A multilingual embedding model would fix it.
+
+## Generation model: built-in Gemma or a local Ollama model
+
+Settings → Generation model picks the model every generation uses (chat, tools, reminders, For you,
+context review). The default is the built-in Gemma 4 E2B (llama.cpp, `llm.py`). A model served by a
+local Ollama (`ollama.py`, `http://127.0.0.1:11434` only, no proxy, no cloud models) can be chosen
+instead; the built-in model is then unloaded to free its memory. Structured (JSON schema) replies
+work with both. The choice is kept in `~/.config/core/settings.json` (`provider.py`). The memory
+check of optional jobs (`budget()` in `server/jobs.py`) still estimates the built-in model.

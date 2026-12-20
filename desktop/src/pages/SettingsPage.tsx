@@ -1,4 +1,5 @@
 import { RuntimeSettings } from "../components/RuntimeSettings";
+import { ModelSelector } from "../components/ModelSelector";
 import { useNoteCount } from "../notes";
 import { pauseTracking, resumeTracking } from "../backend";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -808,6 +809,7 @@ export function SettingsPage({
             aria-label="Model and memory settings"
           >
             <RuntimeSettings />
+            <ModelSelector />
             <div className="settings-section">
               <div className="section-intro">
                 <h2>Answers</h2>

@@ -1,3 +1,5 @@
+import { request } from "./backend";
+
 export type ThemeMode = "light" | "dark";
 
 export type AppPage =
@@ -122,12 +124,15 @@ export function loadSettings(): CoreSettings {
   return { ...DEFAULT_SETTINGS };
 }
 
-export function saveSettings(settings: CoreSettings) {
+/** Saved by the backend in ~/.config/core/settings.json (backend/server/settings.py); the local copy
+ * only lets the window start with the last settings before the backend answers. */
+export async function saveSettings(settings: CoreSettings) {
   try {
     localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
   } catch {
     // ignore
   }
+  await request("settings.update", settings as unknown as Record<string, unknown>);
 }
 
 /* ---------- System Prompt ---------- */

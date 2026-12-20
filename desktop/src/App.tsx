@@ -13,6 +13,7 @@ import {
   listOverdueReminders,
   runTools,
   onBackendEvent,
+  request,
   status,
   updateReminder,
   type AskTurn,
@@ -166,10 +167,34 @@ function App() {
     [notify],
   );
 
+  // The backend keeps the settings (settings.json). Once per connection: take its copy, or give it
+  // this window's settings the first time (from before settings were kept by the backend).
+  const settingsSyncedRef = useRef(false);
+  useEffect(() => {
+    if (connectionState !== "connected" || settingsSyncedRef.current) return;
+    settingsSyncedRef.current = true;
+    void request<{ settings: CoreSettings; initialized: boolean }>("settings.get")
+      .then(async (result) => {
+        if (!result.initialized) {
+          await saveSettings(loadSettings());
+        } else if (mountedRef.current) {
+          setSettings(result.settings);
+          try {
+            localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(result.settings));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch((cause) => notify(`Could not load settings. ${toBackendError(cause).message}`));
+  }, [connectionState, notify]);
+
   const handleUpdateSettings = useCallback(
     (nextSettings: CoreSettings, toastMessage?: string) => {
       setSettings(nextSettings);
-      saveSettings(nextSettings);
+      void saveSettings(nextSettings).catch((cause) =>
+        notify(`Settings could not be saved. ${toBackendError(cause).message}`),
+      );
       if (toastMessage) {
         notify(toastMessage);
       }
@@ -179,6 +204,9 @@ function App() {
 
   const handleResetWorkspace = useCallback(() => {
     setSettings({ ...DEFAULT_SETTINGS });
+    void saveSettings({ ...DEFAULT_SETTINGS }).catch((cause) =>
+      notify(`Settings reset failed. ${toBackendError(cause).message}`),
+    );
     setTheme("light");
     applyThemeToDocument("light", true);
     setWorkspaceResetKey((key) => key + 1);

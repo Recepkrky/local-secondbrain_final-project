@@ -563,6 +563,10 @@ class Server:
             "browser.recent": self.recent_browser,
             **{f"notes.{operation}": lambda params, op=operation: self.notes(op, params)
                for operation in ("list", "count", "save", "delete")},
+            "settings.get": self.get_settings,
+            "settings.update": self.update_settings,
+            "models.list": self.list_models,
+            "models.select": self.select_model,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
             "files.watch.list": self.list_watch_paths,
@@ -779,6 +783,44 @@ class Server:
             roots.append(folder)
             save_watch_paths(self.sessions, roots, files)
             watcher.update_targets(roots, files)
+
+
+    # --- preferences and the generation model (from Hakan's branch, 4c28e74) ---
+
+    def get_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.server import settings
+        return dict(settings=settings.preferences(), initialized="preferences" in settings.read())
+
+
+    def update_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.server import settings
+        try:
+            return dict(settings=settings.update(params))
+        except (ValueError, OSError) as exc:
+            raise RequestError("invalid_params", str(exc)) from exc
+
+
+    def list_models(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.AI import ollama, provider
+        try:
+            models, error = ollama.get_models(), None
+        except (RuntimeError, ValueError) as exc:
+            models, error = [], str(exc)
+        return dict(selection=provider.get(), models=models, ollamaError=error)
+
+
+    def select_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.AI import ollama, provider
+        choice, name = params.get("provider"), params.get("model", "")
+        if choice == "builtin":
+            value = dict(provider=choice, model="")
+        elif choice == "ollama" and isinstance(name, str) and any(
+                m["name"] == name and m["usable"] for m in ollama.get_models()):
+            value = dict(provider=choice, model=name)
+        else:
+            raise RequestError("invalid_params", "Select an installed local text-generation model")
+        provider.save(value)
+        return value
 
 
     def assistance(self, params):
