@@ -53,6 +53,9 @@ moves are never undone by later runs.
   `noise: …`) and are not read again. The trackers keep every span, so the originals stay in the
   source tables. Titles lose notification counts, browser and profile suffixes, terminal spinners
   and sizes, and page numbers; a browser capture rewrites the window that shows the same page.
+  File events (the watcher indexing, moving, or deleting files) are noise too (`noise: file
+  event`): they are not the user's activity, so they neither form segments nor keep a session
+  open (migration `files_out_of_contexts_v8` took the earlier ones out, with a copy first).
 - **Sessions** (`flow.py`). 45 minutes without recorded activity close a session. Work that comes
   back sooner, after a break away from the computer, continues the same session, so one project
   stays one segment (on the real history: 16 → 11 segments of the main project).

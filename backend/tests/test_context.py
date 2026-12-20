@@ -156,6 +156,27 @@ class PipelineTests(unittest.TestCase):
         with self.sessions() as db:
             return list(db.scalars(select(Segment).order_by(Segment.started_at)))
 
+    def test_file_events_are_noise_not_activity(self) -> None:
+        from backend.database.main import FileEvent
+        self.session_a()
+        with self.sessions.begin() as db:
+            # The watcher indexing a folder an hour later: no window was used then.
+            for n in range(30):
+                db.add(FileEvent(type="indexed", path=f"/ders/odev/resim_{n}.png",
+                                 occurred_at=BASE + timedelta(hours=1, seconds=n)))
+            db.add(FileEvent(type="deleted", path="/ders/old.pdf", occurred_at=BASE + timedelta(minutes=20)))
+        before = len(self.segments())
+        self.run_at(BASE + timedelta(days=1))
+        with self.sessions() as db:
+            events = list(db.scalars(select(FileEvent)))
+            self.assertTrue(all(e.segment_id is None and e.context_id is None for e in events))
+            self.assertEqual({e.assignment_reason for e in events}, {"noise: file event"})
+            names = set(db.scalars(select(Context.name)))
+        self.assertEqual(names, {"core"})  # no context from the indexed files
+        self.assertFalse(any("resim" in (s.title or "") for s in self.segments()))
+        self.assertEqual(self.run_at(BASE + timedelta(days=1)), {"changed": False})  # read once
+        self.assertGreaterEqual(len(self.segments()), before)
+
     def test_a_run_builds_segments_and_opens_contexts(self) -> None:
         self.session_a()
         self.window("Terminal", "core — python3 ◂ python3 -m backend.server — 120×40", BASE + timedelta(days=1), 3)

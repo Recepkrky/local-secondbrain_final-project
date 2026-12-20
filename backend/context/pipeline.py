@@ -80,7 +80,7 @@ def _load(db: Session, now: datetime, model_name: str) -> dict[str, Any]:
         select(FileEvent.id, FileEvent.type, FileEvent.path, FileEvent.occurred_at, FileEvent.segment_id)
         .where(_unprocessed(FileEvent, active)))]
 
-    moments = [utc(r["started_at"]) for r in desktop] + [utc(r["occurred_at"]) for r in captures + files]
+    moments = [utc(r["started_at"]) for r in desktop] + [utc(r["occurred_at"]) for r in captures]
     enrich: list[dict[str, Any]] = []
     if moments:
         batch = {row["id"] for row in captures}

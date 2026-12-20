@@ -36,6 +36,7 @@ RUNTIME_REVISION = "file_links_and_review_v4"
 REMINDERS_REVISION = "reminders_v5"
 INSIGHTS_REVISION = "insights_v6"
 FULLTEXT_REVISION = "fulltext_v7"
+FILES_OUT_REVISION = "files_out_of_contexts_v8"
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -84,6 +85,7 @@ def migrate(engine: Engine) -> None:
     _migrate_reminders(engine)
     _migrate_insights(engine)
     _migrate_fulltext(engine)
+    _migrate_files_out_of_contexts(engine)
 
 
 def _migrate_reminders(engine: Engine) -> None:
@@ -127,6 +129,54 @@ def _migrate_fulltext(engine: Engine) -> None:
             return
         fulltext.create(conn)
         conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FULLTEXT_REVISION,))
+
+
+def _copy_database(engine: Engine, tag: str) -> None:
+    """A checked copy next to the database (SQLite backup API, committed WAL pages included)."""
+    with engine.connect() as conn:
+        path = conn.exec_driver_sql("PRAGMA database_list").first()[2]
+        if not path:  # ephemeral SQLite
+            return
+        dest = Path(f"{path}.{tag}-{uuid4().hex}.db")
+        dest.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(dest)) as backup:
+            conn.connection.driver_connection.backup(backup)
+            if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError(f"Invalid database backup {dest}")
+
+
+def _migrate_files_out_of_contexts(engine: Engine) -> None:
+    """files_out_of_contexts_v8: file events (the watcher indexing, moving, deleting files) leave
+    segments and contexts and become noise, as new ones do (backend/context/items.py). Segments
+    made of file events only are removed with their summaries; mixed segments stay. Contexts left
+    without segments are removed by the next pipeline run if provisional. A copy is kept first."""
+    with engine.connect() as conn:
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,)).first():
+            return
+        changes = conn.exec_driver_sql(
+            "SELECT 1 FROM file_events WHERE segment_id IS NOT NULL OR context_id IS NOT NULL LIMIT 1").first()
+    if changes:
+        _copy_database(engine, "before-files-out")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,)).first():
+            return
+        only_files = [row[0] for row in conn.exec_driver_sql(
+            "SELECT s.id FROM segments s WHERE EXISTS (SELECT 1 FROM file_events f WHERE f.segment_id = s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM desktop_activities d WHERE d.segment_id = s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM browser_captures b WHERE b.segment_id = s.id)")]
+        conn.exec_driver_sql(
+            "UPDATE file_events SET segment_id = NULL, context_id = NULL, assignment_status = 'unassigned', "
+            "assignment_method = NULL, assignment_reason = 'noise: file event', assignment_model = NULL, "
+            "assignment_error = NULL, assignment_revision = assignment_revision + 1 "
+            "WHERE assignment_method IS NULL OR assignment_method != 'user'")
+        for segment_id in only_files:
+            conn.exec_driver_sql("UPDATE media_spans SET segment_id = NULL WHERE segment_id = ?", (segment_id,))
+            conn.exec_driver_sql("DELETE FROM summaries WHERE scope = 'segment' AND ref_id = ?", (segment_id,))
+            conn.exec_driver_sql("DELETE FROM segments WHERE id = ?", (segment_id,))
+        if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+            raise RuntimeError("Broken references while taking file events out of contexts")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FILES_OUT_REVISION,))
 
 
 def _migrate_source_history(engine: Engine) -> None:

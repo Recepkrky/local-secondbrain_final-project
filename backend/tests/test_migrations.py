@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.database.main import Context, DesktopActivity, Segment, initialize_database
 from backend.database.migrations import (
-    CONTEXT_FLOW_REVISION, FULLTEXT_REVISION, INSIGHTS_REVISION, REMINDERS_REVISION, REVISION, RUNTIME_REVISION,
+    CONTEXT_FLOW_REVISION, FILES_OUT_REVISION, FULLTEXT_REVISION, INSIGHTS_REVISION, REMINDERS_REVISION, REVISION, RUNTIME_REVISION,
 )
 
 # The three tables as source_history_v2 created them.
@@ -96,7 +96,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual(
                 revisions,
                 {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION, REMINDERS_REVISION, INSIGHTS_REVISION,
-                 FULLTEXT_REVISION},
+                 FULLTEXT_REVISION, FILES_OUT_REVISION},
             )
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
@@ -259,6 +259,45 @@ class InsightsMigrationTest(unittest.TestCase):
                 db.add(Summary(scope="invalid", ref_id=1, text="x", input_hash="h"))
             with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
                 db.add(Insight(signal="returned", need="n", title="t", status="bogus", dedupe_key="k", input_hash="h"))
+            engine.dispose()
+
+
+class FilesOutOfContextsMigrationTest(unittest.TestCase):
+    def test_file_events_leave_segments_and_file_only_segments_go(self) -> None:
+        from datetime import datetime, timezone
+        from backend.database.main import FileEvent, MediaSpanRecord, Summary
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v7.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            now = datetime(2026, 12, 19, 10, tzinfo=timezone.utc)
+            with sessionmaker(engine).begin() as db:
+                db.add(Context(id=1, name="Thesis"))
+                db.add_all([Segment(id=1, context_id=1, started_at=now, ended_at=now, status="closed"),
+                            Segment(id=2, context_id=1, started_at=now, ended_at=now, status="closed")])
+                db.flush()
+                db.add(DesktopActivity(platform="darwin", application="Code", window_title="main.py", type="active",
+                                       started_at=now, ended_at=now, segment_id=1, context_id=1))
+                db.add_all([FileEvent(type="indexed", path="/a.md", occurred_at=now, segment_id=1, context_id=1),
+                            FileEvent(type="deleted", path="/b.md", occurred_at=now, segment_id=2, context_id=1)])
+                db.add(MediaSpanRecord(platform="darwin", application="Music", title="Song", started_at=now, ended_at=now, segment_id=2))
+                db.add(Summary(scope="segment", ref_id=2, text="Indexed b.md", input_hash="h"))
+            # As an existing v7 database before this revision.
+            with engine.begin() as db:
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,))
+
+            initialize_database(engine)
+            initialize_database(engine)  # idempotent
+
+            with sessionmaker(engine)() as db:
+                events = list(db.scalars(select(FileEvent)))
+                self.assertTrue(all(e.segment_id is None and e.context_id is None for e in events))
+                self.assertEqual({e.assignment_reason for e in events}, {"noise: file event"})
+                self.assertEqual([s.id for s in db.scalars(select(Segment))], [1])  # the mixed one stays
+                self.assertIsNone(db.scalar(select(MediaSpanRecord.segment_id)))
+                self.assertEqual(list(db.scalars(select(Summary))), [])
+            self.assertEqual(len(list(Path(directory).glob("v7.db.before-files-out-*.db"))), 1)
             engine.dispose()
 
 

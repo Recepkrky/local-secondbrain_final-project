@@ -253,12 +253,10 @@ def build_items(rows: Rows, generic: frozenset[str] = frozenset()) -> Built:
         else:
             items.append(capture)
 
+    # File events (indexed, moved, deleted: what the watcher did) are not the user's activity: they
+    # neither form segments nor keep a session open. Marked as noise, so each is read only once.
     for row in rows.files:
-        moment = utc(row["occurred_at"])
-        times.append((moment, moment))
-        name = os.path.basename(row.get("path") or "") or "file"
-        items.append(Item(moment, moment, "point", "file", "file", name, set(), [("file_events", row["id"])],
-                          f"file {row.get('type', '')}".strip()))
+        noise[("file_events", row["id"])] = "file event"
 
     items.sort(key=lambda item: item.start)
     times.sort()
