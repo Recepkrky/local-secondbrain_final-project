@@ -55,6 +55,12 @@ class ContextJob:
 
     def review(self, job, *, manual=False):
         result = review.run(self.sessions, self.model_name, job, manual=manual)
+        from . import context_review
+        try:
+            result["contextsReviewed"] = context_review.run(self.sessions, self.model_name, job, manual=manual)
+            result["changed"] = result["changed"] or bool(result["contextsReviewed"])
+        except (ValueError, RuntimeError, FileNotFoundError) as exc:
+            result["reviewError"] = str(exc)[:240]
         self.last_run = datetime.now(timezone.utc)
         self.error = result.get("reviewError")
         if result["changed"]:

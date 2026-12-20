@@ -1,3 +1,4 @@
+import { ModelSelector } from "../components/ModelSelector";
 import { useNoteCount } from "../notes";
 import { RuntimeSettings } from "../components/RuntimeSettings";
 import { pauseTracking, resumeTracking } from "../backend";
@@ -806,6 +807,7 @@ export function SettingsPage({
             role="tabpanel"
             aria-label="Model and memory settings"
           >
+            <ModelSelector />
             <RuntimeSettings />
             <div className="settings-section">
               <div className="section-intro">

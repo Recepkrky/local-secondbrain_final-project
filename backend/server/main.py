@@ -432,6 +432,10 @@ class Server:
             "search": self.search,
             "ask": self.ask,
             "tools.run": self.tool_request,
+            "settings.get": self.get_settings,
+            "settings.update": self.update_settings,
+            "models.list": self.list_models,
+            "models.select": self.select_model,
             "jobs.status": lambda _: self.jobs.status(),
             "jobs.cancel": lambda p: {"cancelled": self.jobs.cancel(p.get("id"))},
             "links.list": self.links,
@@ -577,10 +581,52 @@ class Server:
             edge.decision = choice
         return {"decision": choice}
 
+    def get_settings(self, params):
+        from backend.server import settings
+        return dict(settings=settings.preferences(), initialized="preferences" in settings.read())
+
+    def update_settings(self, params):
+        from backend.server import settings
+        try:
+            return dict(settings=settings.update(params))
+        except (ValueError, OSError) as exc:
+            raise RequestError("invalid_params", str(exc)) from exc
+
+    def list_models(self, params):
+        from backend.AI import provider, ollama
+        try:
+            models = ollama.get_models()
+            error = None
+        except (RuntimeError, ValueError) as exc:
+            models, error = [], str(exc)
+        return dict(selection=provider.get(), models=models, ollamaError=error)
+
+    def select_model(self, params):
+        from backend.AI import provider, ollama
+        choice, name = params.get("provider"), params.get("model", "")
+        if choice == "builtin":
+            value = dict(provider=choice, model="")
+        elif choice == "ollama" and isinstance(name, str) and any(
+                m["name"] == name and m["usable"] for m in ollama.get_models()):
+            value = dict(provider=choice, model=name)
+        else:
+            raise RequestError("invalid_params", "Select an installed local text-generation model")
+        provider.save(value)
+        return value
+
     def notes(self, operation, params):
         from backend.server.notes import handle
         try:
-            return handle(self._require_watcher().folder, self.sessions, operation, params)
+            from backend.database.main import RuntimeState
+            # Pin the existing location rather than moving user files.
+            with self.sessions.begin() as db:
+                setting = db.get(RuntimeState, "notes:directory")
+                if setting is None:
+                    folder = getattr(self.watcher, "folder", None) or WATCH_FOLDER
+                    setting = RuntimeState(key="notes:directory", value=str(Path(folder).expanduser().resolve()))
+                    db.add(setting)
+                folder = Path(setting.value)
+            return handle(folder, self.sessions, operation, params)
         except (OSError, ValueError) as exc:
             raise RequestError("invalid_params", str(exc)) from exc
 

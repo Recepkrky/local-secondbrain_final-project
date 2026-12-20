@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
+  request,
   ask,
   askGeneral,
   runTools,
@@ -151,7 +152,7 @@ function App() {
   const handleUpdateSettings = useCallback(
     (nextSettings: CoreSettings, toastMessage?: string) => {
       setSettings(nextSettings);
-      saveSettings(nextSettings);
+      void saveSettings(nextSettings).catch(e => notify("Settings could not be saved. " + String(e.message || e)));
       if (toastMessage) {
         notify(toastMessage);
       }
@@ -159,8 +160,21 @@ function App() {
     [notify],
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    void request<{settings: typeof DEFAULT_SETTINGS; initialized: boolean}>("settings.get").then(async result => {
+      if (!result.initialized) {
+        const legacy = loadSettings();
+        await saveSettings(legacy);
+        if (!cancelled) setSettings(legacy);
+      } else if (!cancelled) setSettings(result.settings);
+    }).catch(e => notify("Could not load settings. " + String(e.message || e)));
+    return () => { cancelled = true; };
+  }, [notify]);
+
   const handleResetWorkspace = useCallback(() => {
     setSettings({ ...DEFAULT_SETTINGS });
+    void saveSettings({...DEFAULT_SETTINGS}).catch(e => notify("Settings reset failed. " + String(e.message || e)));
     setTheme("light");
     applyThemeToDocument("light", true);
     setWorkspaceResetKey((key) => key + 1);

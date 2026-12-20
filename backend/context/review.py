@@ -88,54 +88,36 @@ def apply(db, exception, change, now):
 
 
 def classify(db, changed, model, now, excluded=()):
-    # Read compact, relevant prototypes, never send historical contexts to the model.
-    representatives = {}
-    resources = {}
-    q = (select(Segment).join(Context).where(Context.status != "archived", Segment.embedding_model == model,
-         Segment.centroid.is_not(None), Segment.id.not_in(changed.union(excluded)))
-         .order_by(Segment.ended_at.desc()).limit(200))
-    for seg in db.scalars(q):
-        representatives.setdefault(seg.context_id, []).append(np.frombuffer(seg.centroid, np.float32))
-        if seg.anchor:
-            resources.setdefault(seg.context_id, set()).add(seg.anchor)
+    from .context_rules import ContextView, decide, TRUSTED, MIN_SEGMENT_SECONDS
+    contexts = {c.id: ContextView(c.id) for c in db.scalars(select(Context).where(Context.status != "archived"))}
+    for previous in db.scalars(select(Segment).where(
+            Segment.embedding_model == model, Segment.centroid.is_not(None),
+            Segment.id.not_in(changed.union(excluded)), Segment.assignment_method.in_(TRUSTED))):
+        if previous.context_id in contexts:
+            contexts[previous.context_id].add(
+                np.frombuffer(previous.centroid, np.float32), previous.active_seconds,
+                previous.anchor, previous.active_seconds < MIN_SEGMENT_SECONDS)
     opened = assigned = 0
     for seg in db.scalars(select(Segment).where(Segment.id.in_(changed)).order_by(Segment.started_at)):
         if seg.assignment_method == "user":
             continue
-        distinct = db.scalar(select(func.count(Evidence.description.distinct())).where(
-            Evidence.segment_id == seg.id, Evidence.weak.is_(False)))
-        if not distinct:
-            continue
-        if seg.context_id:
-            # Keep the existing context as a candidate even for its only changed segment.
-            current = db.get(Context, seg.context_id)
-            if current and current.status != "archived" and seg.context_id not in representatives:
-                representatives[seg.context_id] = [np.frombuffer(seg.centroid, np.float32)]
         center = np.frombuffer(seg.centroid, np.float32)
-        board = sorted(((float(center @ unit(np.mean(vectors, axis=0))), key)
-                        for key, vectors in representatives.items()), reverse=True)
-        strong = board and board[0][0] >= CONTEXT_SCORE
-        if strong and seg.anchor and seg.anchor.startswith(("folder:", "repo:")):
-            known = resources.get(board[0][1], set())
-            family = seg.anchor.split(":")[0] + ":"
-            if seg.anchor not in known and any(key.startswith(family) for key in known):
-                strong = board[0][0] >= .96
-        clear = len(board) < 2 or board[0][0] - board[1][0] >= MIN_LEAD
-        context_id, method, reason = None, None, "Insufficient or ambiguous evidence"
-        if strong and clear:
-            context_id, method, reason = board[0][1], "similarity", "Distinct centroid match"
-        elif not strong and (seg.active_seconds >= 600 or distinct >= 2):
+        decision = decide(center, seg.anchor, seg.active_seconds, list(contexts.values()), True)
+        context_id, method, reason = decision.context_id, decision.method, decision.reason
+        if decision.create:
             name, source = context_name(seg.anchor, seg.title)
             context = Context(name=name, name_source=source, status="provisional")
             db.add(context)
             db.flush()
-            context_id, method, reason = context.id, "new", "Provisional goal"
+            context_id = context.id
+            contexts[context_id] = ContextView(context_id)
             opened += 1
         if context_id:
             assigned += 1
-            representatives.setdefault(context_id, []).append(center)
-            if seg.anchor:
-                resources.setdefault(context_id, set()).add(seg.anchor)
+            if method in TRUSTED:
+                contexts[context_id].add(center, seg.active_seconds, seg.anchor,
+                                         seg.active_seconds < MIN_SEGMENT_SECONDS)
+        board = [(entry["score"], entry["contextId"]) for entry in decision.scores]
         seg.context_id, seg.assignment_method, seg.assignment_reason = context_id, method, reason
         seg.assigned_at = now
         seg.assignment_scores = [dict(contextId=k, score=s) for s,k in board[:3]]

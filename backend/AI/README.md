@@ -13,7 +13,7 @@ text = generate_response([
 first call, once per Python process. Calls share the instance under an inference
 lock. Pass conversation history explicitly; conversations are not stored here.
 
-The default is `backend/models/qwen3.5-2b/Qwen3.5-2B-Q5_K_M.gguf`, with automatic GPU offload when supported,
+The default is `backend/models/gemma-4-e2b/gemma-4-E2B-it-Q4_0.gguf`, with automatic GPU offload when supported,
 4096 context tokens and 4 threads. The context window includes input, chat-template
 tokens and generated tokens; overly long prompts must be shortened by the caller.
 The model's embedded chat template is used. Response content may include reasoning

@@ -1,3 +1,4 @@
+import { request } from "./backend";
 export type ThemeMode = "light" | "dark";
 
 export type AppPage =
@@ -122,12 +123,8 @@ export function loadSettings(): CoreSettings {
   return { ...DEFAULT_SETTINGS };
 }
 
-export function saveSettings(settings: CoreSettings) {
-  try {
-    localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
-  } catch {
-    // ignore
-  }
+export async function saveSettings(settings: CoreSettings) {
+  await request("settings.update", settings as unknown as Record<string, unknown>);
 }
 
 /* ---------- System Prompt ---------- */

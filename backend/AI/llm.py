@@ -5,8 +5,8 @@ from threading import Lock
 from typing import Any, Sequence
 
 
-DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "qwen3.5-2b"
-                            / "Qwen3.5-2B-Q5_K_M.gguf")
+DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "gemma-4-e2b"
+                            / "gemma-4-E2B-it-Q4_0.gguf")
 _model: Any = None
 _load_lock = Lock()
 _inference_lock = Lock()
@@ -65,9 +65,18 @@ def generate_response(messages: Sequence[dict[str, str]], *, max_tokens: int = 5
         raise ValueError("Provide non-empty messages with a role and text content")
     if max_tokens < 1:
         raise ValueError("max_tokens must be positive")
-    model = _get_model()
     # One model instance is shared per process; calls use it sequentially.
     with _inference_lock:
+        from . import provider, ollama
+        selection = provider.get()
+        if selection["provider"] == "ollama":
+            global _model
+            with _load_lock:
+                if _model is not None:
+                    _model.close()
+                    _model = None
+            return ollama.generate(selection["model"], messages, max_tokens, temperature, json_schema)
+        model = _get_model()
         result = model.create_chat_completion(
             messages=[dict(message) for message in messages],
             max_tokens=max_tokens, temperature=temperature,
