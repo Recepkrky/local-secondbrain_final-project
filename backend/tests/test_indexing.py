@@ -415,6 +415,18 @@ class IndexingTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertFalse(chunk_ids & fulltext.indexed_ids(db))
 
+    def test_read_chunk_uses_the_stored_text_without_reading_the_file(self) -> None:
+        path = self.document("scan.txt", "Scanned book page about photosynthesis.")
+        file_id = self.pipeline.process(path)["file_id"]
+        search = SearchEngine(self.store, self.sessions)
+        with self.sessions() as db:
+            file = db.get(File, file_id)
+            chunk = db.scalar(select(Chunk).where(Chunk.file_id == file_id))
+        with patch("backend.embedding.search.read_document", side_effect=AssertionError("re-read")):
+            self.assertIn("photosynthesis", search._read_chunk(file, chunk, {}))  # link validation path
+        path.write_text("Changed on disk.", encoding="utf-8")
+        self.assertIsNone(search._read_chunk(file, chunk, {}))  # changed file: not shown
+
     def test_keyword_backfill_fills_files_indexed_before_the_tables(self) -> None:
         from backend.embedding import fulltext
         if not fulltext.AVAILABLE:

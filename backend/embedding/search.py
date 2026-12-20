@@ -119,6 +119,13 @@ class SearchEngine:
 
 
     def _read_chunk(self, file: File, chunk: Chunk, cache: dict[int, Document | None]) -> str | None:
+        # The text kept at indexing (fulltext.chunk_texts) first: link validation and the passages
+        # view call this directly, and re-reading meant re-running OCR (minutes for a scanned book).
+        with self.sessions() as database:
+            stored: str | None = fulltext.texts(database, [chunk.id]).get(chunk.id)
+        # Checked once per call's cache (a search, a link validation): files can change in between.
+        if stored is not None and self._unchanged(file, cache.setdefault(("hashes",), {})):  # type: ignore[arg-type]
+            return stored
         if file.id not in cache:
             try:
                 path: Path = Path(file.path)
