@@ -14,7 +14,7 @@ MOODLE_HOST = "obs.yildiz.edu.tr"
 
 ADAPTER_HOSTS: dict[str, set[str]] = {
     "gmail": {"mail.google.com"},
-    "outlook": {"outlook.office.com", "outlook.office365.com", "outlook.live.com"},
+    "outlook": {"outlook.office.com", "outlook.office365.com", "outlook.live.com", "outlook.cloud.microsoft"},
     "google_calendar": {"calendar.google.com"},
     "moodle": {MOODLE_HOST},
     "youtube": {"www.youtube.com", "youtube.com"},

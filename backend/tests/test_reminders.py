@@ -784,6 +784,21 @@ class RemindersServerTests(unittest.TestCase):
         )
         self.assertFalse(reminder_store.is_email_capture(self.sessions, "cap-outlook-off"))
 
+    def test_calendar_views_suggest_only_the_coming_week_opened_events_a_month(self) -> None:
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=TZ_PLUS3)
+        event = {"eventId": "ev-later", "title": "Project Review", "start": "2026-12-31T10:00:00+03:00",
+                 "end": "2026-12-31T11:00:00+03:00", "allDay": False}
+        _add_capture(self.sessions, capture_id="cal-view", adapter="google_calendar", ctype="events_viewed",
+                     occurred_at=now, url="https://calendar.google.com/calendar/u/0/r/month",
+                     data={"view": "month", "events": [event]})
+        self.assertEqual(reminder_store.process_calendar_capture(
+            self.sessions, "cal-view", now=now, local_tz=TZ_PLUS3)["created"], 0)  # 12 days ahead, from a view
+        _add_capture(self.sessions, capture_id="cal-open", adapter="google_calendar", ctype="event_viewed",
+                     occurred_at=now, url="https://calendar.google.com/calendar/u/0/r/eventedit/x",
+                     data=event, item_id="ev-later")
+        self.assertEqual(reminder_store.process_calendar_capture(
+            self.sessions, "cal-open", now=now, local_tz=TZ_PLUS3)["created"], 1)  # opened by the user
+
     def test_calendar_suggestions_rules_dedupe_moved_declined_and_toggle(self) -> None:
         self.server.recording = True
         now = datetime(2026, 12, 19, 12, 0, tzinfo=TZ_PLUS3)
@@ -1160,6 +1175,7 @@ class RemindersServerTests(unittest.TestCase):
                     ("outlook", "https://outlook.office.com/mail/inbox", "https://mail.google.com/mail/u/0/"),
                     ("outlook", "https://outlook.office365.com/mail/inbox", "https://evil.example/mail/"),
                     ("outlook", "https://outlook.live.com/mail/0/inbox", "http://outlook.live.com/mail/0/inbox"),
+                    ("outlook", "https://outlook.cloud.microsoft/mail/inbox", "https://cloud.microsoft.evil.example/mail/"),
                     ("google_calendar", "https://calendar.google.com/calendar/u/0/r/week", "https://google.com/calendar/"),
                     ("moodle", f"https://{MOODLE_HOST}/calendar/view.php?view=upcoming", "https://other.edu.tr/calendar/view.php"),
                 ):

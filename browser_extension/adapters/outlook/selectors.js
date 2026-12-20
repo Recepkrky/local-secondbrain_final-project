@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.SecondBrainOutlookSelectors) return;
 
-  // Outlook Web (outlook.office.com / outlook.office365.com / outlook.live.com) DOM selectors.
+  // Outlook Web (outlook.cloud.microsoft / outlook.office.com / outlook.office365.com / outlook.live.com) DOM selectors.
   // Prefer semantic ARIA roles, labels (English & Turkish), and data-* attributes over obfuscated class names.
   globalThis.SecondBrainOutlookSelectors = Object.freeze({
     account: [
@@ -20,6 +20,9 @@
     ].join(", "),
 
     message: [
+      // Current Outlook web (2025-): one card per message, labelled by its accessible name.
+      "[aria-label='E-posta iletisi']",
+      "[aria-label='Email message']",
       "[data-message-id]",
       "[data-itemid]",
       "[data-app-section='MessageCard']",
@@ -35,12 +38,13 @@
       "[role='document']",
     ].join(", "),
 
+    // The level-2 heading is a folder name in the navigation pane, not the subject: not used.
     threadSubject: [
       "[data-app-section='ConversationSubject']",
+      "[role='heading'][id^='CONV_']",
       "[data-testid='conversation-subject']",
       "[aria-label='Subject']",
       "[aria-label='Konu']",
-      "[role='heading'][aria-level='2']",
     ].join(", "),
 
     sender: [
@@ -48,6 +52,8 @@
       "[data-test-id='message-sender']",
       "[aria-label^='From:']",
       "[aria-label^='Kimden:']",
+      "[aria-label^='Gönderen:']",
+      "[aria-label^='Sender:']",
       "[data-sender-email]",
     ].join(", "),
 
@@ -73,6 +79,7 @@
 
     send: [
       "button[data-testid='ComposeSendButton']",
+      "[data-testid='ComposeSendButton'] button",
       "button[aria-label='Send']",
       "button[aria-label^='Send ']",
       "button[aria-label='Gönder']",
@@ -84,6 +91,9 @@
     ].join(", "),
 
     composeSubject: [
+      "input[aria-label='Konu']",
+      "input[aria-label='Subject']",
+      "input[placeholder='Konu ekleyin']",
       "input[aria-label='Add a subject']",
       "input[aria-label='Konu ekle']",
       "input[placeholder='Add a subject']",
@@ -105,7 +115,8 @@
       bcc: "[data-recipient-kind='bcc'], [aria-label='Bcc'], [aria-label^='Bcc '], [aria-label='Gizli'], [aria-label^='Gizli ']",
     }),
 
-    recipientChip: "[data-email], [email], [data-recipient-email], [data-persona-email], [title*='@']",
+    // Current Outlook web: a resolved recipient is a span whose aria-label is the address.
+    recipientChip: "[data-email], [email], [data-recipient-email], [data-persona-email], [title*='@'], [aria-label*='@']",
     recipientInput: "input:not([type='password']):not([type='file']):not([type='hidden']), textarea",
   });
 })();

@@ -4,9 +4,14 @@
   const selectors = SecondBrainOutlookSelectors;
   const MAX_SUBJECT = 500;
   const MAX_BODY = 50000;
-  const clean = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+  // Outlook pads names and addresses with zero-width spaces and draws chip icons (the remove "x")
+  // with private-use font characters; neither is text.
+  const INVISIBLE = /[\u200b-\u200d\ufeff\ue000-\uf8ff]/g;
+  const clean = (text) => (text ?? "").replace(INVISIBLE, "").replace(/\s+/g, " ").trim();
   const clip = (text, max) => (text ?? "").trim().slice(0, max);
-  const emails = (text) => text?.match(/[^\s<>,;"()]+@[^\s<>,;"()]+\.[^\s<>,;"()]+/g) ?? [];
+  const emails = (text) => text?.match(
+    /[^\s<>,;"()\u200b-\u200d\ufeff\ue000-\uf8ff]+@[^\s<>,;"()\u200b-\u200d\ufeff\ue000-\uf8ff]+\.[^\s<>,;"()\u200b-\u200d\ufeff\ue000-\uf8ff]+/g,
+  ) ?? [];
 
   const viewed = new Set();
   let observed = new WeakSet();
@@ -97,6 +102,13 @@
           if (!result.has(email.toLowerCase())) result.set(email.toLowerCase(), { email, name: "" });
         }
       }
+      // Current Outlook web: the To/Cc field is itself contenteditable; an address typed but not
+      // turned into a chip yet is only its text.
+      if (field.getAttribute?.("contenteditable") === "true") {
+        for (const email of emails(field.textContent)) {
+          if (!result.has(email.toLowerCase())) result.set(email.toLowerCase(), { email, name: "" });
+        }
+      }
     }
     return [...result.values()];
   }
@@ -140,13 +152,20 @@
 
     const account = detectAccount();
     const from = address(senderNode);
-    if (!from.email) return null;
-    if (account && from.email.toLowerCase() === account) return null;
+    // Current Outlook web shows colleagues by name only ("From: Jane Doe"); the address is in a
+    // hover card. The name is enough for reminders, so keep the message without the address.
+    if (!from.email) {
+      from.name = clean((senderNode.getAttribute("aria-label") ?? "")
+        .replace(/^(?:from|sender|kimden|gönderen)\s*:\s*/i, "")) || from.name;
+    }
+    if (!from.email && !from.name) return null;
+    if (account && from.email && from.email.toLowerCase() === account) return null;
 
     const messageId = (
       message.getAttribute("data-message-id")
       ?? message.getAttribute("data-itemid")
       ?? message.getAttribute("data-convid")
+      ?? message.closest("[data-itempart-id]")?.getAttribute("data-itempart-id")
       ?? messageIdFromUrl()
       ?? ""
     ).trim();
@@ -168,9 +187,17 @@
           }
         }
       }
+      if (!nodes.length && !emails(container.textContent).length) {
+        // Name-only recipients (current Outlook web): one button per person.
+        for (const person of container.querySelectorAll("[role='button']")) {
+          const name = clean(person.getAttribute("aria-label") || person.textContent);
+          if (name) recipientMap.set(`name:${name.toLowerCase()}`, { email: "", name });
+        }
+      }
     }
 
     const subjectNode = message.querySelector(selectors.threadSubject)
+      ?? document.querySelector(selectors.readingPane)?.querySelector(selectors.threadSubject)
       ?? document.querySelector(selectors.threadSubject);
 
     return {
@@ -204,12 +231,22 @@
   }
 
 
+  // Current Outlook web marks the compose form with no label or data attribute: it is the nearest
+  // ancestor of the Send button that holds a message body editor.
+  function composeAround(button) {
+    for (let node = button.parentElement; node && node !== document.body; node = node.parentElement) {
+      if (node.querySelector(selectors.composeBody)) return node;
+    }
+    return null;
+  }
+
+
   function onClick(event) {
     if (!event.isTrusted || !isMailPath() || document.hidden) return;
     const target = event.target?.closest ? event.target : event.target?.parentElement;
     const button = target?.closest(selectors.send);
     if (!button || button.disabled || button.getAttribute("aria-disabled") === "true") return;
-    const compose = button.closest(selectors.compose);
+    const compose = button.closest(selectors.compose) ?? composeAround(button);
     const payload = compose && readCompose(compose);
     if (payload) void logSend(payload);
     else SecondBrainLogger.warn("[Outlook] Could not read the compose form for this Send button.");

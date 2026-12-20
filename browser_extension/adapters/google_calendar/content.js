@@ -150,7 +150,8 @@
 
 
   function parseTimeRange(segment) {
-    const text = clean(segment);
+    // Turkish UI: "18:30 ile 19:30 arası" (between 18:30 and 19:30).
+    const text = clean(segment).replace(/\s+ile\s+/i, " - ").replace(/\s+aras[ıi]$/i, "");
     const rangeMatch = text.match(
       /^(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?)\s*(?:to|–|—|-)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?)$/i
     );
@@ -182,7 +183,7 @@
 
     const { dates, rest } = extractDates(raw);
     const segments = rest
-      .split(",")
+      .split(/[,⋅·]/)
       .map((part) => clean(part.replace(/\b(?:to|–|—|-)\s*$/i, "").replace(/^\s*(?:to|–|—|-)\b/i, "")))
       .filter(Boolean);
 
@@ -192,6 +193,7 @@
     let calendarName = "";
     let response = "none";
     let declined = false;
+    let completed = false;
     const remaining = [];
 
     for (const seg of segments) {
@@ -200,7 +202,18 @@
         allDay = true;
         continue;
       }
-      if (/^(?:no\s+location|konum\s+yok)$/.test(low)) {
+      if (/^(?:no\s+location|konum\s+yok|yer\s+bilgisi\s+yok)$/.test(low)) {
+        continue;
+      }
+      if (/^(?:colou?r|renk)\s*:/.test(low)) {
+        continue;
+      }
+      // Google Tasks shown on the calendar: done ones are skipped, open ones kept.
+      if (/^(?:completed|done|tamamland[ıi])$/.test(low)) {
+        completed = true;
+        continue;
+      }
+      if (/^(?:not\s+completed|incomplete|tamamlanmad[ıi])$/.test(low)) {
         continue;
       }
       if (/^(?:declined|reddedildi|not\s+going|kat[ıi]lm[ıi]yor)$/.test(low)) {
@@ -243,7 +256,7 @@
       remaining.push(seg);
     }
 
-    const title = remaining[0] ?? "";
+    const title = (remaining[0] ?? "").replace(/^(?:g[öo]rev|task)\s*:\s*/i, "");
     if (!calendarName && remaining.length >= 2) {
       calendarName = remaining[1];
     }
@@ -281,7 +294,23 @@
       }
     }
 
-    return { title, start, end, allDay, location, calendarName, declined, response };
+    return { title, start, end, allDay, location, calendarName, declined, completed, response };
+  }
+
+
+  // The accessible description of a chip ("10:30 – 12:30, Title, Organizer, No location, December 28, 2026").
+  // Depending on the view it is the chip's aria-label, the aria-label of an inner button (task chips
+  // put a "Mark complete" button first), or screen-reader-only text inside the chip (week and month
+  // views have no aria-label at all). Take the first one that carries a date.
+  function chipDescription(element) {
+    const candidates = [element.getAttribute("aria-label")];
+    const inner = element.querySelectorAll ? [...element.querySelectorAll("*")] : [];
+    for (const node of inner) candidates.push(node.getAttribute?.("aria-label"));
+    for (const node of inner) {
+      if (!node.children?.length) candidates.push(node.textContent);
+    }
+    const texts = candidates.map(clean).filter(Boolean);
+    return texts.find((text) => extractDates(text).dates.length > 0) ?? texts[0] ?? "";
   }
 
 
@@ -306,18 +335,16 @@
 
   function readEventChip(element) {
     const eventId = clean(element.getAttribute("data-eventid"));
-    if (!eventId) return null;
+    // "2 pending tasks": a summary chip of the Tasks integration, not an event.
+    if (!eventId || /^tasks_rollover/i.test(eventId)) return null;
 
     const dateKey = element.getAttribute("data-datekey")
       ?? element.closest("[data-datekey]")?.getAttribute("data-datekey");
     const fallbackDate = parseDateKey(dateKey);
 
-    const ariaLabel = element.getAttribute("aria-label")
-      ?? element.querySelector("[aria-label]")?.getAttribute("aria-label")
-      ?? "";
-    const fromAria = parseAriaMetadata(ariaLabel, fallbackDate);
+    const fromAria = parseAriaMetadata(chipDescription(element), fallbackDate);
 
-    if (isElementDeclined(element, fromAria)) return null;
+    if (fromAria.completed || isElementDeclined(element, fromAria)) return null;
 
     const allDayAttr = element.getAttribute("data-all-day");
     const allDayHint = allDayAttr === "true" ? true : (allDayAttr === "false" ? false : fromAria.allDay);
@@ -408,6 +435,16 @@
   }
 
 
+  function chipFor(eventId) {
+    for (const element of document.querySelectorAll(selectors.eventChip)) {
+      if (element.getAttribute("data-eventid") !== eventId || element.closest(selectors.detailDialog)) continue;
+      const parsed = readEventChip(element);
+      if (parsed) return parsed;
+    }
+    return null;
+  }
+
+
   function readEventDetails(dialog) {
     if (!dialog || !inViewport(dialog)) return null;
     const eventId = clean(
@@ -436,12 +473,13 @@
       allDayHint,
     );
 
-    const start = startAttr?.iso ?? fromTimeText.start ?? null;
+    const chip = startAttr ? null : chipFor(eventId);
+    const start = startAttr?.iso ?? chip?.start ?? fromTimeText.start ?? null;
     const allDay = Boolean(
       allDayAttr === "true"
-      || (allDayAttr !== "false" && (startAttr?.allDay ?? fromTimeText.allDay ?? false))
+      || (allDayAttr !== "false" && (startAttr?.allDay ?? chip?.allDay ?? fromTimeText.allDay ?? false))
     );
-    let end = endAttr?.iso ?? fromTimeText.end ?? null;
+    let end = endAttr?.iso ?? chip?.end ?? fromTimeText.end ?? null;
     if (!end && start) {
       const startDate = new Date(start);
       if (!Number.isNaN(startDate.getTime())) {

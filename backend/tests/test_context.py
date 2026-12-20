@@ -58,6 +58,17 @@ class ItemTests(unittest.TestCase):
         self.assertEqual(generic, frozenset({"inspect the folder, claude"}))
         self.assertEqual(describe_window("Terminal", "b — inspect the folder — claude", generic)[0], "b")
 
+    def test_email_captures_are_named_by_their_subject(self) -> None:
+        from backend.context.items import describe_capture
+        outlook = describe_capture("outlook", "email_viewed", "Posta - Recep KARAKAYA - Outlook",
+                                   {"subject": "Final exam date"})
+        self.assertEqual(outlook[0], "Final exam date")
+        self.assertEqual(outlook[3], "Outlook")
+        sent = describe_capture("outlook", "email_send_clicked", "Posta - Recep KARAKAYA - Outlook", {"subject": "CDTP"})
+        self.assertEqual((sent[0], sent[3]), ("CDTP", "Outlook, sent"))
+        gmail = describe_capture("gmail", "email_viewed", "Randevu - me@example.com - Gmail", {"subject": "Randevu"})
+        self.assertEqual((gmail[0], gmail[3]), ("Randevu", "Gmail"))
+
     def test_noise_is_reported_and_captures_enrich_their_window(self) -> None:
         at = BASE.replace(tzinfo=None)
         rows = Rows(

@@ -172,9 +172,11 @@ def describe_capture(adapter: str, kind: str, title: str, data: dict[str, Any]) 
         if playlist and kind.startswith("playlist"):
             anchors.add(f"playlist:{playlist}")
         return (f"{page} — {channel}" if channel else page), page, anchors, label
-    if adapter == "gmail":
+    if adapter in ("gmail", "outlook"):
+        # Outlook's page title is always "Mail - <name> - Outlook": the subject is the item.
+        site = "Gmail" if adapter == "gmail" else "Outlook"
         subject = clean(data.get("subject")) or clean(EMAIL.sub("", title))
-        return subject, subject, anchors, "Gmail, sent" if kind == "email_send_clicked" else "Gmail"
+        return subject, subject, anchors, f"{site}, sent" if kind == "email_send_clicked" else site
     if adapter == "github":
         repository = clean(data.get("repository")) or title
         owner = clean(data.get("owner"))

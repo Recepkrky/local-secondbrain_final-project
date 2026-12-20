@@ -26,6 +26,7 @@ function fixture(initialUrl = "https://outlook.office.com/mail/inbox/id/AAQk123"
 
   const readingPane = {
     querySelectorAll: () => messages,
+    querySelector: () => null,
   };
 
   const context = vm.createContext({
@@ -245,4 +246,86 @@ test("Outlook respects disabled adapter, hidden tab, untrusted clicks, and idemp
   const handler = f.listeners.click;
   vm.runInContext(sources[1], f.context);
   assert.equal(f.listeners.click, handler);
+});
+
+
+test("Outlook on outlook.cloud.microsoft: nothing at the site root, captures once on a mail route", async () => {
+  const f = fixture("https://outlook.cloud.microsoft/");
+  f.messages.push(f.message("cloud-1"));
+  await f.flush();
+  assert.equal(f.logs.length, 0);
+
+  f.context.location.pathname = "/mail/inbox/id/cloud-1";
+  f.context.location.href = "https://outlook.cloud.microsoft/mail/inbox/id/cloud-1";
+  f.listeners.popstate();
+  await f.flush();
+  assert.equal(f.logs.length, 1);
+  assert.equal(f.logs[0][1].adapter, "outlook");
+  assert.equal(f.logs[0][1].type, "email_viewed");
+});
+
+
+test("Outlook (current web UI) captures a message whose sender and recipients are shown by name only", async () => {
+  const f = fixture("https://outlook.cloud.microsoft/mail/inbox/id/AAQk%2Fnew%3D");
+  const body = {
+    innerText: "Final exam moved to 5 January at 10:00.",
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ width: 400, height: 120, top: 20, bottom: 140, left: 0, right: 400 }),
+  };
+  const sender = { textContent: "Jane Doe", getAttribute: (k) => k === "aria-label" ? "Gönderen: Jane Doe" : null };
+  const person = { textContent: "Me", getAttribute: (k) => k === "aria-label" ? "Recep" : null };
+  f.messages.push({
+    closest: (sel) => sel === "[data-itempart-id]" ? { getAttribute: () => "ITEMPART-1" } : null,
+    getAttribute: (k) => k === "aria-label" ? "E-posta iletisi" : null,
+    querySelector: (sel) => {
+      if (sel === f.selectors.messageBody) return body;
+      if (sel === f.selectors.sender) return sender;
+      if (sel === f.selectors.threadSubject) return { innerText: "Exam date" };
+      return null;
+    },
+    querySelectorAll: (sel) => sel === f.selectors.recipientContainer
+      ? [{ textContent: "Kime: Recep", querySelectorAll: (q) => q === "[role='button']" ? [person] : [] }]
+      : [],
+  });
+  await f.flush();
+  assert.equal(f.logs.length, 1);
+  const data = f.logs[0][1].data;
+  assert.equal(data.messageId, "ITEMPART-1");
+  assert.deepEqual({ ...data.sender }, { email: "", name: "Jane Doe" });
+  assert.equal(JSON.stringify(data.recipients), JSON.stringify([{ email: "", name: "Recep" }]));
+  assert.equal(data.subject, "Exam date");
+  assert.match(f.selectors.message, /E-posta iletisi/);
+  assert.doesNotMatch(f.selectors.threadSubject, /aria-level='2'/);
+});
+
+
+test("Outlook (current web UI) Send: unlabelled form found from the button, address chips and typed text", async () => {
+  const f = fixture("https://outlook.cloud.microsoft/mail/");
+  // As on the live page: zero-width spaces around the address, the chip's remove icon (U+E6D3).
+  const chip = { textContent: "\u200bme@gmail.com\ue6d3", getAttribute: (k) => k === "aria-label" ? "me@gmail.com" : null };
+  const toField = {
+    textContent: "\u200b\u200bme@gmail.com\ue6d3\u200b typed@example.com",
+    matches: () => false,
+    getAttribute: (k) => k === "contenteditable" ? "true" : (k === "aria-label" ? "Kime" : null),
+    querySelectorAll: (q) => q === f.selectors.recipientChip ? [chip] : [],
+  };
+  const form = {
+    querySelector: (sel) => {
+      if (sel === f.selectors.composeBody) return { innerText: "Core test" };
+      if (sel === f.selectors.composeSubject) return { value: "Core test", type: "text" };
+      return null;
+    },
+    querySelectorAll: (sel) => sel === f.selectors.recipientFields.to ? [toField] : [],
+  };
+  const wrapper = { parentElement: form, querySelector: () => null };
+  const button = { disabled: false, getAttribute: () => null, closest: () => null, parentElement: wrapper };
+  f.listeners.click({ isTrusted: true, target: { closest: (sel) => sel === f.selectors.send ? button : null } });
+  await f.settle();
+
+  assert.equal(f.logs.length, 1);
+  const data = f.logs[0][1].data;
+  assert.equal(data.subject, "Core test");
+  assert.equal(data.body, "Core test");
+  assert.equal(JSON.stringify(data.to), JSON.stringify([{ email: "me@gmail.com", name: "" }, { email: "typed@example.com", name: "" }]));
+  assert.match(f.selectors.composeSubject, /aria-label='Konu'/);
 });

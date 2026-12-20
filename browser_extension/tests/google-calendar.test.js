@@ -8,9 +8,16 @@ const sources = await Promise.all(["selectors.js", "content.js"].map((name) =>
   readFile(new URL(`../adapters/google_calendar/${name}`, import.meta.url), "utf8")));
 
 
-function makeChip({ eventId, ariaLabel = "", attrs = {}, visible = true, text = "" }) {
+function makeChip({ eventId, ariaLabel = "", attrs = {}, visible = true, text = "", inner = [] }) {
+  // inner: descendants as { aria, text } (leaf nodes), in document order.
+  const nodes = inner.map(({ aria = null, text: innerText = "" }) => ({
+    children: [],
+    textContent: innerText,
+    getAttribute: (key) => key === "aria-label" ? aria : null,
+  }));
   return {
     textContent: text,
+    querySelectorAll: () => nodes,
     closest: (sel) => {
       if (sel === "[data-datekey]" && attrs.parentDateKey) {
         return { getAttribute: () => attrs.parentDateKey };
@@ -19,7 +26,7 @@ function makeChip({ eventId, ariaLabel = "", attrs = {}, visible = true, text = 
     },
     getAttribute: (key) => {
       if (key === "data-eventid") return eventId;
-      if (key === "aria-label") return ariaLabel;
+      if (key === "aria-label") return ariaLabel || null;
       return attrs[key] ?? null;
     },
     querySelector: (sel) => {
@@ -302,4 +309,66 @@ test("Google Calendar skips disabled adapter, hidden tab, and supports idempoten
   const api = f.context.SecondBrainGoogleCalendar;
   vm.runInContext(sources[1], f.context);
   assert.equal(f.context.SecondBrainGoogleCalendar, api);
+});
+
+
+test("Google Calendar reads the Turkish UI: agenda buttons, week-view hidden text, tasks", async () => {
+  const f = fixture("https://calendar.google.com/calendar/u/0/r/agenda");
+  f.state.chips = [
+    makeChip({ eventId: "tasks_rollover_view", inner: [{ aria: "2 beklemedeki görev" }] }),
+    makeChip({ eventId: "agenda-1", text: "18:30 - 19:30Core deneme", inner: [
+      { aria: "18:30 ile 19:30 arası, Core deneme , Recep Karakaya, Yer bilgisi yok, Renk: Grafit, 20 Aralık 2026" },
+    ] }),
+    makeChip({ eventId: "week-1", inner: [
+      { text: "10:30 ile 12:30 arası, Bilgiye erişim final, Recep Karakaya, Yer bilgisi yok, 28 Aralık 2026" },
+      { text: "Bilgiye erişim final" },
+      { text: "10:30 - 12:30" },
+    ] }),
+    makeChip({ eventId: "holiday-1", inner: [
+      { text: "Yılbaşı gecesi" },
+      { text: "Tüm gün, Yılbaşı gecesi, Takvim: Türkiye'deki Tatiller, 31 Aralık 2026" },
+    ] }),
+    makeChip({ eventId: "tasks_open", inner: [
+      { aria: "Tamamlandı olarak işaretle" },
+      { aria: "görev: Haftalık Kulak Bakımı, Tamamlanmadı, 27 Aralık 2026, 22:00" },
+    ] }),
+    makeChip({ eventId: "tasks_done", inner: [
+      { aria: "Tamamlanmadı olarak işaretle" },
+      { aria: "görev: Hepsiburada iade, Tamamlandı, 18 Mayıs 2026, 09:30" },
+    ] }),
+  ];
+  f.mutation();
+  await f.flush();
+  assert.equal(f.logs.length, 1);
+  const byId = Object.fromEntries(f.logs[0][1].data.events.map((e) => [e.eventId, e]));
+  assert.deepEqual(Object.keys(byId).sort(), ["agenda-1", "holiday-1", "tasks_open", "week-1"]);
+  assert.equal(byId["agenda-1"].title, "Core deneme");
+  assert.equal(byId["agenda-1"].allDay, false);
+  assert.match(byId["agenda-1"].start, /^2026-12-20T18:30:00/);
+  assert.match(byId["agenda-1"].end, /^2026-12-20T19:30:00/);
+  assert.equal(byId["week-1"].title, "Bilgiye erişim final");
+  assert.match(byId["week-1"].start, /^2026-12-28T10:30:00/);
+  assert.equal(byId["holiday-1"].title, "Yılbaşı gecesi");
+  assert.equal(byId["holiday-1"].allDay, true);
+  assert.equal(byId["holiday-1"].calendarName, "Türkiye'deki Tatiller");
+  assert.equal(byId.tasks_open.title, "Haftalık Kulak Bakımı");
+  assert.match(byId.tasks_open.start, /^2026-12-27T22:00:00/);
+});
+
+
+test("Google Calendar details popup without a year takes the times from the event's chip", async () => {
+  const f = fixture();
+  const chip = makeChip({ eventId: "fizik", inner: [
+    { text: "13:00 ile 15:00 arası, Fizik Final, Recep Karakaya, Yer bilgisi yok, 30 Aralık 2026" },
+  ] });
+  chip.closest = () => null;
+  f.state.chips = [chip];
+  f.state.dialog = makeDetailDialog({ eventId: "fizik", title: "Fizik Final", timeText: "Çarşamba, 30 Aralık⋅13:00 - 15:00" });
+  f.mutation();
+  await f.flush();
+  const detail = f.logs.find((log) => log[1].type === "event_viewed")[1].data;
+  assert.equal(detail.title, "Fizik Final");
+  assert.equal(detail.allDay, false);
+  assert.match(detail.start, /^2026-12-30T13:00:00/);
+  assert.match(detail.end, /^2026-12-30T15:00:00/);
 });

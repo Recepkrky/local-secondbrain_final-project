@@ -1,14 +1,14 @@
 # Second Brain tarayıcı eklentisi
 
-Manifest V3 altyapısı hazırdır. Gmail, Outlook, Google Calendar, Course site (Moodle), YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
+Manifest V3 altyapısı hazırdır. Gmail, Outlook, Google Calendar, YouTube, Google Docs, Medium, arXiv, Trello ve GitHub varsayılan olarak açıktır;
 YouTube ana sayfasındaki playlist/Watch later eklemeleri sekme konsoluna yazılır.
 On YouTube watch pages, every viewing with measured playback becomes a `video_watched` item
 (title, channel, length, seconds actually watched; seeks and ads are not counted). Watching a
 video again adds a new item; items of the same video share its `videoId`.
 Gmail gönder düğmesi tıklamaları ve görüntülenen gelen mesajlar da konsola yazılır.
-Outlook Web (`outlook.office.com`, `outlook.office365.com`, `outlook.live.com` `/mail/*`) captures `email_viewed` items and `email_send_clicked` events using the same schema as Gmail (no attachments, collapsed messages, or own sent copies).
+Outlook Web (`outlook.cloud.microsoft`, `outlook.office.com`, `outlook.office365.com`, `outlook.live.com` `/mail/*`) captures `email_viewed` items and `email_send_clicked` events using the same schema as Gmail (no attachments, collapsed messages, or own sent copies).
 Google Calendar (`calendar.google.com/calendar/*`) captures visible non-declined range events (`events_viewed`) and open event details (`event_viewed`, with video-call presence boolean only, never the link).
-Course site / Moodle (`MOODLE_ORIGIN` in `shared/adapters.js`, configured for `https://obs.yildiz.edu.tr`) captures Upcoming events and Dashboard Timeline deadlines (`deadlines_viewed`) plus assignment/quiz dates and submission/grading status (`activity_viewed`, supporting English and Turkish interfaces without reading submission contents or other students' grades).
+**Not registered at present:** Course site / Moodle (`MOODLE_ORIGIN` in `shared/adapters.js`, configured for `https://obs.yildiz.edu.tr`) captures Upcoming events and Dashboard Timeline deadlines (`deadlines_viewed`) plus assignment/quiz dates and submission/grading status (`activity_viewed`, supporting English and Turkish interfaces without reading submission contents or other students' grades). The configured host is YTU's student information system, not Moodle, so the adapter is left out of `ADAPTERS` and `manifest.json` until it is pointed at a Moodle site or adapted to the real course pages.
 Google Docs görüntülemelerinde başlık ve kaydedilmiş metin export ile alınır.
 Medium üzerinde erişime açık yazılar alınır; kesilmiş yazılar atlanır.
 arXiv abstract sayfalarından makale başlığı ve özeti alınır.
@@ -16,8 +16,8 @@ Trello board JSON export'u tek item olarak alınır.
 GitHub repository ana sayfasındaki render edilmiş README tek item olarak alınır.
 Kayıtlar konsola yazılır ve service worker kuyruğuna gönderilir. Alıcı, masaüstü
 uygulamasının backend'iyle (`python -m backend.server.main`) birlikte açılır; tek başına
-`python -m backend.server.http` ile de başlatılabilir. Seçeneklerde endpoint
-`http://127.0.0.1:8000/events` olarak kaydedilince JSON POST teslimi başlar.
+`python -m backend.server.http` ile de başlatılabilir. Varsayılan endpoint
+`http://127.0.0.1:8000/events`'tir; yeni kurulumda JSON POST teslimi hemen başlar.
 Detaylar: [HTTP ve storage entegrasyonu](../md_files/07_BROWSER_HTTP_DATABASE_AI.md).
 
 ## Kurulum
@@ -28,8 +28,9 @@ Detaylar: [HTTP ve storage entegrasyonu](../md_files/07_BROWSER_HTTP_DATABASE_AI
 4. Eklenti simgesine basarak ya da uzantı ayrıntılarından seçenekleri açın.
 
 Seçeneklerde adapter'ları açıp kapatabilir, debug loglarını etkinleştirebilir ve
-yerel backend event endpoint adresini kaydedebilirsiniz. Backend alanı
-boşsa teslim durur; kayıtlar kuyrukta kalır. Açık site sekmelerindeki scriptleri
+yerel backend event endpoint adresini değiştirebilirsiniz. Backend alanı
+boş kaydedilirse teslim durur; kayıtlar kuyrukta kalır. Eklentiyi kaldırıp
+yeniden yüklemek ayarları ve kuyruğu siler; ayarlar varsayılana döner. Açık site sekmelerindeki scriptleri
 güncellemek için sekmeyi yenileyin. Kapatılan adapter'ın yeni mesajları arka
 planda hemen reddedilir.
 
@@ -44,7 +45,7 @@ planda hemen reddedilir.
 | `shared/logger.js` | Debug anahtarıyla kontrol edilen loglar. |
 | `background/service-worker.js` | Göndereni doğrulama, ayarlar, script kaydı ve kuyruğa kabul. |
 | `background/queue.js` | Kalıcı FIFO kayıtları, kapasite kontrolü ve gelecekteki teslim/retry API'si. |
-| `background/transport.js` | HTTP POST, onay kontrolü ve kalıcı kuyruk üzerinden teslim. |
+| `background/transport.js` | HTTP POST, onay kontrolü ve kalıcı kuyruk üzerinden teslim. Backend bir kaydı kalıcı olarak reddederse (HTTP 400, 409, 413, 422) kayıt kuyruktan çıkarılır, özeti `collector.queue.rejected` listesine (son 50) yazılır ve sıradaki kayda geçilir; diğer hatalarda (backend kapalı, zaman aşımı, 5xx, 403/404) kayıt kuyrukta kalır ve beklemeyle yeniden denenir. |
 | `options/` | Adapter, bağlantı, debug ayarları ve kuyruk kullanımını gösteren arayüz. |
 | `adapters/gmail/` | Gönderim tıklamasında taslak ve görünür gelen mesaj çıkarımı. |
 | `adapters/outlook/` | Outlook Web (`/mail/*`) received message (`email_viewed`) and send click (`email_send_clicked`) capture. |

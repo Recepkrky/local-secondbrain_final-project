@@ -45,7 +45,10 @@ DUE_CHECK_INTERVAL = 30.0
 VIDEO_SCAN_INTERVAL = 6 * 3600.0
 EMAIL_BACKFILL_DAYS = 14
 VIDEO_WINDOW_DAYS = 30
-CALENDAR_WINDOW_DAYS = 30
+CALENDAR_WINDOW_DAYS = 30   # an event the user opened
+# A day, week or month view shows every event, recurring lectures included: from such a view only
+# the coming week is suggested, so opening the calendar does not flood the suggestions list.
+CALENDAR_VIEW_DAYS = 7
 COURSE_WINDOW_DAYS = 120
 MAX_CAPTURE_ITEMS = 200
 MAX_AHEAD_DAYS = 400
@@ -1222,8 +1225,9 @@ def process_calendar_capture(
     tz = _local_tz(local_tz)
     stamp = _utc(now or datetime.now(timezone.utc))
     today_local = stamp.astimezone(tz).date()
-    horizon_utc = stamp + timedelta(days=CALENDAR_WINDOW_DAYS)
-    horizon_date = today_local + timedelta(days=CALENDAR_WINDOW_DAYS)
+    window_days = CALENDAR_WINDOW_DAYS  # narrowed to CALENDAR_VIEW_DAYS for views below
+    horizon_utc = stamp + timedelta(days=window_days)
+    horizon_date = today_local + timedelta(days=window_days)
 
     with sessions() as db:
         if not _setting_bool(db, SETTING_FROM_CALENDAR, True):
@@ -1237,6 +1241,9 @@ def process_calendar_capture(
             return {"created": 0}
         capture_url = str((capture.data or {}).get("url") or (resource.url if resource else ""))
 
+    if ctype == "events_viewed":
+        horizon_utc = stamp + timedelta(days=CALENDAR_VIEW_DAYS)
+        horizon_date = today_local + timedelta(days=CALENDAR_VIEW_DAYS)
     raw_events = data.get("events") if ctype == "events_viewed" else [data]
     if not isinstance(raw_events, list):
         return {"created": 0}

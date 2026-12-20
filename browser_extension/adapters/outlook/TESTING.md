@@ -1,7 +1,7 @@
 # Outlook Web Mail Adapter — Manual Testing
 
 ## Scope
-- Supported origins: `https://outlook.office.com/mail/*`, `https://outlook.office365.com/mail/*`, `https://outlook.live.com/mail/*`
+- Supported origins: `https://outlook.cloud.microsoft/*` (mail routes only), `https://outlook.office.com/mail/*`, `https://outlook.office365.com/mail/*`, `https://outlook.live.com/mail/*`
 - Captured events:
   - `email_viewed` (`mainType: "item"`): opened incoming messages in the reading pane or full view (once per message per route; collapsed messages and your own sent copies are skipped).
   - `email_send_clicked` (`mainType: "event"`): draft snapshot (`subject`, `body`, `to`, `cc`, `bcc`) when you click Send in a compose form.
@@ -12,7 +12,7 @@
 1. **Setup**
    - Reload the unpacked extension at `chrome://extensions`.
    - Open extension Options and verify **Outlook** is enabled (on by default) and the backend URL is `http://127.0.0.1:8000/events`.
-   - Open Outlook web mail (`outlook.office.com/mail/` or `outlook.live.com/mail/`) and open DevTools Console.
+   - Open Outlook web mail (`outlook.cloud.microsoft/mail/`, `outlook.office.com/mail/` or `outlook.live.com/mail/`) and open DevTools Console.
    - Verify `[Second Brain][Outlook] Adapter loaded.` and `Adapter enabled.` appear.
 
 2. **Received email (`email_viewed`)**

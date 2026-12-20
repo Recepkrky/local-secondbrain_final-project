@@ -4,6 +4,13 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import "../shared/events.js";
 
+// The extension delivers to Core's local receiver by default, so a test that leaves the
+// transport's fetch at its default would post fixture records into the real Core database.
+// No test may use the network: every one passes its own fetch stub.
+globalThis.fetch = async (url) => {
+  throw new Error(`Tests must not use the network (${url})`);
+};
+
 
 export function makeEvent(overrides = {}) {
   return {

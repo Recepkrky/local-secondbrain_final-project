@@ -1,5 +1,9 @@
 // University-specific Moodle course site origin. Change this (together with manifest.json
 // host_permissions and MOODLE_HOST in backend/activity/browser/schema.py) for another university.
+// The Moodle adapter (adapters/moodle) is NOT registered below: obs.yildiz.edu.tr is YTU's student
+// information system (ASP.NET), not Moodle, and YTU's course system (online.yildiz.edu.tr) is not
+// Moodle either, so the adapter would capture nothing there. Register it again, with its host
+// permission, for a Moodle site, or after adapting it to the real course pages.
 export const MOODLE_ORIGIN = "https://obs.yildiz.edu.tr";
 
 export const ADAPTERS = Object.freeze([
@@ -17,11 +21,15 @@ export const ADAPTERS = Object.freeze([
       "https://outlook.office.com",
       "https://outlook.office365.com",
       "https://outlook.live.com",
+      "https://outlook.cloud.microsoft",
     ],
     matches: [
       "https://outlook.office.com/mail/*",
       "https://outlook.office365.com/mail/*",
       "https://outlook.live.com/mail/*",
+      // The current Outlook web address (work and school accounts): it can open at the site root
+      // and move to /mail without a page load, so the whole site; content.js acts on /mail only.
+      "https://outlook.cloud.microsoft/*",
     ],
     scripts: ["adapters/outlook/selectors.js", "adapters/outlook/content.js"],
   }),
@@ -31,13 +39,6 @@ export const ADAPTERS = Object.freeze([
     origins: ["https://calendar.google.com"],
     matches: ["https://calendar.google.com/calendar/*"],
     scripts: ["adapters/google_calendar/selectors.js", "adapters/google_calendar/content.js"],
-  }),
-  Object.freeze({
-    id: "moodle",
-    name: "Course site (Moodle)",
-    origins: [MOODLE_ORIGIN],
-    matches: [`${MOODLE_ORIGIN}/*`],
-    scripts: ["adapters/moodle/selectors.js", "adapters/moodle/content.js"],
   }),
   Object.freeze({
     id: "youtube",

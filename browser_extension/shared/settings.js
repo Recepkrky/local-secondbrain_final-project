@@ -1,12 +1,16 @@
 import { ADAPTERS } from "./adapters.js";
 
 export const SETTINGS_KEY = "collector.settings";
+// Core's local receiver. A fresh install (or a remove and load again, which clears the
+// extension's storage) delivers to it straight away; an empty value saved in the options
+// still pauses delivery.
+export const DEFAULT_BACKEND_URL = "http://127.0.0.1:8000/events";
 
 
 export function defaultSettings() {
   return {
     adapters: Object.fromEntries(ADAPTERS.map((adapter) => [adapter.id, true])),
-    backendUrl: "",
+    backendUrl: DEFAULT_BACKEND_URL,
     debug: false,
   };
 }
@@ -17,7 +21,7 @@ export function normalizeSettings(stored = {}) {
   return {
     adapters: Object.fromEntries(ADAPTERS.map(({ id }) =>
       [id, typeof stored?.adapters?.[id] === "boolean" ? stored.adapters[id] : defaults.adapters[id]])),
-    backendUrl: typeof stored?.backendUrl === "string" ? stored.backendUrl : "",
+    backendUrl: typeof stored?.backendUrl === "string" ? stored.backendUrl : defaults.backendUrl,
     debug: stored?.debug === true,
   };
 }

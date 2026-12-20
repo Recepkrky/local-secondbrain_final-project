@@ -48,7 +48,8 @@ test("failed delivery persists the original ID and retries after the backoff", a
 
 
 test("HTTP errors, invalid acknowledgements, and disabled delivery preserve queued content", async () => {
-  for (const response of [{ ok: false, status: 500 }, { ok: true, json: async () => ({ ok: true, id: "wrong" }) }]) {
+  for (const response of [{ ok: false, status: 500 }, { ok: false, status: 403 },
+                          { ok: true, json: async () => ({ ok: true, id: "wrong" }) }]) {
     const queue = createQueue(memoryStorage());
     await queue.enqueue(makeEvent());
     await createTransport(queue, () => "http://localhost/events", async () => response).kick();
@@ -59,4 +60,26 @@ test("HTTP errors, invalid acknowledgements, and disabled delivery preserve queu
   await queue.enqueue(makeEvent());
   await createTransport(queue, () => "", async () => assert.fail("Delivery should be paused")).kick();
   assert.equal((await queue.peek()).attempts, 0);
+});
+
+
+test("a record the backend refuses for good is set aside and the queue moves on", async () => {
+  const storage = memoryStorage();
+  const queue = createQueue(storage);
+  const [refused, next] = [makeEvent(), makeEvent()];
+  await queue.enqueue(refused);
+  await queue.enqueue(next);
+  const received = [];
+  await createTransport(queue, () => "http://localhost/events", async (url, options) => {
+    const event = JSON.parse(options.body);
+    received.push(event.id);
+    if (event.id === refused.id) return { ok: false, status: 422, text: async () => "unknown host" };
+    return { ok: true, json: async () => ({ ok: true, id: event.id }) };
+  }).kick();
+  assert.deepEqual(received, [refused.id, next.id]);
+  assert.equal((await queue.getStatus()).count, 0);
+  const log = (await storage.get("collector.queue.rejected"))["collector.queue.rejected"];
+  assert.equal(log.length, 1);
+  assert.equal(log[0].id, refused.id);
+  assert.match(log[0].reason, /HTTP 422 unknown host/);
 });
