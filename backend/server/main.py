@@ -812,6 +812,7 @@ class Server:
     def select_model(self, params: dict[str, Any]) -> dict[str, Any]:
         from backend.AI import ollama, provider
         choice, name = params.get("provider"), params.get("model", "")
+        previous = provider.get()
         if choice == "builtin":
             value = dict(provider=choice, model="")
         elif choice == "ollama" and isinstance(name, str) and any(
@@ -820,6 +821,8 @@ class Server:
         else:
             raise RequestError("invalid_params", "Select an installed local text-generation model")
         provider.save(value)
+        if previous["provider"] == "ollama" and previous["model"] and previous["model"] != value["model"]:
+            ollama.unload(previous["model"])  # back to the built-in model, or another one: free its memory
         return value
 
 

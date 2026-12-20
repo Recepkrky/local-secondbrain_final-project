@@ -35,10 +35,33 @@ def get_models():
     return found
 
 
+_CAPABILITIES: dict[str, list[str]] = {}
+
+
+def capabilities(model):
+    """What the model can do (cached per model name)."""
+    if model not in _CAPABILITIES:
+        _CAPABILITIES[model] = list(call("/api/show", {"model": model}).get("capabilities", []))
+    return _CAPABILITIES[model]
+
+
+def unload(model):
+    """Free the model's memory now instead of after keep_alive (best effort: Ollama may be stopped).
+    On an 8 GB Mac the built-in model fails to run (llama_decode -3) while Ollama still holds one."""
+    try:
+        call("/api/generate", {"model": model, "keep_alive": 0})
+    except (RuntimeError, ValueError):
+        pass
+
+
 def generate(model, messages, max_tokens, temperature, schema=None):
     payload = dict(model=model, messages=list(messages), stream=False,
                    options=dict(num_ctx=4096, num_predict=max_tokens, temperature=temperature),
                    keep_alive="5m")
+    # Thinking models (e.g. qwen3) otherwise spend the whole token budget on hidden reasoning and
+    # return an empty answer; Core's callers expect the answer directly, as from the built-in model.
+    if "thinking" in capabilities(model):
+        payload["think"] = False
     if schema is not None:
         payload["format"] = schema
     result = call("/api/chat", payload)
