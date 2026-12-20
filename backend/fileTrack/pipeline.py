@@ -670,9 +670,12 @@ class FilePipeline:
         """Keyword-index the chunks of files indexed before the keyword tables existed (or whose
         rows are missing): re-read each unchanged file once, like search does for chunk text."""
         with self.sessions() as database:
-            if not fulltext.ready(database):
+            if not fulltext.ready(database) and not fulltext.has_texts(database):
                 return 0
-            have: set[int] = fulltext.indexed_ids(database)
+            # A chunk is complete with its keyword rows (where FTS5 exists) and its stored text.
+            have: set[int] = fulltext.text_ids(database) if fulltext.has_texts(database) else fulltext.indexed_ids(database)
+            if fulltext.ready(database) and fulltext.has_texts(database):
+                have &= fulltext.indexed_ids(database)
             missing: list[int] = sorted({file_id for chunk_id, file_id in database.execute(
                 select(Chunk.id, Chunk.file_id).join(File, File.id == Chunk.file_id)
                 .where(File.index_status == "indexed")) if chunk_id not in have})

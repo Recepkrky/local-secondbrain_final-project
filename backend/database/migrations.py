@@ -37,6 +37,7 @@ REMINDERS_REVISION = "reminders_v5"
 INSIGHTS_REVISION = "insights_v6"
 FULLTEXT_REVISION = "fulltext_v7"
 FILES_OUT_REVISION = "files_out_of_contexts_v8"
+CHUNK_TEXTS_REVISION = "chunk_texts_v9"
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -86,6 +87,7 @@ def migrate(engine: Engine) -> None:
     _migrate_insights(engine)
     _migrate_fulltext(engine)
     _migrate_files_out_of_contexts(engine)
+    _migrate_chunk_texts(engine)
 
 
 def _migrate_reminders(engine: Engine) -> None:
@@ -177,6 +179,19 @@ def _migrate_files_out_of_contexts(engine: Engine) -> None:
         if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
             raise RuntimeError("Broken references while taking file events out of contexts")
         conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FILES_OUT_REVISION,))
+
+
+def _migrate_chunk_texts(engine: Engine) -> None:
+    """chunk_texts_v9: chunk text kept with the index, so search no longer re-reads (and re-OCRs) files
+    (backend/embedding/fulltext.py). Filled for indexed files by the backfill when watching starts."""
+    from backend.embedding import fulltext
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (CHUNK_TEXTS_REVISION,)).first():
+            return
+        conn.exec_driver_sql(fulltext.CREATE_TEXTS)
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (CHUNK_TEXTS_REVISION,))
 
 
 def _migrate_source_history(engine: Engine) -> None:

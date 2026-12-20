@@ -70,6 +70,10 @@ class SearchEngine:
                     dense_score = dict((identifier, score) for score, identifier in ranked)
                     ranked = [(dense_score.get(identifier), identifier)
                               for identifier in fulltext.fuse([[i for _, i in ranked], *keyword])]
+            # Texts kept at indexing: no file is re-read (or re-OCR'd) for a stored chunk.
+            stored: dict[int, str] = fulltext.texts(database, [identifier for _, identifier in ranked]) \
+                if mode == "chunks" else {}
+            unchanged: dict[int, bool] = {}
             for score, identifier in ranked:
                 if mode == "chunks":
                     chunk: Chunk | None = database.get(Chunk, int(identifier))
@@ -90,7 +94,8 @@ class SearchEngine:
                         vector[0], self.embeddings.chunk_index.reconstruct(chunk.id)
                     )), reverse=True)
                 for chunk in candidates:
-                    text: str | None = self._read_chunk(file, chunk, documents)
+                    text: str | None = (stored[chunk.id] if chunk.id in stored and self._unchanged(file, unchanged)
+                                        else None) or self._read_chunk(file, chunk, documents)
                     if text is None:
                         continue
                     if score is None:  # found by keywords only: still report its cosine similarity
@@ -101,6 +106,17 @@ class SearchEngine:
                 if len(results) >= k:
                     break
         return results
+
+    def _unchanged(self, file: File, cache: dict[int, bool]) -> bool:
+        """The file still matches what was indexed (hashing is fast; parsing and OCR were the slow part)."""
+        if file.id not in cache:
+            try:
+                cache[file.id] = hash_file(Path(file.path)) == file.hash
+            except OSError as error:
+                self.warnings.append(f"{file.path}: {error}")
+                cache[file.id] = False
+        return cache[file.id]
+
 
     def _read_chunk(self, file: File, chunk: Chunk, cache: dict[int, Document | None]) -> str | None:
         if file.id not in cache:

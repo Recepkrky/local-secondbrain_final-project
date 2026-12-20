@@ -48,8 +48,47 @@ def ready(database: Session) -> bool:
     return names == set(TABLES)
 
 
+# Chunk text kept with the index (chunk_texts, migration chunk_texts_v9): search reads it instead of
+# re-reading each result's file, which re-ran OCR on scanned PDFs and images on every question and
+# took minutes (chat requests timed out after 120 s even for "hello").
+TEXTS_TABLE = "chunk_texts"
+CREATE_TEXTS = "CREATE TABLE IF NOT EXISTS chunk_texts (chunk_id INTEGER PRIMARY KEY, text TEXT NOT NULL)"
+
+
+def has_texts(database: Session) -> bool:
+    return database.execute(text(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunk_texts'")).first() is not None
+
+
+def texts(database: Session, chunk_ids: Sequence[int]) -> dict[int, str]:
+    """Stored text of these chunks (missing ones are absent)."""
+    found: dict[int, str] = {}
+    if not chunk_ids or not has_texts(database):
+        return found
+    for start in range(0, len(chunk_ids), 500):
+        part = list(chunk_ids[start:start + 500])
+        marks = ", ".join(f":id{i}" for i in range(len(part)))
+        for chunk_id, chunk_text in database.execute(
+                text(f"SELECT chunk_id, text FROM chunk_texts WHERE chunk_id IN ({marks})"),
+                {f"id{i}": value for i, value in enumerate(part)}):
+            found[chunk_id] = chunk_text
+    return found
+
+
+def text_ids(database: Session) -> set[int]:
+    if not has_texts(database):
+        return set()
+    return set(database.execute(text("SELECT chunk_id FROM chunk_texts")).scalars())
+
+
 def write(database: Session, chunks: Iterable[tuple[int, str]]) -> None:
-    """Index chunk texts under their chunk ids (call in the transaction that adds the chunks)."""
+    """Keep chunk texts and index them under their chunk ids (call in the transaction that adds
+    the chunks)."""
+    chunks = list(chunks)
+    if has_texts(database):
+        for chunk_id, chunk_text in chunks:
+            database.execute(text("INSERT OR REPLACE INTO chunk_texts(chunk_id, text) VALUES (:id, :text)"),
+                             {"id": chunk_id, "text": chunk_text})
     if not ready(database):
         return
     for chunk_id, chunk_text in chunks:
@@ -61,13 +100,15 @@ def write(database: Session, chunks: Iterable[tuple[int, str]]) -> None:
 
 def remove(database: Session, chunk_ids: Sequence[int]) -> None:
     """Drop chunks (call before or with deleting their Chunk rows)."""
-    if not chunk_ids or not ready(database):
+    if not chunk_ids:
         return
-    for table in TABLES:
+    tables = (TABLES if ready(database) else ()) + ((TEXTS_TABLE,) if has_texts(database) else ())
+    for table in tables:
+        key = "chunk_id" if table == TEXTS_TABLE else "rowid"
         for start in range(0, len(chunk_ids), 500):
             part = list(chunk_ids[start:start + 500])
             marks = ", ".join(f":id{i}" for i in range(len(part)))
-            database.execute(text(f"DELETE FROM {table} WHERE rowid IN ({marks})"),
+            database.execute(text(f"DELETE FROM {table} WHERE {key} IN ({marks})"),
                              {f"id{i}": value for i, value in enumerate(part)})
 
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.database.main import Context, DesktopActivity, Segment, initialize_database
 from backend.database.migrations import (
-    CONTEXT_FLOW_REVISION, FILES_OUT_REVISION, FULLTEXT_REVISION, INSIGHTS_REVISION, REMINDERS_REVISION, REVISION, RUNTIME_REVISION,
+    CHUNK_TEXTS_REVISION, CONTEXT_FLOW_REVISION, FILES_OUT_REVISION, FULLTEXT_REVISION, INSIGHTS_REVISION, REMINDERS_REVISION, REVISION, RUNTIME_REVISION,
 )
 
 # The three tables as source_history_v2 created them.
@@ -96,7 +96,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual(
                 revisions,
                 {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION, REMINDERS_REVISION, INSIGHTS_REVISION,
-                 FULLTEXT_REVISION, FILES_OUT_REVISION},
+                 FULLTEXT_REVISION, FILES_OUT_REVISION, CHUNK_TEXTS_REVISION},
             )
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)

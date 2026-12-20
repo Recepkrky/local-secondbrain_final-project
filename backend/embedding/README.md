@@ -32,8 +32,11 @@ Recall@5 0.91 → 1.00. Turkish queries on English files stay weak (Recall@5 ~0.
 0.3): an English-only embedding model; the multilingual MiniLM reaches ~0.75 there.
 
 Only matching indexed file hashes and manifest chunk IDs are accepted. Source
-hashes are checked before/after parsing. No chunk text or vector copies are added
-to SQLite (the keyword tables keep only their index). There is no LLM generation step: this is retrieval for standalone search
+hashes are checked before/after parsing. Chunk text is kept in SQLite (`chunk_texts`, migration `chunk_texts_v9`), written and removed
+with the chunks: search used to re-read every result's file, re-running OCR on scanned PDFs and
+images on every question (minutes; chat timed out after 120 s even for "hello"). The file's hash
+is still checked before a stored text is used, so a changed or deleted file is not shown. Texts of
+files indexed earlier are filled in once by the backfill when watching starts. There is no LLM generation step: this is retrieval for standalone search
 or a later RAG integration.
 
 See the [root README](../../README.md) for installation/model setup and
