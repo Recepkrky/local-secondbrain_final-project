@@ -12,8 +12,9 @@ import os
 import signal
 import sys
 import tempfile
+import time as time_mod
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,14 +29,17 @@ from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player
 from backend.activity.desktop.spans import FocusSpan
 from backend.context import queries as context_queries
 from backend.context.job import ContextJob
-from backend.server.jobs import Queue, Schedule, USER, LINK
-from backend.database.main import Link, LinkRequest, RuntimeState, Recap
+from backend.server.jobs import Queue, Schedule, USER, LINK, ASSIST
+from backend.server import reminders as reminder_store
+from backend.insights import plan as insights_plan, signals as insights_signals, store as insights_store
+from backend.database.main import Link, LinkRequest, RuntimeState
 from backend.AI import background, tools
 from backend.database.main import DATABASE_PATH, BrowserResource, Chunk, File, initialize_database
 from backend.server.history import (
     local_time, record_file_event, record_media_span, record_span, recent_file_events, recent_media_spans, recent_spans,
 )
 
+NOTES_FOLDER: Path = Path(os.environ.get("CORE_NOTES_DIR", "~/Documents/Core/Notes")).expanduser()
 PROTOCOL_VERSION: int = 1
 WORKERS: int = 2
 MAX_PENDING: int = 16  # requests waiting or running; more are answered with "busy"
@@ -43,6 +47,7 @@ MAX_RESULTS: int = 50
 MAX_LIMIT: int = 500
 MAX_FILES: int = 1000  # per files.list page
 MAX_IGNORE_BYTES: int = 100_000
+WATCH_PATHS_KEY: str = "watch_paths"
 
 
 def log(message: str) -> None:
@@ -161,18 +166,85 @@ def recorder_lock(database: Path) -> tuple[TextIO | None, str | None]:
     return handle, None
 
 
+def watch_root_problem(folder: Path) -> str | None:
+    """Why a folder is too broad, or holds system or application data, to watch; None when it is fine.
+    The home folder itself would bring in ~/Library (caches, app data) and everything else."""
+    folder = folder.resolve()
+    home = Path.home().resolve()
+    if folder.parent == folder:
+        return "Cannot watch the filesystem root"
+    if folder == home or home.is_relative_to(folder):
+        return "Cannot watch your whole home folder or a folder that contains it; choose a folder inside it"
+    system = [home / "Library", *(Path(name) for name in (
+        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/proc", "/sys", "/dev"))]
+    for place in system:
+        if folder == place or folder.is_relative_to(place):
+            return f"{place} holds system or application data, not your documents"
+    return None
+
+
+def load_watch_paths(sessions: sessionmaker[Session], default_folder: Path) -> tuple[list[Path], list[Path]]:
+    """Read saved watched folders and files from `runtime_state`, seeding the default on first run."""
+    with sessions() as database:
+        row = database.get(RuntimeState, WATCH_PATHS_KEY)
+        saved = row.value if row is not None else None
+    if isinstance(saved, list):
+        roots: list[Path] = []
+        files: list[Path] = []
+        for entry in saved:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            path = Path(entry["path"]).expanduser().resolve()
+            if entry.get("kind") == "file":
+                files.append(path)
+            elif entry.get("kind") == "dir":
+                roots.append(path)
+        return list(dict.fromkeys(roots)), list(dict.fromkeys(files))
+    default_resolved = default_folder.resolve()
+    default_resolved.mkdir(parents=True, exist_ok=True)
+    return [default_resolved], []
+
+
+def save_watch_paths(sessions: sessionmaker[Session], roots: list[Path], files: list[Path]) -> None:
+    payload = (
+        [{"path": str(root.resolve()), "kind": "dir"} for root in roots]
+        + [{"path": str(file_path.resolve()), "kind": "file"} for file_path in files]
+    )
+    with sessions.begin() as database:
+        database.merge(RuntimeState(key=WATCH_PATHS_KEY, value=payload))
+
+
 class Watcher:
     """The file watcher (backend/fileTrack) in this process instead of its own command."""
 
-    def __init__(self, folder: Path, pipeline: Any, on_result: Callable[[dict[str, Any]], None]) -> None:
+    def __init__(
+        self,
+        folder: Path | Iterable[Path],
+        pipeline: Any,
+        on_result: Callable[[dict[str, Any]], None],
+        files: Iterable[Path] = (),
+    ) -> None:
         from backend.fileTrack.customHandler import customHandler
 
-        self.folder: Path = folder
+        initial_roots = [folder.resolve()] if isinstance(folder, Path) else [p.resolve() for p in folder]
+        initial_files = [p.resolve() for p in files]
+        self.roots: list[Path] = list(dict.fromkeys(initial_roots))
+        self.files: list[Path] = list(dict.fromkeys(initial_files))
         self.handler: Any = customHandler(buffer_seconds=2, pipeline=pipeline, on_result=on_result)
+        if self.roots or self.files or pipeline.is_scoped:
+            self.handler.pipeline.set_watch_targets(self.roots, self.files)
         self.state: str = "starting"
         self.error: str | None = None
         self._observer: Any = None
+        self._watches: dict[tuple[Path, bool], Any] = {}
+        self._lock: Lock = Lock()
         self._thread: Thread = Thread(target=self._start, name="watcher-start", daemon=True)
+
+
+    @property
+    def folder(self) -> Path | None:
+        with self._lock:
+            return self.roots[0] if self.roots else None
 
 
     def start(self) -> None:
@@ -181,14 +253,38 @@ class Watcher:
 
 
     def _start(self) -> None:
-        from backend.fileTrack.main import start_watching
+        from backend.fileTrack.main import start_watching_many, sync_observer_watches
 
         try:
-            self._observer = start_watching(self.folder, self.handler)
-            self.state = "running"
+            with self._lock:
+                roots, files = list(self.roots), list(self.files)
+            observer, watches = start_watching_many(roots, files, self.handler)
+            with self._lock:
+                self._observer = observer
+                self._watches = watches
+                if self.roots != roots or self.files != files:
+                    self.handler.pipeline.set_watch_targets(self.roots, self.files)
+                    sync_observer_watches(self._observer, self.handler, self._watches, self.roots, self.files)
+                self.state = "running"
         except Exception as error:
             self.state, self.error = "failed", f"{type(error).__name__}: {error}"
             log(f"watcher failed: {self.error}")
+
+
+    def update_targets(
+        self, roots: Iterable[Path], files: Iterable[Path],
+    ) -> tuple[list[dict[str, Any]], list[Path]]:
+        from backend.fileTrack.main import sync_observer_watches
+
+        resolved_roots = list(dict.fromkeys(root.resolve() for root in roots))
+        resolved_files = list(dict.fromkeys(file_path.resolve() for file_path in files))
+        with self._lock:
+            self.roots = resolved_roots
+            self.files = resolved_files
+            self.handler.pipeline.set_watch_targets(self.roots, self.files)
+            if self._observer is not None:
+                sync_observer_watches(self._observer, self.handler, self._watches, self.roots, self.files)
+        return self.handler.reconcile(queue_new=True)
 
 
     def stop(self) -> None:
@@ -202,7 +298,16 @@ class Watcher:
 
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "folder": str(self.folder), **({"error": self.error} if self.error else {})}
+        with self._lock:
+            folders = [str(root) for root in self.roots]
+            files = [str(file_path) for file_path in self.files]
+        return {
+            "state": self.state,
+            **({"folder": folders[0]} if folders else {}),
+            "folders": folders,
+            "files": files,
+            **({"error": self.error} if self.error else {}),
+        }
 
 
 class Receiver:
@@ -426,34 +531,58 @@ class Server:
         self._attempted = {}
         self._ignore_lock = Lock()
         self._links_pending = Event()
+        # Manual notes (backend/server/notes.py): one fixed folder, not whichever location is watched first.
+        self.notes_folder: Path = NOTES_FOLDER
+        if sessions is not None:
+            with sessions() as db:
+                legacy_notes = db.get(RuntimeState, "notes:directory")
+                if legacy_notes and isinstance(legacy_notes.value, str):
+                    self.notes_folder = Path(legacy_notes.value)
+        self.recording: bool = False
+        self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
+        self._email_generate: Callable[..., Any] | None = None
+        self._insights_generate: Callable[..., Any] | None = None
+        self._insights_web: Callable[[str], list[dict[str, Any]]] | None = None
+        self._insights_web_provider: Callable[[], str | None] | None = None
+        self._title_cache: insights_signals.TitleEmbeddingCache | None = None
+        self._due_interval: float = reminder_store.DUE_CHECK_INTERVAL
+        self._video_interval: float = reminder_store.VIDEO_SCAN_INTERVAL
+        self._last_due_check: float = 0.0
+        self._last_video_scan: float = 0.0
 
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
             "search": self.search,
             "ask": self.ask,
             "tools.run": self.tool_request,
-            "settings.get": self.get_settings,
-            "settings.update": self.update_settings,
-            "models.list": self.list_models,
-            "models.select": self.select_model,
             "jobs.status": lambda _: self.jobs.status(),
             "jobs.cancel": lambda p: {"cancelled": self.jobs.cancel(p.get("id"))},
+            "files.graph": self.file_graph,
+            "files.browse": lambda p: self.browse_files(p, preview=False),
+            "files.preview": lambda p: self.browse_files(p, preview=True),
             "links.list": self.links,
             "links.decide": self.decide_link,
             "links.passages": self.link_passages,
-            "assistance.get": self.assistance,
-            "assistance.save": self.save_recap,
-            "assistance.set": self.set_assistance,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
             "media.now": self.media_now,
             "browser.recent": self.recent_browser,
             **{f"notes.{operation}": lambda params, op=operation: self.notes(op, params)
                for operation in ("list", "count", "save", "delete")},
+            "settings.get": self.get_settings,
+            "settings.update": self.update_settings,
+            "models.list": self.list_models,
+            "models.select": self.select_model,
             "files.list": self.list_files,
             "files.recent": self.recent_files,
+            "files.watch.list": self.list_watch_paths,
+            "files.watch.add": self.add_watch_paths,
+            "files.watch.remove": self.remove_watch_path,
             "files.ignore.get": self.get_ignore,
             "files.ignore.set": self.set_ignore,
+            "files.ignore.add": self.add_ignore_path,
+            "files.ignore.unignore": self.unignore_path,
+            "files.ignored.list": self.list_ignored_files,
             "tracking.pause": self.pause_tracking,
             "tracking.resume": self.resume_tracking,
             "contexts.list": self.list_contexts,
@@ -463,6 +592,27 @@ class Server:
             "contexts.merge": self.merge_contexts,
             "contexts.refresh": self.refresh_contexts,
             "segments.move": self.move_segment,
+            "reminders.list": self.list_reminders,
+            "reminders.overdue": self.overdue_reminders,
+            "reminders.create": self.create_reminder,
+            "reminders.update": self.update_reminder,
+            "reminders.complete": self.complete_reminder,
+            "reminders.delete": self.delete_reminder,
+            "reminders.import": self.import_reminders,
+            "reminders.suggestions": self.list_reminder_suggestions,
+            "reminders.accept": self.accept_reminder_suggestion,
+            "reminders.dismiss": self.dismiss_reminder_suggestion,
+            "reminders.settings.get": self.get_reminder_settings,
+            "reminders.settings.set": self.set_reminder_settings,
+            "insights.list": self.list_insights,
+            "insights.refresh": self.refresh_insights,
+            "insights.feedback": self.feedback_insight,
+            "insights.dismiss": self.dismiss_insight,
+            "insights.approve_web": self.approve_web_insight,
+            "insights.save": self.save_insight,
+            "insights.settings.get": self.get_insight_settings,
+            "insights.settings.set": self.set_insight_settings,
+            "insights.stats": self.insight_stats,
         }
         self._executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="request")
         self._slots: BoundedSemaphore = BoundedSemaphore(max_pending)
@@ -485,21 +635,52 @@ class Server:
         if self.contexts is not None:
             self.contexts.start()
             self._schedule = Schedule(self.sessions, self.jobs, self.contexts.review,
-                                      lambda job: background.assist(job, self.sessions))
+                                      lambda job: self.scheduled_assistance(job))
             self._links_pending.set()
+        self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
+        if self.recording:
+            self._start_reminders()
+        if self.contexts is not None or self.recording:
             self._automatic = Thread(target=self._tick, daemon=True, name="opportunities")
             self._automatic.start()
-        self.output.event("ready", {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), **self.components()})
+
+
+    def _start_reminders(self) -> None:
+        now_mono = time_mod.monotonic()
+        self._last_due_check = now_mono
+        self._last_video_scan = now_mono
+        try:
+            self.check_due_reminders(missed=True)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            self.run_video_suggestions()
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        try:
+            for capture_id in reminder_store.unprocessed_email_capture_ids(self.sessions, now=self._now()):
+                self.queue_email_capture(capture_id)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
 
 
     def _tick(self):
         while not self._stop_automatic.wait(1):
             try:
-                self._schedule.tick()
+                if self._schedule is not None:
+                    self._schedule.tick()
                 if (self.link_search and self.watcher and self.watcher.state == "running"
                         and self._links_pending.is_set()):
                     self._links_pending.clear()
                     self._enqueue_links()
+                if self.recording:
+                    now_mono = time_mod.monotonic()
+                    if now_mono - self._last_due_check >= self._due_interval:
+                        self._last_due_check = now_mono
+                        self.check_due_reminders(missed=False)
+                    if now_mono - self._last_video_scan >= self._video_interval:
+                        self._last_video_scan = now_mono
+                        self.run_video_suggestions()
             except Exception:
                 traceback.print_exc(file=sys.stderr)
 
@@ -520,9 +701,46 @@ class Server:
             if queued.work is validate:
                 # Cancellation or failure suppresses retries for this version until restart.
                 self._attempted[file_id] = digest
+                def continue_links(future, key=file_id, version=digest):
+                    if future.cancelled() or future.exception() is not None:
+                        return
+                    result = future.result()
+                    if isinstance(result, dict) and result.get("remaining"):
+                        if self._attempted.get(key) == version:
+                            self._attempted.pop(key, None)
+                        self._links_pending.set()
+                queued.future.add_done_callback(continue_links)
             else:
                 # A newer version arrived during an older job. Retry once it releases the key.
                 queued.future.add_done_callback(lambda _: self._links_pending.set())
+
+    def browse_files(self, params, *, preview=False):
+        from backend.server.files import BrowseError, FileBrowser
+        from backend.fileTrack.main import WATCH_FOLDER
+        if self.watcher is not None:
+            with self.watcher._lock:
+                roots, files = list(self.watcher.roots), list(self.watcher.files)
+        else:
+            roots, files = load_watch_paths(self.sessions, WATCH_FOLDER)
+        try:
+            browser = FileBrowser(self.sessions, roots, files)
+            return browser.preview(params) if preview else browser.browse(params)
+        except (BrowseError, OSError, RuntimeError) as error:
+            raise RequestError("unavailable", str(error)) from error
+
+
+    def file_graph(self, params):
+        from pathlib import Path
+        with self.sessions() as db:
+            files = list(db.scalars(select(File).order_by(File.path)))
+            ids = {f.id for f in files}
+            edges = list(db.scalars(select(Link)))
+            return dict(files=[dict(id=f.id, name=Path(f.path).name, path=f.path,
+                                    status=f.index_status) for f in files],
+                        links=[dict(source=e.source_id, target=e.target_id,
+                                    explanation=e.explanation, decision=e.decision,
+                                    versions=[e.source_hash, e.target_hash])
+                               for e in edges if e.source_id in ids and e.target_id in ids])
 
     def links(self, params):
         source, target = aliased(File), aliased(File)
@@ -581,29 +799,63 @@ class Server:
             edge.decision = choice
         return {"decision": choice}
 
-    def get_settings(self, params):
+    def notes(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.server.notes import handle
+        try:
+            result = handle(self.notes_folder, self.sessions, operation, params)
+        except (OSError, ValueError) as exc:
+            raise RequestError("invalid_params", str(exc)) from exc
+        if operation == "save":
+            self._watch_notes_folder()
+        return result
+
+
+    def _watch_notes_folder(self) -> None:
+        """Notes are indexed like other files: the notes folder joins the watched locations once,
+        unless a watched folder already holds it. Without a watcher (another backend records) the
+        note is still saved."""
+        watcher = self.watcher
+        folder = self.notes_folder.resolve()
+        if watcher is None or not folder.is_dir():
+            return
+        with self._ignore_lock:
+            with watcher._lock:
+                roots, files = list(watcher.roots), list(watcher.files)
+            if any(folder == root or folder.is_relative_to(root) for root in roots):
+                return
+            roots.append(folder)
+            save_watch_paths(self.sessions, roots, files)
+            watcher.update_targets(roots, files)
+
+
+    # --- preferences and the generation model (from Hakan's branch, 4c28e74) ---
+
+    def get_settings(self, params: dict[str, Any]) -> dict[str, Any]:
         from backend.server import settings
         return dict(settings=settings.preferences(), initialized="preferences" in settings.read())
 
-    def update_settings(self, params):
+
+    def update_settings(self, params: dict[str, Any]) -> dict[str, Any]:
         from backend.server import settings
         try:
             return dict(settings=settings.update(params))
         except (ValueError, OSError) as exc:
             raise RequestError("invalid_params", str(exc)) from exc
 
-    def list_models(self, params):
-        from backend.AI import provider, ollama
+
+    def list_models(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.AI import ollama, provider
         try:
-            models = ollama.get_models()
-            error = None
+            models, error = ollama.get_models(), None
         except (RuntimeError, ValueError) as exc:
             models, error = [], str(exc)
         return dict(selection=provider.get(), models=models, ollamaError=error)
 
-    def select_model(self, params):
-        from backend.AI import provider, ollama
+
+    def select_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.AI import ollama, provider
         choice, name = params.get("provider"), params.get("model", "")
+        previous = provider.get()
         if choice == "builtin":
             value = dict(provider=choice, model="")
         elif choice == "ollama" and isinstance(name, str) and any(
@@ -612,68 +864,10 @@ class Server:
         else:
             raise RequestError("invalid_params", "Select an installed local text-generation model")
         provider.save(value)
+        if previous["provider"] == "ollama" and previous["model"] and previous["model"] != value["model"]:
+            ollama.unload(previous["model"])  # back to the built-in model, or another one: free its memory
         return value
 
-    def notes(self, operation, params):
-        from backend.server.notes import handle
-        try:
-            from backend.database.main import RuntimeState
-            # Pin the existing location rather than moving user files.
-            with self.sessions.begin() as db:
-                setting = db.get(RuntimeState, "notes:directory")
-                if setting is None:
-                    folder = getattr(self.watcher, "folder", None) or WATCH_FOLDER
-                    setting = RuntimeState(key="notes:directory", value=str(Path(folder).expanduser().resolve()))
-                    db.add(setting)
-                folder = Path(setting.value)
-            return handle(folder, self.sessions, operation, params)
-        except (OSError, ValueError) as exc:
-            raise RequestError("invalid_params", str(exc)) from exc
-
-    def save_recap(self, params):
-        """Only an explicit desktop request may publish a draft into the watched root."""
-        root = self._require_watcher().folder.resolve()
-        with self.sessions() as db:
-            draft = db.get(Recap, self._id_param(params, "id"))
-            if draft is None:
-                raise RequestError("invalid_params", "Unknown recap")
-            name = f"recap-{draft.id}-{draft.fingerprint[:12]}.md"
-            if Path(name).name != name:
-                raise RequestError("invalid_params", "Invalid recap identifier")
-            lines = ["# Core recap", "", "AI-generated draft · " + local_time(draft.created_at),
-                     "", draft.text, "", "## Source activities", ""]
-            for source in draft.sources:
-                refs = ", ".join(f"{table} #{key}" for table, key in source["refs"])
-                lines.append(f"- {source['text']} ({refs})")
-        folder = root / "generated"
-        if folder.is_symlink():
-            raise RequestError("invalid_params", "The generated directory cannot be a symbolic link")
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / name
-        data = ("\n".join(lines) + "\n").encode()
-        # Publish a complete file atomically. A user's edits always take precedence.
-        with tempfile.NamedTemporaryFile(dir=folder) as temp:
-            temp.write(data)
-            temp.flush()
-            try:
-                os.link(temp.name, path)
-            except FileExistsError:
-                if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
-                    raise RequestError("invalid_params", "A different file already exists. Your edits were preserved.")
-        return {"path": str(path)}
-
-    def assistance(self, params):
-        with self.sessions() as db:
-            return dict(enabled=background.enabled(db), drafts=[
-                dict(id=r.id, createdAt=local_time(r.created_at), text=r.text, sources=r.sources)
-                for r in db.scalars(select(Recap).order_by(Recap.id.desc()).limit(10))])
-
-    def set_assistance(self, params):
-        if type(params.get("enabled")) is not bool:
-            raise RequestError("invalid_params", "Provide enabled as a boolean")
-        with self.sessions.begin() as db:
-            db.merge(RuntimeState(key="recaps", value=params["enabled"]))
-        return self.assistance({})
 
     def tool_request(self, params, job):
         question = params.get("query")
@@ -767,8 +961,13 @@ class Server:
         if self._closed or not self._slots.acquire(blocking=False):
             self.output.error(request_id, "busy", "too many requests are waiting; try again")
             return None
-        if method in ("ask", "tools.run", "contexts.refresh"):
-            key = "review" if method == "contexts.refresh" else f"{method}-{request_id}"
+        if method in ("ask", "tools.run", "contexts.refresh", "insights.refresh", "insights.approve_web"):
+            if method == "contexts.refresh":
+                key = "review"
+            elif method == "insights.refresh":
+                key = "insights-refresh"
+            else:
+                key = f"{method}-{request_id}"
             def work(job):
                 return handler(params, job)
             queued = self.jobs.submit(key, USER, work)
@@ -926,6 +1125,12 @@ class Server:
 
     def list_contexts(self, params: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = context_queries.list_contexts(self.sessions)
+        summaries = insights_store.summary_map(
+            self.sessions, "context", [c["id"] for c in result.get("contexts", [])],
+        )
+        for ctx in result.get("contexts", []):
+            if ctx["id"] in summaries:
+                ctx["summary"] = summaries[ctx["id"]]
         return {**result, "job": self.components()["contexts"]}
 
 
@@ -936,7 +1141,14 @@ class Server:
         context_id: int | None = None if unassigned else self._id_param(params, "contextId")
         limit: int = count_param(params, "limit", 50, MAX_LIMIT)
         try:
-            return {"segments": context_queries.list_segments(self.sessions, context_id, limit)}
+            segments = context_queries.list_segments(self.sessions, context_id, limit)
+            summaries = insights_store.summary_map(
+                self.sessions, "segment", [s["id"] for s in segments],
+            )
+            for seg in segments:
+                if seg["id"] in summaries:
+                    seg["summary"] = summaries[seg["id"]]
+            return {"segments": segments}
         except context_queries.EditError as error:
             raise RequestError("invalid_params", str(error)) from error
 
@@ -970,6 +1182,258 @@ class Server:
     def on_contexts_updated(self, result: dict[str, Any]) -> None:
         self.output.event("contexts.updated", result)
 
+    def scheduled_assistance(self, job):
+        job.check("Checking scheduled assistance")
+        return {"queued": self.queue_insights_auto() is not None}
+
+    # --- proactive 'For you' insights (backend/insights) ---
+
+    def _run_insight_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except insights_store.InsightValidationError as error:
+            raise RequestError("invalid_params", str(error)) from error
+
+    def _insights_title_cache(self) -> insights_signals.TitleEmbeddingCache:
+        if self._title_cache is None:
+            encode = self.contexts.encode if self.contexts is not None else self._embedder()
+            self._title_cache = insights_signals.TitleEmbeddingCache(encode)
+        return self._title_cache
+
+    def _insights_search_fn(self) -> Callable[[str, int], list[Any]] | None:
+        if self.search_engine is None:
+            return None
+
+        def retrieve(query: str, count: int) -> list[Any]:
+            with self._search_lock:
+                return self.search_engine.search(query, count, "chunks")
+
+        return retrieve
+
+    def _insights_allow_optional(self) -> bool:
+        try:
+            return bool(self.jobs.resources().get("optionalAllowed", False))
+        except Exception:
+            return False
+
+    def list_insights(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._run_insight_call(insights_store.list_insights, self.sessions, params)
+
+    def feedback_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.set_feedback, self.sessions, params, now=self._now())
+        self.output.event("insights.updated", {"action": "feedback", "id": result["insight"]["id"]})
+        return result
+
+    def dismiss_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.dismiss_insight, self.sessions, params, now=self._now())
+        self.output.event("insights.updated", {"action": "dismiss", "id": result["insight"]["id"]})
+        return result
+
+    def save_insight(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(
+            insights_store.save_insight_as_note, self.sessions, self.notes_folder, params, now=self._now(),
+        )
+        self._watch_notes_folder()
+        self.output.event("insights.updated", {"action": "save", "id": result["insight"]["id"]})
+        return result
+
+    def get_insight_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        return insights_store.get_settings(self.sessions)
+
+    def set_insight_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_insight_call(insights_store.set_settings, self.sessions, params)
+        self.output.event("insights.updated", {"action": "settings"})
+        return result
+
+    def insight_stats(self, params: dict[str, Any]) -> dict[str, Any]:
+        return insights_store.get_stats(self.sessions)
+
+    def refresh_insights(self, params: dict[str, Any], job: Any) -> dict[str, Any]:
+        context_id = self._id_param(params, "contextId", required=False)
+        generate = self._insights_generate or tools.structured
+        web_provider_fn = self._insights_web_provider or insights_store.configured_web_provider
+        embeddings = getattr(self.search_engine, "embeddings", None)
+        result = self._run_insight_call(
+            insights_plan.refresh_current_context,
+            self.sessions,
+            context_id=context_id,
+            now=self._now(),
+            generate=generate,
+            embeddings=embeddings,
+            title_cache=self._insights_title_cache(),
+            search_engine=self.search_engine,
+            search_fn=self._insights_search_fn(),
+            web_provider_fn=web_provider_fn,
+            job=job,
+        )
+        if result.get("insight"):
+            self.output.event("insights.updated", {"action": "refresh", "id": result["insight"]["id"]})
+        return result
+
+    def approve_web_insight(self, params: dict[str, Any], job: Any) -> dict[str, Any]:
+        insight_id = self._id_param(params, "id")
+        generate = self._insights_generate or tools.structured
+        web_fn = self._insights_web or tools.web_search
+        result = self._run_insight_call(
+            insights_plan.approve_web_insight,
+            self.sessions,
+            insight_id,
+            now=self._now(),
+            web_fn=web_fn,
+            generate=generate,
+            job=job,
+        )
+        self.output.event("insights.updated", {"action": "approve_web", "id": result["insight"]["id"]})
+        return result
+
+    def queue_insights_auto(self) -> Any:
+        if not self.recording or self._closed:
+            return None
+        if not insights_store.get_settings(self.sessions)["auto"]:
+            return None
+        generate = self._insights_generate or tools.structured
+        web_provider_fn = self._insights_web_provider or insights_store.configured_web_provider
+        embeddings = getattr(self.search_engine, "embeddings", None)
+
+        def work(job: Any) -> dict[str, Any]:
+            result = insights_plan.run_auto_triggers(
+                self.sessions,
+                now=self._now(),
+                generate=generate,
+                allow_optional=self._insights_allow_optional,
+                embeddings=embeddings,
+                title_cache=self._insights_title_cache(),
+                search_engine=self.search_engine,
+                search_fn=self._insights_search_fn(),
+                web_provider_fn=web_provider_fn,
+                job=job,
+            )
+            for item in result.get("insights", []):
+                self.output.event("insights.updated", {"action": "auto", "id": item["id"]})
+            return result
+
+        return self.jobs.submit("insights-auto", ASSIST, work)
+
+
+    # --- reminders and suggestions (backend/server/reminders.py) ---
+
+    def _run_reminder_call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except reminder_store.ReminderValidationError as error:
+            raise RequestError("invalid_params", str(error)) from error
+
+    def list_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        return self._run_reminder_call(reminder_store.list_reminders, self.sessions, params)
+
+    def overdue_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.overdue_reminders(self.sessions, now=self._now())
+
+    def create_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.create_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "create", "id": result["reminder"]["id"]})
+        return result
+
+    def update_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.update_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "update", "id": result["reminder"]["id"]})
+        return result
+
+    def complete_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.complete_reminder, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "complete", "id": result["reminder"]["id"]})
+        return result
+
+    def delete_reminder(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.delete_reminder, self.sessions, params)
+        self.output.event("reminders.updated", {"action": "delete", "id": result["id"]})
+        return result
+
+    def import_reminders(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.import_reminders, self.sessions, params, now=self._now())
+        if result["imported"] > 0:
+            self.output.event("reminders.updated", {"action": "import", "imported": result["imported"]})
+        return result
+
+    def list_reminder_suggestions(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.list_suggestions(self.sessions)
+
+    def accept_reminder_suggestion(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.accept_suggestion, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "accept", "id": result["reminder"]["id"]})
+        return result
+
+    def dismiss_reminder_suggestion(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.dismiss_suggestion, self.sessions, params, now=self._now())
+        self.output.event("reminders.updated", {"action": "dismiss", "id": result["suggestion"]["id"]})
+        return result
+
+    def get_reminder_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        return reminder_store.get_settings(self.sessions)
+
+    def set_reminder_settings(self, params: dict[str, Any]) -> dict[str, Any]:
+        result = self._run_reminder_call(reminder_store.set_settings, self.sessions, params)
+        self.output.event("reminders.updated", {"action": "settings"})
+        if self.recording:
+            if params.get("fromVideos") is True:
+                try:
+                    self.run_video_suggestions()
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+            if params.get("fromEmail") is True:
+                try:
+                    for capture_id in reminder_store.unprocessed_email_capture_ids(self.sessions, now=self._now()):
+                        self.queue_email_capture(capture_id)
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+        return result
+
+    def check_due_reminders(self, *, missed: bool = False) -> list[dict[str, Any]]:
+        due = reminder_store.check_due_reminders(self.sessions, now=self._now())
+        if due:
+            self.output.event("reminders.due", {"reminders": due, "missed": missed})
+        return due
+
+    def run_video_suggestions(self) -> int:
+        created = reminder_store.generate_video_suggestions(self.sessions, now=self._now())
+        if created > 0:
+            self.output.event("reminders.updated", {"action": "video_suggestions", "created": created})
+        return created
+
+    def process_capture_reminders(self, capture_id: str) -> None:
+        if not self.recording or self._closed:
+            return
+        cal = reminder_store.process_calendar_capture(self.sessions, capture_id, now=self._now())
+        if cal["created"] > 0:
+            self.output.event("reminders.updated", {
+                "action": "calendar_suggestions", "created": cal["created"],
+            })
+        course = reminder_store.process_course_capture(self.sessions, capture_id, now=self._now())
+        if course["created"] > 0 or course["dismissed"] > 0:
+            self.output.event("reminders.updated", {
+                "action": "course_suggestions", "created": course["created"], "dismissed": course["dismissed"],
+            })
+        self.queue_email_capture(capture_id)
+
+    def queue_email_capture(self, capture_id: str) -> Any:
+        if not self.recording or self._closed:
+            return None
+        if not reminder_store.is_email_capture(self.sessions, capture_id):
+            return None
+        generate = self._email_generate or tools.structured
+
+        def work(job: Any, cid: str = capture_id) -> dict[str, Any]:
+            result = reminder_store.extract_email_suggestions(
+                job, self.sessions, cid, generate=generate, now=self._now(),
+            )
+            if result.get("created", 0) > 0:
+                self.output.event("reminders.updated", {
+                    "action": "email_suggestions", "created": result["created"],
+                })
+            return result
+
+        return self.jobs.submit(f"reminder-email-{capture_id}", LINK, work)
+
 
     def recent_activity(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         return recent_spans(self.sessions, count_param(params, "limit", 20, MAX_LIMIT))
@@ -995,22 +1459,20 @@ class Server:
             rows = database.scalars(select(BrowserResource).order_by(
                 BrowserResource.updated_at.desc(), BrowserResource.id.desc()).limit(limit))
             rows = list(rows)
-            from backend.database.main import Evidence, Description, BrowserCaptureRecord
-            keywords = {}
-            for resource_id, capture_id in database.execute(select(
-                    BrowserCaptureRecord.resource_id, BrowserCaptureRecord.id).where(
-                        BrowserCaptureRecord.resource_id.in_([row.id for row in rows])).order_by(BrowserCaptureRecord.occurred_at)):
-                keywords.setdefault(resource_id, {})[capture_id] = None
-            descriptions = {}
-            for refs, text in database.execute(select(Evidence.refs, Description.text).join(
-                    Description, Evidence.description == Description.key).where(Evidence.segment_id.in_(
-                        select(BrowserCaptureRecord.segment_id).where(BrowserCaptureRecord.resource_id.in_([row.id for row in rows]))))):
-                if "\nKeywords: " in text:
-                    for table, key in refs:
-                        if table == "browser_captures":
-                            descriptions[key] = text.split("\nKeywords: ", 1)[1]
-            latest = {resource: next((descriptions[key] for key in reversed(captures) if key in descriptions), "")
-                      for resource, captures in keywords.items()}
+            from backend.context.items import Rows, build_items
+            from backend.context.keywords import enrich
+            from backend.database.main import BrowserCaptureRecord
+            latest = {}
+            for row in rows:
+                capture = database.scalar(select(BrowserCaptureRecord).where(
+                    BrowserCaptureRecord.resource_id == row.id).order_by(BrowserCaptureRecord.occurred_at.desc()).limit(1))
+                if capture:
+                    records = Rows(captures=[dict(id=capture.id, occurred_at=capture.occurred_at,
+                        adapter=row.adapter, type=row.type, title=row.title, data=capture.data)])
+                    built = build_items(records)
+                    enrich(database, built.items, records, persist=False)
+                    latest[row.id] = next((item.text.split("\nKeywords: ", 1)[1]
+                        for item in built.items if "\nKeywords: " in item.text), "")
             return [{
                 "keywords": latest.get(row.id, ""),
                 "resourceId": row.id, "schemaVersion": row.schema_version, "id": row.event_id,
@@ -1033,7 +1495,9 @@ class Server:
         if status is not None and not isinstance(status, str):
             raise RequestError("invalid_params", "status must be a string, e.g. \"indexed\"")
 
-        query = select(File) if status is None else select(File).where(File.index_status == status)
+        # "pending" covers the file being processed right now as well.
+        statuses: tuple[str, ...] = ("pending", "processing") if status == "pending" else (status,)
+        query = select(File) if status is None else select(File).where(File.index_status.in_(statuses))
         with self.sessions() as database:
             total: int = database.scalar(select(func.count()).select_from(query.subquery())) or 0
             files: list[File] = list(database.scalars(
@@ -1056,50 +1520,164 @@ class Server:
         return self.watcher
 
 
-    def _ignore_payload(self, folder: Path, content: str, exists: bool) -> dict[str, Any]:
-        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME
-        from backend.fileTrack.pipeline import EXCLUDED_NAMES
-
-        gitignore: Path = folder / GITIGNORE_NAME
-        return {
-            "folder": str(folder),
-            "path": str(folder / COREIGNORE_NAME),
-            "exists": exists,
-            "content": content,
-            "gitignore": {"path": str(gitignore), "exists": gitignore.is_file() and not gitignore.is_symlink()},
-            "defaults": sorted(EXCLUDED_NAMES),
-        }
-
-
-    def get_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Read the watched folder's optional `.coreignore` file and default exclusions."""
-        from backend.fileTrack.ignore import COREIGNORE_NAME
-
-        folder: Path = self._require_watcher().folder
-        coreignore: Path = folder / COREIGNORE_NAME
-        if coreignore.is_dir() or coreignore.is_symlink():
-            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
-        exists: bool = coreignore.is_file()
-        content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
-        return self._ignore_payload(folder, content, exists)
+    def _resolve_ignore_root(self, params: dict[str, Any]) -> Path:
+        watcher: Watcher = self._require_watcher()
+        raw_root: Any = params.get("root")
+        with watcher._lock:
+            roots = list(watcher.roots)
+        if raw_root is not None:
+            if not isinstance(raw_root, str) or not raw_root.strip():
+                raise RequestError("invalid_params", "root must be a watched folder path")
+            resolved = Path(raw_root).expanduser().resolve()
+            if resolved not in roots:
+                raise RequestError("invalid_params", f"Folder is not watched: {resolved}")
+            return resolved
+        if not roots:
+            raise RequestError("invalid_params", "No watched folder configured")
+        return roots[0]
 
 
-    def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        with self._ignore_lock:
-            if "previous" in params and self.get_ignore({})["content"] != params["previous"]:
-                raise RequestError("invalid_params", "Ignore rules changed on disk. Copy your edits and reload the rules.")
-            return self._save_ignore(params)
+    def _watch_list_payload(self, watcher: Watcher) -> dict[str, Any]:
+        with watcher._lock:
+            roots = list(watcher.roots)
+            files = list(watcher.files)
+        return {**self._locations_payload(roots, files, watcher.handler.pipeline.ignores), "readOnly": False}
 
-    def _save_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
-        from backend.fileTrack.ignore import COREIGNORE_NAME
+
+    def _locations_payload(self, roots: list[Path], files: list[Path], ignores: dict[Path, Any]) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
+
+        with self.sessions() as database:
+            tracked_rows = list(database.execute(select(File.path, File.index_status)))
+        status_by_path: dict[str, str] = {path: st for path, st in tracked_rows}
+
+        root_entries: list[dict[str, Any]] = []
+        for root in roots:
+            prefix = str(root) + os.sep
+            indexed_count = sum(1 for path, st in tracked_rows if path.startswith(prefix) and st == "indexed")
+            exists = root.is_dir()
+            coreignore = root / COREIGNORE_NAME
+            has_coreignore = coreignore.is_file() and not coreignore.is_symlink()
+            rule_count = (
+                len(parse_coreignore_entries(coreignore.read_text(encoding="utf-8", errors="replace")))
+                if has_coreignore else 0
+            )
+            gitignore = root / GITIGNORE_NAME
+            has_local_gitignore = gitignore.is_file() and not gitignore.is_symlink()
+            matcher = ignores.get(root) or IgnoreMatcher(root)
+            inherited = matcher.inherited_gitignore()
+            root_entries.append({
+                "path": str(root),
+                "name": root.name or str(root),
+                "kind": "dir",
+                "exists": exists,
+                "indexedCount": indexed_count,
+                "hasGitignore": has_local_gitignore or inherited is not None,
+                "gitignoreInheritedFrom": str(inherited) if (not has_local_gitignore and inherited is not None) else None,
+                "hasCoreignore": has_coreignore,
+                "coreignoreRuleCount": rule_count,
+            })
+
+        file_entries: list[dict[str, Any]] = []
+        for file_path in files:
+            key = str(file_path)
+            file_entries.append({
+                "path": key,
+                "name": file_path.name,
+                "kind": "file",
+                "exists": file_path.is_file(),
+                "status": status_by_path.get(key),
+            })
+
+        return {"roots": root_entries, "files": file_entries}
+
+
+    def list_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.watcher is None:
+            # Another backend records (or watching is off): show what is saved, without changing it.
+            from backend.fileTrack.main import WATCH_FOLDER
+
+            roots, files = load_watch_paths(self.sessions, WATCH_FOLDER)
+            return {**self._locations_payload(roots, files, {}), "readOnly": True,
+                    "reason": self.recording_elsewhere or "file watching is off (--no-watch)"}
+        return self._watch_list_payload(self.watcher)
+
+
+    def add_watch_paths(self, params: dict[str, Any]) -> dict[str, Any]:
+        from backend.fileTrack.pipeline import is_valid_document_name
+        from backend.parser import SUPPORTED_SUFFIXES
 
         watcher: Watcher = self._require_watcher()
-        content: Any = params.get("content")
-        if not isinstance(content, str) or len(content) > MAX_IGNORE_BYTES:
-            raise RequestError("invalid_params", f"content must be a string up to {MAX_IGNORE_BYTES} characters")
+        raw_paths: Any = params.get("paths")
+        if raw_paths is None and "path" in params:
+            raw_paths = [params["path"]]
+        if not isinstance(raw_paths, list) or not raw_paths or not all(isinstance(p, str) and p.strip() for p in raw_paths):
+            raise RequestError("invalid_params", "Provide a non-empty list of file or folder paths")
 
-        folder: Path = watcher.folder
+        with self._ignore_lock:
+            with watcher._lock:
+                roots = list(watcher.roots)
+                files = list(watcher.files)
+
+            added: list[dict[str, str]] = []
+            for raw in raw_paths:
+                candidate = Path(raw.strip()).expanduser()
+                if not candidate.exists():
+                    raise RequestError("invalid_params", f"Path does not exist: {raw}")
+                resolved = candidate.resolve()
+                if resolved.is_dir():
+                    problem = watch_root_problem(resolved)
+                    if problem:
+                        raise RequestError("invalid_params", problem)
+                    if resolved not in roots:
+                        roots.append(resolved)
+                        added.append({"path": str(resolved), "kind": "dir"})
+                elif resolved.is_file():
+                    if resolved.name.startswith(".") or not is_valid_document_name(resolved):
+                        supported = ", ".join(sorted(SUPPORTED_SUFFIXES))
+                        raise RequestError("invalid_params", f"Unsupported file {resolved.name}. Supported types: {supported}")
+                    if resolved not in files:
+                        files.append(resolved)
+                        added.append({"path": str(resolved), "kind": "file"})
+                else:
+                    raise RequestError("invalid_params", f"Path must be a file or folder: {raw}")
+
+            save_watch_paths(self.sessions, roots, files)
+            removed, queued = watcher.update_targets(roots, files)
+            return {
+                **self._watch_list_payload(watcher),
+                "added": added,
+                "removedFiles": sum(1 for item in removed if item.get("status") == "deleted"),
+                "queued": len(queued),
+            }
+
+
+    def remove_watch_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        watcher: Watcher = self._require_watcher()
+        raw: Any = params.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        target = Path(raw.strip()).expanduser().resolve()
+
+        with self._ignore_lock:
+            with watcher._lock:
+                roots = [r for r in watcher.roots if r != target]
+                files = [f for f in watcher.files if f != target]
+                unchanged = len(roots) == len(watcher.roots) and len(files) == len(watcher.files)
+            if unchanged:
+                raise RequestError("invalid_params", f"Path is not currently watched: {target}")
+            save_watch_paths(self.sessions, roots, files)
+            removed, queued = watcher.update_targets(roots, files)
+            return {
+                **self._watch_list_payload(watcher),
+                "removedFiles": sum(1 for item in removed if item.get("status") == "deleted"),
+                "queued": len(queued),
+            }
+
+
+    def _write_coreignore(self, folder: Path, content: str) -> tuple[str, bool]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
         folder.mkdir(parents=True, exist_ok=True)
         coreignore: Path = folder / COREIGNORE_NAME
         if coreignore.is_dir() or coreignore.is_symlink():
@@ -1109,24 +1687,218 @@ class Server:
         if normalized == "":
             if coreignore.is_file():
                 coreignore.unlink()
-            saved: str = ""
-        else:
-            saved = normalized if normalized.endswith("\n") else normalized + "\n"
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
-                stream.write(saved)
-            try:
-                os.replace(stream.name, coreignore)
-            finally:
-                Path(stream.name).unlink(missing_ok=True)
+            return "", False
+        saved = normalized if normalized.endswith("\n") else normalized + "\n"
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
+            stream.write(saved)
+        try:
+            os.replace(stream.name, coreignore)
+        finally:
+            Path(stream.name).unlink(missing_ok=True)
+        return saved, coreignore.is_file()
 
-        watcher.handler.pipeline.set_watch_root(folder)
+
+    def _read_coreignore(self, folder: Path) -> tuple[str, bool]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME
+
+        coreignore: Path = folder / COREIGNORE_NAME
+        if coreignore.is_dir() or coreignore.is_symlink():
+            raise RequestError("invalid_params", f"{COREIGNORE_NAME} must be a regular file")
+        exists: bool = coreignore.is_file()
+        content: str = coreignore.read_text(encoding="utf-8", errors="replace") if exists else ""
+        return content, exists
+
+
+    def _ignore_payload(self, folder: Path, content: str, exists: bool) -> dict[str, Any]:
+        from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IgnoreMatcher, parse_coreignore_entries
+        from backend.fileTrack.pipeline import EXCLUDED_NAMES
+
+        gitignore: Path = folder / GITIGNORE_NAME
+        has_local_gitignore = gitignore.is_file() and not gitignore.is_symlink()
+        matcher = (self.watcher.handler.pipeline.ignores.get(folder) if self.watcher else None) or IgnoreMatcher(folder)
+        inherited = matcher.inherited_gitignore()
+        return {
+            "folder": str(folder),
+            "path": str(folder / COREIGNORE_NAME),
+            "exists": exists,
+            "content": content,
+            "rules": parse_coreignore_entries(content),
+            "gitignore": {
+                "path": str(gitignore if has_local_gitignore or inherited is None else inherited),
+                "exists": has_local_gitignore or inherited is not None,
+                "inheritedFrom": str(inherited) if (not has_local_gitignore and inherited is not None) else None,
+            },
+            "defaults": sorted(EXCLUDED_NAMES),
+        }
+
+
+    def get_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Read a watched folder's optional `.coreignore` file and default exclusions."""
+        folder: Path = self._resolve_ignore_root(params)
+        content, exists = self._read_coreignore(folder)
+        return self._ignore_payload(folder, content, exists)
+
+
+    def set_ignore(self, params: dict[str, Any]) -> dict[str, Any]:
+        with self._ignore_lock:
+            folder: Path = self._resolve_ignore_root(params)
+            if "previous" in params and self._read_coreignore(folder)[0] != params["previous"]:
+                raise RequestError("invalid_params", "Ignore rules changed on disk. Copy your edits and reload the rules.")
+            return self._save_ignore(folder, params)
+
+
+    def _save_ignore(self, folder: Path, params: dict[str, Any]) -> dict[str, Any]:
+        """Save `.coreignore` in the watched folder and reconcile indexed files right away."""
+        watcher: Watcher = self._require_watcher()
+        content: Any = params.get("content")
+        if not isinstance(content, str) or len(content) > MAX_IGNORE_BYTES:
+            raise RequestError("invalid_params", f"content must be a string up to {MAX_IGNORE_BYTES} characters")
+
+        saved, exists = self._write_coreignore(folder, content)
+        if not watcher.handler.pipeline.is_scoped:
+            watcher.handler.pipeline.set_watch_targets(watcher.roots, watcher.files)
         removed, queued = watcher.handler.reconcile(folder, queue_new=True)
         removed_count: int = sum(1 for item in removed if item.get("status") == "deleted")
         return {
-            **self._ignore_payload(folder, saved, coreignore.is_file()),
+            **self._ignore_payload(folder, saved, exists),
             "removed": removed_count,
             "queued": len(queued),
         }
+
+
+    def add_ignore_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Exclude a file or folder inside a watched root via `.coreignore` and drop it from the index."""
+        from backend.fileTrack.ignore import IgnoreMatcher, is_exact_rule_for, to_ignore_pattern
+
+        watcher: Watcher = self._require_watcher()
+        raw_path: Any = params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        kind: Any = params.get("kind")
+        if kind is not None and kind not in ("file", "dir"):
+            raise RequestError("invalid_params", "kind must be \"file\" or \"dir\"")
+
+        target = Path(raw_path.strip()).expanduser().resolve()
+        with self._ignore_lock:
+            root = self._resolve_ignore_root(params) if params.get("root") is not None else watcher.handler.pipeline.root_for(target)
+            if root is None or target == root or not target.is_relative_to(root):
+                raise RequestError("invalid_params", "Path is not inside any watched folder")
+            is_dir = (kind == "dir") if kind is not None else target.is_dir()
+            rel = target.relative_to(root).as_posix()
+
+            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            content, _ = self._read_coreignore(root)
+            lines = content.splitlines()
+            # Drop an earlier explicit `!/rel` override first so `.gitignore` or wildcards take back over cleanly.
+            filtered = [
+                line for line in lines
+                if not is_exact_rule_for(line, rel, is_dir=is_dir, negated=True, case_sensitive=matcher.case_sensitive)
+            ]
+            if len(filtered) != len(lines):
+                content, _ = self._write_coreignore(root, "\n".join(filtered))
+                matcher.clear()
+
+            if not matcher.is_ignored(target, is_dir=is_dir):
+                pattern = to_ignore_pattern(rel, is_dir=is_dir)
+                if not any(
+                    is_exact_rule_for(line, rel, is_dir=is_dir, negated=False, case_sensitive=matcher.case_sensitive)
+                    for line in filtered
+                ):
+                    filtered.append(pattern)
+                content, _ = self._write_coreignore(root, "\n".join(filtered))
+                matcher.clear()
+
+            saved, exists = self._read_coreignore(root)
+            removed, queued = watcher.handler.reconcile(root, queue_new=True)
+            removed_count = sum(1 for item in removed if item.get("status") == "deleted")
+            return {
+                "path": str(target),
+                "root": str(root),
+                "removed": removed_count,
+                "queued": len(queued),
+                "ignore": self._ignore_payload(root, saved, exists),
+            }
+
+
+    def unignore_path(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Re-include an ignored file or folder and queue it for indexing."""
+        from backend.fileTrack.ignore import IgnoreMatcher, is_exact_rule_for, to_ignore_pattern
+
+        watcher: Watcher = self._require_watcher()
+        raw_path: Any = params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise RequestError("invalid_params", "path must be a non-empty string")
+        kind: Any = params.get("kind")
+        if kind is not None and kind not in ("file", "dir"):
+            raise RequestError("invalid_params", "kind must be \"file\" or \"dir\"")
+
+        target = Path(raw_path.strip()).expanduser().resolve()
+        with self._ignore_lock:
+            root = self._resolve_ignore_root(params) if params.get("root") is not None else watcher.handler.pipeline.root_for(target)
+            if root is None or target == root or not target.is_relative_to(root):
+                raise RequestError("invalid_params", "Path is not inside any watched folder")
+            is_dir = (kind == "dir") if kind is not None else target.is_dir()
+
+            matcher = watcher.handler.pipeline.ignores.get(root) or IgnoreMatcher(root)
+            matcher.clear()
+            action = "already_tracked"
+
+            for _ in range(4):
+                match = matcher.explain_ignored(target, is_dir=is_dir)
+                if match is None:
+                    break
+                effective = match.matched_path
+                effective_is_dir = match.is_dir_match
+                if match.source_kind == "coreignore" and match.source_file.parent.is_relative_to(root):
+                    rel_to_source = effective.relative_to(match.source_file.parent).as_posix()
+                    if is_exact_rule_for(
+                        match.pattern, rel_to_source, is_dir=effective_is_dir,
+                        negated=False, case_sensitive=matcher.case_sensitive,
+                    ):
+                        existing_text, _ = self._read_coreignore(match.source_file.parent)
+                        lines = existing_text.splitlines()
+                        if 1 <= match.line_number <= len(lines):
+                            del lines[match.line_number - 1]
+                            self._write_coreignore(match.source_file.parent, "\n".join(lines))
+                            matcher.clear()
+                            action = "removed_rule"
+                            continue
+
+                dest_dir = match.source_file.parent if match.source_file.parent.is_relative_to(root) else root
+                rel_to_dest = effective.relative_to(dest_dir).as_posix()
+                negation = "!" + to_ignore_pattern(rel_to_dest, is_dir=effective_is_dir)
+                existing_text, _ = self._read_coreignore(dest_dir)
+                lines = existing_text.splitlines()
+                if negation not in lines:
+                    lines.append(negation)
+                    self._write_coreignore(dest_dir, "\n".join(lines))
+                    matcher.clear()
+                    action = "added_negation"
+                else:
+                    break
+
+            saved, exists = self._read_coreignore(root)
+            removed, queued = watcher.handler.reconcile(root, queue_new=True)
+            removed_count = sum(1 for item in removed if item.get("status") == "deleted")
+            return {
+                "path": str(target),
+                "root": str(root),
+                "action": action,
+                "removed": removed_count,
+                "queued": len(queued),
+                "ignore": self._ignore_payload(root, saved, exists),
+            }
+
+
+    def list_ignored_files(self, params: dict[str, Any]) -> dict[str, Any]:
+        """List supported files and folders currently excluded by `.coreignore` or `.gitignore`."""
+        watcher: Watcher = self._require_watcher()
+        limit: int = count_param(params, "limit", 500, MAX_FILES)
+        raw_root: Any = params.get("root")
+        root: Path | None = self._resolve_ignore_root(params) if raw_root is not None else None
+        watcher.handler.pipeline.clear_ignore_caches()
+        items, truncated = watcher.handler.pipeline.iter_ignored_entries(root, limit=limit)
+        return {"items": items, "total": len(items), "truncated": truncated}
 
 
     def pause_tracking(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1157,10 +1929,20 @@ class Server:
         if self.contexts:
             self.contexts.trigger()
         self.output.event("browser.capture", {key: result.get(key) for key in ("resourceId", "updated")})
+        capture_id = result.get("id")
+        if self.recording and not result.get("duplicate") and isinstance(capture_id, str) and capture_id:
+            try:
+                self.process_capture_reminders(capture_id)
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
 
 
     def on_file_result(self, info: dict[str, Any]) -> None:
         try:
+            if info.get("status") == "queued":
+                # Files waiting to be indexed (one event per batch, not per file).
+                self.output.event("file.queued", {"count": info.get("count", 0)})
+                return
             if info.get("status") == "indexed":
                 self._links_pending.set()
             event: dict[str, Any] | None = record_file_event(self.sessions, info)
@@ -1214,7 +1996,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Python backend for the desktop app: JSON lines on stdin/stdout.")
     parser.add_argument("--database", type=Path, default=DATABASE_PATH)
     parser.add_argument("--index-dir", type=Path, default=INDEX_DIR)
-    parser.add_argument("--watch", type=Path, default=WATCH_FOLDER, help="folder the file watcher indexes")
+    parser.add_argument("--watch", type=Path, default=None, help="override watched folder (otherwise saved watch paths or default)")
     parser.add_argument("--no-watch", action="store_true", help="do not start the file watcher")
     parser.add_argument("--no-tracking", action="store_true", help="do not start activity tracking (windows and media)")
     parser.add_argument("--no-media", action="store_true", help="track windows but not what Spotify or Music plays")
@@ -1254,12 +2036,18 @@ def main() -> None:
 
             server.receiver = Receiver(args.browser_port or PORT, sessions, server.on_browser_capture)
         if not args.no_watch:
-            watch_folder: Path = args.watch.resolve()
+            if args.watch is not None:
+                watch_folder: Path = args.watch.resolve()
+                watch_folder.mkdir(parents=True, exist_ok=True)
+                watch_roots, watch_files = [watch_folder], []
+            else:
+                watch_roots, watch_files = load_watch_paths(sessions, WATCH_FOLDER)
             pipeline: FilePipeline = FilePipeline(
-                EmbeddingStore(args.index_dir, model), sessions, watch_root=watch_folder,
+                EmbeddingStore(args.index_dir, model), sessions,
+                watch_roots=watch_roots, watched_files=watch_files,
             )
             server.link_search = SearchEngine(EmbeddingStore(args.index_dir, model), sessions)
-            server.watcher = Watcher(watch_folder, pipeline, server.on_file_result)
+            server.watcher = Watcher(watch_roots, pipeline, server.on_file_result, files=watch_files)
         if not args.no_tracking:
             server.tracking = Tracking(server.on_span)
             if not args.no_media:
@@ -1267,6 +2055,7 @@ def main() -> None:
         if lock is not None or (records and not elsewhere):  # the recording backend builds segments
             from backend.embedding.main import MODEL_NAME
 
+            server.recording = True
             server.contexts = ContextJob(sessions, model.encode, MODEL_NAME,
                                          ongoing=server.tracking.ongoing if server.tracking is not None else None,
                                          on_update=server.on_contexts_updated)

@@ -10,7 +10,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from backend.database.main import Context, DesktopActivity, Segment, initialize_database
-from backend.database.migrations import CONTEXT_FLOW_REVISION, REVISION, RUNTIME_REVISION
+from backend.database.migrations import (
+    CHUNK_TEXTS_REVISION, CONTEXT_FLOW_REVISION, FILES_OUT_REVISION, FULLTEXT_REVISION,
+    INSIGHTS_REVISION, REMINDERS_REVISION, REMINDERS_SOURCES_REVISION, REVISION, RUNTIME_REVISION,
+)
 
 # The three tables as source_history_v2 created them.
 OLD_TABLES = {
@@ -91,7 +94,11 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual((context.status, context.name_source), ("active", "user"))  # 'paused' is not a status
         with self.engine.connect() as db:
             revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
-            self.assertEqual(revisions, {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION})
+            self.assertEqual(
+                revisions,
+                {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION, REMINDERS_REVISION, INSIGHTS_REVISION,
+                 FULLTEXT_REVISION, FILES_OUT_REVISION, CHUNK_TEXTS_REVISION, REMINDERS_SOURCES_REVISION},
+            )
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
 
@@ -178,6 +185,167 @@ class RuntimeMigrationTest(unittest.TestCase):
                 self.assertEqual(copy.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
             self.assertEqual(original.read_text(), "keep")
             engine.dispose()
+
+
+class RemindersMigrationTest(unittest.TestCase):
+    def test_v4_database_gets_reminder_tables_and_keeps_existing_rows(self) -> None:
+        from backend.database.main import File, Reminder, ReminderSuggestion
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v4.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            with sessionmaker(engine).begin() as db:
+                db.add(Context(id=1, name="Thesis"))
+                db.add(File(id=1, path="/tmp/notes.md", hash="h1", index_status="indexed"))
+            # Simulate an existing v4 database before reminders_v5 existed.
+            with engine.begin() as db:
+                db.exec_driver_sql("DROP TABLE reminder_suggestions")
+                db.exec_driver_sql("DROP TABLE reminders")
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (REMINDERS_REVISION,))
+
+            initialize_database(engine)
+            initialize_database(engine)  # idempotent
+
+            with sessionmaker(engine)() as db:
+                self.assertEqual(db.get(Context, 1).name, "Thesis")
+                self.assertEqual(db.get(File, 1).path, "/tmp/notes.md")
+                self.assertEqual(list(db.scalars(select(Reminder))), [])
+                self.assertEqual(list(db.scalars(select(ReminderSuggestion))), [])
+
+            with engine.connect() as db:
+                revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
+                self.assertIn(REMINDERS_REVISION, revisions)
+                self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+            # Verify CHECK constraints are active on the migrated tables.
+            with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
+                db.add(Reminder(title="x", repeat="yearly"))
+            engine.dispose()
+
+
+class InsightsMigrationTest(unittest.TestCase):
+    def test_v5_database_gets_insights_tables_and_keeps_existing_rows(self) -> None:
+        from backend.database.main import File, Insight, Reminder, Summary
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v5.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            with sessionmaker(engine).begin() as db:
+                db.add(Context(id=1, name="Thesis"))
+                db.add(File(id=1, path="/tmp/notes.md", hash="h1", index_status="indexed"))
+                db.add(Reminder(title="Keep me"))
+            # Simulate an existing v5 database before insights_v6 existed.
+            with engine.begin() as db:
+                db.exec_driver_sql("DROP TABLE insights")
+                db.exec_driver_sql("DROP TABLE summaries")
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (INSIGHTS_REVISION,))
+
+            initialize_database(engine)
+            initialize_database(engine)  # idempotent
+
+            with sessionmaker(engine)() as db:
+                self.assertEqual(db.get(Context, 1).name, "Thesis")
+                self.assertEqual(db.get(File, 1).path, "/tmp/notes.md")
+                self.assertEqual(len(list(db.scalars(select(Reminder)))), 1)
+                self.assertEqual(list(db.scalars(select(Summary))), [])
+                self.assertEqual(list(db.scalars(select(Insight))), [])
+
+            with engine.connect() as db:
+                revisions = {r for (r,) in db.exec_driver_sql("SELECT revision FROM core_schema_version")}
+                self.assertIn(INSIGHTS_REVISION, revisions)
+                self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
+
+            with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
+                db.add(Summary(scope="invalid", ref_id=1, text="x", input_hash="h"))
+            with self.assertRaises(IntegrityError), sessionmaker(engine).begin() as db:
+                db.add(Insight(signal="returned", need="n", title="t", status="bogus", dedupe_key="k", input_hash="h"))
+            engine.dispose()
+
+
+class FilesOutOfContextsMigrationTest(unittest.TestCase):
+    def test_file_events_leave_segments_and_file_only_segments_go(self) -> None:
+        from datetime import datetime, timezone
+        from backend.database.main import FileEvent, MediaSpanRecord, Summary
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "v7.db"
+            engine = create_engine(f"sqlite:///{path}")
+            initialize_database(engine)
+            now = datetime(2026, 12, 19, 10, tzinfo=timezone.utc)
+            with sessionmaker(engine).begin() as db:
+                db.add(Context(id=1, name="Thesis"))
+                db.add_all([Segment(id=1, context_id=1, started_at=now, ended_at=now, status="closed"),
+                            Segment(id=2, context_id=1, started_at=now, ended_at=now, status="closed")])
+                db.flush()
+                db.add(DesktopActivity(platform="darwin", application="Code", window_title="main.py", type="active",
+                                       started_at=now, ended_at=now, segment_id=1, context_id=1))
+                db.add_all([FileEvent(type="indexed", path="/a.md", occurred_at=now, segment_id=1, context_id=1),
+                            FileEvent(type="deleted", path="/b.md", occurred_at=now, segment_id=2, context_id=1)])
+                db.add(MediaSpanRecord(platform="darwin", application="Music", title="Song", started_at=now, ended_at=now, segment_id=2))
+                db.add(Summary(scope="segment", ref_id=2, text="Indexed b.md", input_hash="h"))
+            # As an existing v7 database before this revision.
+            with engine.begin() as db:
+                db.exec_driver_sql("DELETE FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,))
+
+            initialize_database(engine)
+            initialize_database(engine)  # idempotent
+
+            with sessionmaker(engine)() as db:
+                events = list(db.scalars(select(FileEvent)))
+                self.assertTrue(all(e.segment_id is None and e.context_id is None for e in events))
+                self.assertEqual({e.assignment_reason for e in events}, {"noise: file event"})
+                self.assertEqual([s.id for s in db.scalars(select(Segment))], [1])  # the mixed one stays
+                self.assertIsNone(db.scalar(select(MediaSpanRecord.segment_id)))
+                self.assertEqual(list(db.scalars(select(Summary))), [])
+            self.assertEqual(len(list(Path(directory).glob("v7.db.before-files-out-*.db"))), 1)
+            engine.dispose()
+
+
+
+
+class RetiredStorageCleanupTest(unittest.TestCase):
+    def test_cleanup_backs_up_and_preserves_active_history_on_repeated_startup(self):
+        from sqlalchemy import inspect
+        from backend.database.main import RuntimeState
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "cleanup.db"
+            engine = create_engine(f"sqlite:///{path}")
+            try:
+                initialize_database(engine)
+                sessions = sessionmaker(bind=engine)
+                now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+                with sessions.begin() as db:
+                    segment = Segment(started_at=now, status="closed", title="Keep this work")
+                    db.add(segment)
+                    db.flush()
+                    key = segment.id
+                    db.add(DesktopActivity(started_at=now, type="active", segment_id=key,
+                                           window_title="Keep this observation", data={}))
+                    db.add(RuntimeState(key="recaps", value=True))
+                    db.add(RuntimeState(key="keep-setting", value={"enabled": True}))
+                    db.connection().exec_driver_sql("CREATE TABLE descriptions (key TEXT PRIMARY KEY)")
+                    db.connection().exec_driver_sql("CREATE TABLE evidence (id INTEGER PRIMARY KEY, segment_id INTEGER REFERENCES segments(id), description TEXT REFERENCES descriptions(key))")
+                    db.connection().exec_driver_sql("CREATE TABLE recaps (id INTEGER PRIMARY KEY, text TEXT)")
+                    db.connection().exec_driver_sql("INSERT INTO descriptions VALUES ('old')")
+                    db.connection().exec_driver_sql("INSERT INTO evidence VALUES (1, ?, 'old')", (key,))
+                    db.connection().exec_driver_sql("INSERT INTO recaps VALUES (1, 'old recap')")
+                for _ in range(2):
+                    initialize_database(engine)
+                self.assertFalse(set(inspect(engine).get_table_names()) & {"evidence", "descriptions", "recaps"})
+                with sessions() as db:
+                    self.assertEqual(db.get(Segment, key).title, "Keep this work")
+                    self.assertEqual(db.scalar(select(DesktopActivity)).segment_id, key)
+                    self.assertIsNone(db.get(RuntimeState, "recaps"))
+                    self.assertEqual(db.get(RuntimeState, "keep-setting").value, {"enabled": True})
+                    self.assertEqual(db.connection().exec_driver_sql("PRAGMA foreign_key_check").all(), [])
+                backups = list(Path(folder).glob("cleanup.db.before-legacy-cleanup-*.db"))
+                self.assertEqual(len(backups), 1)
+                with sqlite3.connect(backups[0]) as backup:
+                    self.assertEqual(backup.execute("SELECT text FROM recaps").fetchall(), [("old recap",)])
+                    self.assertEqual(backup.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+            finally:
+                engine.dispose()
 
 
 if __name__ == "__main__":

@@ -8,6 +8,9 @@ from backend.AI import llm
 
 
 class AITests(unittest.TestCase):
+    def setUp(self) -> None:
+        llm._model = None  # another test (test_rag's real model) may have loaded one in this process
+
     def tearDown(self) -> None:
         llm._model = None
 

@@ -70,15 +70,14 @@ class IndexingTests(unittest.TestCase):
         search = SearchEngine(self.store, self.sessions)
         job = Job("test", 2, None, 0)
         digest = hash_file(a)
-        answer = background.Validation(candidate=1, explanation="Both describe application packaging",
-                                       source_quote="Docker containers", target_quote="Docker containers")
+        answer = background.Validation(related=True)
         def changed(*args, **kwargs):
             b.write_text("Changed")
             return answer
         with patch.object(self.store, "embed_query", side_effect=AssertionError("No re-embedding")):
-            self.assertFalse(background.link(job,self.sessions,search,source,digest,changed))
+            self.assertTrue(background.link(job,self.sessions,search,source,digest,changed)["stale"])
             self.document("b.txt", "Docker containers package applications and dependencies.")
-            self.assertTrue(background.link(job,self.sessions,search,source,digest,Mock(return_value=answer)))
+            self.assertEqual(background.link(job,self.sessions,search,source,digest,Mock(return_value=answer))["saved"], 1)
         with self.sessions.begin() as db:
             edge = db.scalar(select(Link))
             self.assertEqual(edge.target_hash, hash_file(b))
@@ -391,6 +390,91 @@ class IndexingTests(unittest.TestCase):
             self.assertEqual(len(list(db.scalars(select(Link)))), 1)
         hits = SearchEngine(self.store, self.sessions).search("Docker", 1)
         self.assertEqual(hits[0].path, str(destination))
+
+    def test_keyword_rows_follow_the_chunks_and_hybrid_search_finds_exact_terms(self) -> None:
+        from backend.embedding import fulltext
+        if not fulltext.AVAILABLE:
+            self.skipTest("SQLite older than 3.43: vector search only")
+        course = self.document("rules.txt", "Course BLM3120 term project rules and grading.")
+        other = self.document("cooking.txt", "Recipes for soup, bread and a simple salad.")
+        course_id = self.pipeline.process(course)["file_id"]
+        self.pipeline.process(other)
+        with self.sessions() as db:
+            chunk_ids = set(db.scalars(select(Chunk.id).where(Chunk.file_id == course_id)))
+            self.assertTrue(chunk_ids <= fulltext.indexed_ids(db))
+            words, trigrams = fulltext.keyword_ranks(db, "BLM3120")
+        self.assertEqual(set(words), chunk_ids)
+        # An exact course code: the hybrid search puts its file first, with a cosine score.
+        hits = SearchEngine(self.store, self.sessions).search("BLM3120", 2)
+        self.assertEqual(hits[0].file_id, course_id)
+        self.assertTrue(-1.0 <= hits[0].score <= 1.0)
+        # Deleting the file drops its keyword rows.
+        course.unlink()
+        self.pipeline.remove(course)
+        with self.sessions() as db:
+            self.assertFalse(chunk_ids & fulltext.indexed_ids(db))
+
+    def test_read_chunk_uses_the_stored_text_without_reading_the_file(self) -> None:
+        path = self.document("scan.txt", "Scanned book page about photosynthesis.")
+        file_id = self.pipeline.process(path)["file_id"]
+        search = SearchEngine(self.store, self.sessions)
+        with self.sessions() as db:
+            file = db.get(File, file_id)
+            chunk = db.scalar(select(Chunk).where(Chunk.file_id == file_id))
+        with patch("backend.embedding.search.read_document", side_effect=AssertionError("re-read")):
+            self.assertIn("photosynthesis", search._read_chunk(file, chunk, {}))  # link validation path
+        path.write_text("Changed on disk.", encoding="utf-8")
+        self.assertIsNone(search._read_chunk(file, chunk, {}))  # changed file: not shown
+
+    def test_keyword_backfill_fills_files_indexed_before_the_tables(self) -> None:
+        from backend.embedding import fulltext
+        if not fulltext.AVAILABLE:
+            self.skipTest("SQLite older than 3.43: vector search only")
+        path = self.document("notes.txt", "Algoritması anlatılan ders notları.")
+        file_id = self.pipeline.process(path)["file_id"]
+        with self.sessions.begin() as db:
+            ids = list(db.scalars(select(Chunk.id).where(Chunk.file_id == file_id)))
+            fulltext.remove(db, ids)
+        self.assertEqual(self.pipeline.backfill_fulltext(), 1)
+        with self.sessions() as db:
+            self.assertEqual(set(ids), fulltext.indexed_ids(db))
+            # Trigram prefixes match the suffixed Turkish form.
+            self.assertEqual(fulltext.keyword_ranks(db, "algoritma")[1], ids)
+        self.assertEqual(self.pipeline.backfill_fulltext(), 0)  # nothing left
+
+    def test_large_scan_runs_in_batches_and_lists_queued_files_as_pending(self) -> None:
+        paths = [self.document(f"note{i}.txt", f"Note {i} about containers.") for i in range(4)]
+        results: list[dict[str, Any]] = []
+        handler = customHandler(buffer_seconds=10, pipeline=self.pipeline, on_result=results.append)
+
+        def statuses() -> list[str]:
+            with self.sessions() as db:
+                return sorted(db.scalars(select(File.index_status)))
+
+        # One file per batch; the continuation timer must not fire during the test.
+        with patch("backend.fileTrack.customHandler.BATCH_SECONDS", 0), \
+                patch("backend.fileTrack.customHandler.BATCH_GAP", 60):
+            try:
+                for path in paths:
+                    handler.dispatch(FileCreatedEvent(str(path)))
+                data = handler.flush()
+                self.assertEqual([item["status"] for item in data], ["indexed"])
+                self.assertEqual([item["count"] for item in results if item["status"] == "queued"], [4])
+                self.assertEqual(statuses(), ["indexed", "pending", "pending", "pending"])
+                self.assertEqual(len(handler.buffer), 3)
+                # Between batches the processing lock is free (adding a location does not wait).
+                self.assertTrue(handler._processing_lock.acquire(blocking=False))
+                handler._processing_lock.release()
+                self.assertEqual(len(handler.flush()), 1)
+                self.assertEqual(statuses(), ["indexed", "indexed", "pending", "pending"])
+                # Queued again by the next batch, but already listed: no second "queued" result.
+                self.assertEqual(len([item for item in results if item["status"] == "queued"]), 1)
+            finally:
+                handler.close()
+        # Closing finished one more batch; the rest stays pending and a restart requeues it.
+        self.assertEqual(statuses(), ["indexed", "indexed", "indexed", "pending"])
+        self.assertEqual(self.pipeline.recover(), [paths[3]])
+        self.assertEqual(self.pipeline.process(paths[3])["status"], "indexed")
 
     def test_deleted_created_move_and_buffered_move_chain(self) -> None:
         source = self.document()

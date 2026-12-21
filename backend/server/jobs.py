@@ -1,8 +1,7 @@
 """One non-preemptive inference worker. Only the recorder owns the two fixed schedules."""
 import os
-import time
 import subprocess
-from functools import lru_cache
+import time
 from collections import deque
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass, field
@@ -29,17 +28,16 @@ def _setting(name, default, minimum=0):
         return default
 
 
-@lru_cache(maxsize=1)
-def _nvidia_stats(time_bucket):
-    """Device-wide snapshot for a single NVIDIA adapter. Cache for five seconds."""
+def _nvidia_stats():
+    """(total MiB, free MiB, utilization %) of the first NVIDIA GPU, or None without nvidia-smi."""
     try:
-        output = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free,utilization.gpu",
-                                 "--format=csv,noheader,nounits"],
-                                timeout=1, check=True, capture_output=True, text=True)
-        total, free, utilization = map(int, output.stdout.strip().split(","))
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.free,utilization.gpu",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                             timeout=2, check=True).stdout
+        total, free, utilization = (int(float(part)) for part in out.splitlines()[0].split(","))
         return total, free, utilization
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None, None, None
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
 
 
 def budget():
@@ -58,20 +56,15 @@ def budget():
     # Include projected remaining context allocation even after a partial warmup.
     extra = 256 + kv + (size if llm._model is None else 0)
     device = llm.inference_device()
-    gpu = device == "gpu-offload"
-    if device == "unloaded":
-        try:
-            gpu = bool(llm.gpu_layers())
-        except (ImportError, OSError, ValueError, RuntimeError):
-            gpu = False
-    total, free, utilization = _nvidia_stats(int(time.monotonic() // 5)) if gpu else (None, None, None)
-    gpu_extra = extra if device == "unloaded" else 256
+    # Offloaded layers sit in a discrete GPU's own memory: optional work needs room there too.
+    # A Mac GPU shares RAM (no nvidia-smi), so the RAM check above covers it.
+    gpu_total, gpu_free, gpu_use = (_nvidia_stats() if device == "gpu-offload" else None) or (None, None, None)
+    gpu_room = gpu_free is None or gpu_free >= 256 + kv
     return dict(availableMiB=available, rssMiB=rss, reserveMiB=reserve, ggufMiB=size,
                 loaded=llm._model is not None, contextTokens=tokens, estimatedKVMiB=kv,
-                estimatedExtraMiB=extra, maxRssMiB=limit, device=device, gpuMemoryMiB=total, gpuFreeMiB=free,
-                gpuUtilization=utilization, optionalAllowed=available >= reserve + extra
-                and (free is None or free >= gpu_extra)
-                and (not limit or rss + extra <= limit))
+                estimatedExtraMiB=extra, maxRssMiB=limit, device=device, gpuMemoryMiB=gpu_total,
+                gpuFreeMiB=gpu_free, gpuUtilization=gpu_use, optionalAllowed=available >= reserve + extra
+                and (not limit or rss + extra <= limit) and gpu_room)
 
 
 @dataclass

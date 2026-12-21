@@ -2,6 +2,7 @@ from _thread import LockType
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Timer
+from time import monotonic
 from typing import Any
 
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileMovedEvent, FileSystemEvent, FileSystemEventHandler
@@ -13,6 +14,13 @@ if not __package__:
 
 from backend.activity.intake import record_file_event
 from backend.fileTrack.pipeline import FilePipeline, exists_as_spelled, is_ignore_file
+
+
+# A large first scan (thousands of files, OCR on images) runs in short batches: between them the
+# processing lock is free, so adding or removing a location or changing ignore rules does not
+# wait for the whole scan. Unprocessed paths go back to the front of the buffer.
+BATCH_SECONDS: float = 1.0
+BATCH_GAP: float = 0.05
 
 
 class customHandler(FileSystemEventHandler):
@@ -47,44 +55,45 @@ class customHandler(FileSystemEventHandler):
         print(info, flush=True)
 
 
-    def _schedule_locked(self) -> None:
+    def _schedule_locked(self, delay: float | None = None) -> None:
         if self._timer is not None:
             self._timer.cancel()
         self._generation += 1
-        self._timer = Timer(self.buffer_seconds, self.flush, args=(self._generation,))
+        self._timer = Timer(self.buffer_seconds if delay is None else delay, self.flush, args=(self._generation,))
         self._timer.daemon = True
         self._timer.start()
 
 
-    def _reconcile_locked(self, root: Path) -> tuple[list[dict[str, Any]], list[Path]]:
-        if self.pipeline.ignore is not None:
-            self.pipeline.ignore.clear()
+    def _reconcile_locked(self, root: Path | None) -> tuple[list[dict[str, Any]], list[Path]]:
+        self.pipeline.clear_ignore_caches()
         tracked: set[str] = self.pipeline.tracked_paths()
         removed: list[dict[str, Any]] = []
         for path_string in sorted(tracked):
             path: Path = Path(path_string)
             resolved: Path = path.resolve()
-            if resolved.is_relative_to(root) and not self.pipeline.is_supported(resolved):
+            if (root is None or resolved.is_relative_to(root)) and not self.pipeline.is_supported(resolved):
                 info: dict[str, Any] = self.pipeline.remove(path)
                 self.on_result(info)
                 removed.append(info)
                 if info["status"] == "deleted":
                     tracked.discard(path_string)
         added: list[Path] = []
-        if root.is_dir():
-            for candidate in self.pipeline.iter_watch_files(root):
-                if str(candidate.resolve()) not in tracked:
-                    added.append(candidate)
+        candidates: list[Path] = (
+            self.pipeline.iter_watch_files(root) if root is not None else self.pipeline.iter_all_watch_files()
+        )
+        for candidate in candidates:
+            if str(candidate.resolve()) not in tracked:
+                added.append(candidate)
         return removed, added
 
 
     def reconcile(
         self, directory: Path | None = None, *, queue_new: bool = True,
     ) -> tuple[list[dict[str, Any]], list[Path]]:
-        """Drop indexed files now excluded by ignore rules and return untracked supported files."""
+        """Drop indexed files now excluded or out of scope, and return untracked supported files."""
         with self._processing_lock:
-            target: Path | None = directory.resolve() if directory is not None else self.pipeline.watch_root
-            if target is None:
+            target: Path | None = directory.resolve() if directory is not None else None
+            if target is None and not self.pipeline.is_scoped:
                 return [], []
             removed, added = self._reconcile_locked(target)
         if queue_new:
@@ -99,22 +108,26 @@ class customHandler(FileSystemEventHandler):
             if event.event_type == "deleted":
                 for path in self.pipeline.paths_under(Path(event.src_path)):
                     self.dispatch(FileDeletedEvent(str(path)))
-            elif event.event_type == "moved" and self.pipeline.ignore is not None:
-                src_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.src_path), is_dir=True)
-                dest_ignored: bool = self.pipeline.ignore.is_ignored(Path(event.dest_path), is_dir=True)
+            elif event.event_type == "moved" and self.pipeline.ignores:
+                src_path = Path(event.src_path).resolve()
+                dest_path = Path(event.dest_path).resolve()
+                src_root = self.pipeline.root_for(src_path)
+                dest_root = self.pipeline.root_for(dest_path)
+                src_ignored: bool = src_root is None or self.pipeline.ignores[src_root].is_ignored(src_path, is_dir=True)
+                dest_ignored: bool = dest_root is None or self.pipeline.ignores[dest_root].is_ignored(dest_path, is_dir=True)
                 if not src_ignored and dest_ignored:
-                    for path in self.pipeline.paths_under(Path(event.src_path)):
+                    for path in self.pipeline.paths_under(src_path):
                         self.dispatch(FileDeletedEvent(str(path)))
                 elif src_ignored and not dest_ignored:
-                    for path in self.pipeline.iter_watch_files(Path(event.dest_path)):
+                    for path in self.pipeline.iter_watch_files(dest_path):
                         self.dispatch(FileCreatedEvent(str(path)))
             return
         if event.event_type not in {"created", "modified", "deleted", "moved"}:
             return
 
-        watch_root: Path | None = self.pipeline.watch_root
-        if (is_ignore_file(Path(event.src_path), watch_root)
-                or (event.event_type == "moved" and is_ignore_file(Path(event.dest_path), watch_root))):
+        watch_roots = self.pipeline.watch_roots
+        if (is_ignore_file(Path(event.src_path), watch_roots)
+                or (event.event_type == "moved" and is_ignore_file(Path(event.dest_path), watch_roots))):
             with self._lock:
                 if self._closed:
                     return
@@ -158,8 +171,8 @@ class customHandler(FileSystemEventHandler):
 
             data: list[dict[str, Any]] = []
             reconcile_added: list[Path] = []
-            if ignore_dirty and self.pipeline.watch_root is not None:
-                removed, reconcile_added = self._reconcile_locked(self.pipeline.watch_root)
+            if ignore_dirty and self.pipeline.is_scoped:
+                removed, reconcile_added = self._reconcile_locked(None)
                 data.extend(removed)
 
             # Process each final path once.
@@ -194,12 +207,36 @@ class customHandler(FileSystemEventHandler):
                 consumed.update({part for part in chain if not exists_as_spelled(Path(part))} | {destination})
 
             # New paths must be handled before deletions to recognize missed move events.
-            for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists()):
-                if path_string in consumed:
-                    continue
+            work: list[tuple[str, FileSystemEvent]] = [
+                (path_string, event)
+                for path_string, event in sorted(paths.items(), key=lambda entry: not Path(entry[0]).exists())
+                if path_string not in consumed and self.pipeline.is_supported(Path(path_string))
+            ]
+            # Files waiting for their turn show as pending (and a restart picks them up again).
+            queued: int = self.pipeline.mark_queued([
+                Path(path_string) for path_string, event in work
+                if event.event_type != "modified" and Path(path_string).exists()
+            ])
+            if queued:
+                self.on_result({"status": "queued", "count": queued, "name": "", "path": ""})
+
+            started: float = monotonic()
+            for position, (path_string, event) in enumerate(work):
+                if position and monotonic() - started >= BATCH_SECONDS:
+                    if not closed:
+                        # The rest waits in the buffer (as plain events: moves are resolved above).
+                        rest: list[FileSystemEvent] = [
+                            rest_event if rest_event.event_type == "modified" and Path(rest_path).exists()
+                            else FileCreatedEvent(rest_path) if Path(rest_path).exists()
+                            else FileDeletedEvent(rest_path)
+                            for rest_path, rest_event in work[position:]
+                        ]
+                        with self._lock:
+                            self.buffer = rest + self.buffer
+                            self._schedule_locked(BATCH_GAP)
+                    # Closing: the rest stays pending in the database; recover() requeues it.
+                    break
                 path: Path = Path(path_string)
-                if not self.pipeline.is_supported(path):
-                    continue
 
                 if not path.exists():
                     info: dict[str, Any] | None = self.on_deleted(event)

@@ -7,6 +7,9 @@ import "./youtube.test.js";
 import "./youtube-watch.test.js";
 
 import "./gmail.test.js";
+import "./outlook.test.js";
+import "./google-calendar.test.js";
+import "./moodle.test.js";
 
 import "./google-docs.test.js";
 

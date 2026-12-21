@@ -17,8 +17,9 @@ interface MenuEntry {
 
 const MENU_ENTRIES: MenuEntry[] = [
   { page: "activity", label: "Activity", icon: "activity" },
+  { page: "file-graph", label: "Files", icon: "folders" },
   { page: "indexed-files", label: "Indexed files", icon: "folders" },
-  { page: "generated", label: "Generated files", icon: "folders" },
+  { page: "for-you", label: "For you", icon: "for-you" },
   { page: "notes", label: "Notes", icon: "notes" },
   { page: "reminders", label: "Reminders", icon: "reminders" },
   { page: "tools", label: "Plugins / tools", icon: "tools" },
@@ -113,7 +114,7 @@ export function WorkspaceMenu({
               const isActive = activePage === entry.page;
               return (
                 <Fragment key={entry.page}>
-                  {index === 3 && <div className="menu-separator" />}
+                  {index === 4 && <div className="menu-separator" />}
                   <button
                     type="button"
                     className={isActive ? "menu-item is-active" : "menu-item"}

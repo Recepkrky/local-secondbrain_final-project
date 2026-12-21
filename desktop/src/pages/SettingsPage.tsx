@@ -1,6 +1,6 @@
+import { RuntimeSettings } from "../components/RuntimeSettings";
 import { ModelSelector } from "../components/ModelSelector";
 import { useNoteCount } from "../notes";
-import { RuntimeSettings } from "../components/RuntimeSettings";
 import { pauseTracking, resumeTracking } from "../backend";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
@@ -759,7 +759,8 @@ export function SettingsPage({
               <div className="section-intro">
                 <h2>Motion &amp; calm</h2>
                 <p>
-                  Control transitions across drawers and dialogs.
+                  Control ambient transitions across drawers, dialogs, and the
+                  home orb.
                 </p>
               </div>
               <div className="section-body">
@@ -769,7 +770,7 @@ export function SettingsPage({
                       <div className="setting-copy">
                         <strong>Reduce motion</strong>
                         <span>
-                          Keep transitions instant
+                          Keep transitions instant and still the background orb
                         </span>
                       </div>
                       <div className="setting-control">
@@ -807,8 +808,19 @@ export function SettingsPage({
             role="tabpanel"
             aria-label="Model and memory settings"
           >
-            <ModelSelector />
+            <div className="settings-section">
+              <div className="section-intro"><h2>File graph</h2><p>Adjust file dots and how strongly they gather toward the center.</p></div>
+              <div className="section-body"><div className="settings-card">
+                <div className="setting-row"><label htmlFor="graph-node-size">Dot size · {settings.graphNodeSize}</label>
+                  <input id="graph-node-size" type="range" min="1" max="8" step="1" value={settings.graphNodeSize}
+                    onChange={e => onUpdateSettings({...settings, graphNodeSize: Number(e.target.value)})} /></div>
+                <div className="setting-row"><label htmlFor="graph-gravity">Gravity · {settings.graphGravity}</label>
+                  <input id="graph-gravity" type="range" min="1" max="20" step="1" value={settings.graphGravity}
+                    onChange={e => onUpdateSettings({...settings, graphGravity: Number(e.target.value)})} /></div>
+              </div></div>
+            </div>
             <RuntimeSettings />
+            <ModelSelector />
             <div className="settings-section">
               <div className="section-intro">
                 <h2>Answers</h2>
@@ -1642,7 +1654,7 @@ export function SettingsPage({
                       <div className="setting-copy">
                         <strong>Export workspace</strong>
                         <span>
-                          Download reminders, prompts and preferences as JSON. Note files stay in the watched folder.
+                          Download reminders, prompts and preferences as JSON. Note files stay in the notes folder.
                         </span>
                       </div>
                       <div className="setting-control">

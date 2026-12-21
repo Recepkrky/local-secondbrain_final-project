@@ -4,6 +4,13 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import "../shared/events.js";
 
+// The extension delivers to Core's local receiver by default, so a test that leaves the
+// transport's fetch at its default would post fixture records into the real Core database.
+// No test may use the network: every one passes its own fetch stub.
+globalThis.fetch = async (url) => {
+  throw new Error(`Tests must not use the network (${url})`);
+};
+
 
 export function makeEvent(overrides = {}) {
   return {
@@ -120,6 +127,9 @@ export function assertRecord(record, adapter, mainType) {
   const data = record.data;
   const sourceId = {
     gmail: mainType === "item" ? JSON.stringify([data.account, data.messageId]) : null,
+    outlook: mainType === "item" ? JSON.stringify([data.account, data.messageId]) : null,
+    google_calendar: mainType === "item" ? data.eventId : null,
+    moodle: mainType === "item" ? data.cmid : null,
     google_docs: JSON.stringify([data.documentId, data.tabId]),
     medium: data.articleId?.toLowerCase(),
     arxiv: data.paperId?.replace(/v\d+$/i, "").toLowerCase(),

@@ -2,11 +2,6 @@ import { useEffect, useState } from "react";
 import { request } from "../backend";
 import { toBackendError } from "../utils";
 
-interface Assistance {
-  enabled: boolean;
-  drafts: {id: number; text: string; createdAt: string; sources: {text: string; refs: [string, string | number][]}[]}[];
-}
-
 interface Runtime {
   resources: {
     device: "unloaded" | "cpu" | "gpu-offload";
@@ -23,34 +18,19 @@ interface Runtime {
 }
 
 export function RuntimeSettings() {
-  const [assistance, setAssistance] = useState<Assistance>();
   const [runtime, setRuntime] = useState<Runtime>();
   const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
   const memory = runtime?.resources;
 
   async function reload() {
     try {
       setRuntime(await request<Runtime>("jobs.status"));
-      setAssistance(await request<Assistance>("assistance.get"));
       setError("");
     } catch (reason) {
       setError(toBackendError(reason).message);
     }
   }
   useEffect(() => { void reload(); }, []);
-
-  async function toggle() {
-    setSaving(true);
-    try {
-      setAssistance(await request<Assistance>("assistance.set", {enabled: !assistance?.enabled}));
-      setError("");
-    } catch (reason) {
-      setError(toBackendError(reason).message);
-    } finally {
-      setSaving(false);
-    }
-  }
 
   return (
     <div className="settings-section">
@@ -62,29 +42,6 @@ export function RuntimeSettings() {
       </div>
       <div className="settings-card">
         <div className="setting-rows">
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>Draft local recaps</strong>
-              <span>Every two hours, check recent work for a useful suggestion. Drafts stay here for review.</span>
-            </div>
-            <label className="switch">
-              <input aria-label="Draft local recaps" type="checkbox" checked={!!assistance?.enabled}
-                disabled={saving || !assistance} onChange={toggle} />
-              <span className="switch-track" />
-            </label>
-          </div>
-          {assistance?.drafts.map(d => (
-            <div className="setting-row setting-row-column" key={d.id}>
-              <div className="setting-copy">
-                <strong>Unverified draft · {new Date(d.createdAt).toLocaleString()}</strong>
-                <p>{d.text}</p>
-                <details>
-                  <summary>Source activity</summary>
-                  {d.sources.map((s,i) => <p key={i}>{s.text} · {s.refs.map(ref => ref.join(" #")).join(", ")}</p>)}
-                </details>
-              </div>
-            </div>
-          ))}
           <div className="setting-row">
             <div className="setting-copy">
               <strong>{!memory ? "Model resources" : memory.device === "unloaded"

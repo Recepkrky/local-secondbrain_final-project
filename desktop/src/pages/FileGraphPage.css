@@ -1,0 +1,61 @@
+.file-network {padding:32px clamp(16px,4vw,56px);max-width:1600px;margin:auto;color:var(--ink)}
+.network-header,.network-controls,.network-legend {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.network-header {margin-bottom:28px}.network-header h1 {margin:6px 0;font-size:30px;letter-spacing:-.03em}
+.network-eyebrow {font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3)}
+.network-layout {display:grid;grid-template-columns:minmax(0,1fr) 300px;border-top:1px solid var(--line,#dce2eb)}
+.network-content {min-width:0;padding:20px 24px 20px 0}.network-detail {padding:24px;border-left:1px solid var(--line,#dce2eb)}
+.network-detail h2 {font-size:18px;overflow-wrap:anywhere}.network-detail h3 {margin-top:32px;font-size:14px}
+.network-detail p,.network-help {font-size:13px;line-height:1.65;color:var(--ink-3)}
+.network-detail article {padding:20px 0;border-bottom:1px solid var(--line,#dce2eb)}
+.network-path {overflow-wrap:anywhere}.network-canvas {min-height:560px;overflow:hidden}
+.network-legend {font-size:12px;color:var(--ink-3);justify-content:flex-start}
+.network-file-list {list-style:none;padding:0}.network-file-list li {border-bottom:1px solid var(--line,#dce2eb)}
+.network-file-list button {width:100%;text-align:left;padding:16px 10px;background:transparent;border:0;color:inherit;cursor:pointer;display:grid;gap:6px}
+.network-file-list button[aria-pressed=true] {background:var(--surface-tint)}
+.network-file-list span {font-size:12px;color:var(--ink-3);overflow-wrap:anywhere}
+.network-file-list small {color:var(--ink-3)}.network-controls button[aria-pressed=true] {color:var(--blue);border-color:var(--blue)}
+@media(max-width:850px){.network-layout{grid-template-columns:1fr}.network-detail{border-left:0;border-top:1px solid var(--line,#dce2eb)}.network-content{padding-right:0}}
+
+.file-browser {min-width:0}
+.browser-breadcrumbs {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:24px;font-size:12px;color:var(--ink-3)}
+.browser-breadcrumbs>span {display:inline-flex;align-items:center;gap:8px;min-width:0}
+.browser-breadcrumbs button,.browser-text-link {border:0;background:none;color:var(--blue);padding:4px 0;cursor:pointer;text-align:left;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+.browser-breadcrumbs button[aria-current] {color:var(--ink);text-decoration:none;font-weight:600}
+.browser-folder-toolbar,.browser-preview-toolbar {display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:20px}
+.browser-folder-toolbar h2,.browser-preview h2 {margin:0;font-size:21px;letter-spacing:-.02em;overflow-wrap:anywhere}
+.browser-file-meta,.browser-file-path {font-size:12px;color:var(--ink-3);line-height:1.6;overflow-wrap:anywhere}
+.browser-file-path {margin:8px 0}.browser-file-meta {margin:12px 0 20px}
+.browser-entries button {display:flex;align-items:center;gap:14px;min-height:62px}
+.browser-entry-icon {width:24px;height:24px;flex-shrink:0;color:var(--ink-2,var(--ink))}
+.browser-entry-copy {display:grid;gap:5px;min-width:0}.browser-entry-copy strong {color:var(--ink);font-size:14px;font-weight:550}
+.network-file-list button:hover:not(:disabled) {background:var(--surface-tint)}
+.network-file-list button:disabled {opacity:.55;cursor:not-allowed}
+.file-browser :is(button,input,a):focus-visible {outline:2px solid var(--blue);outline-offset:3px}
+.file-browser input {caret-color:var(--blue)}
+.file-browser ::selection {background:var(--selection-bg);color:var(--selection-ink)}
+.browser-search-results {margin-top:32px}.browser-search-results h3 {font-size:14px}
+.browser-preview {min-width:0}.browser-preview-toolbar {justify-content:flex-start}
+.browser-text {font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;margin:24px 0;color:var(--ink)}
+.browser-markdown {font-size:15px;line-height:1.8;overflow-wrap:anywhere;max-width:75ch;margin-top:28px}
+.browser-markdown :is(h1,h2,h3,h4) {color:var(--ink);line-height:1.3;margin:1.8em 0 .6em;font-weight:600;letter-spacing:-.02em}
+.browser-markdown h1 {font-size:30px}.browser-markdown h2 {font-size:24px}.browser-markdown h3 {font-size:19px}
+.browser-markdown>:first-child {margin-top:0}
+.browser-markdown p {margin:0 0 1em}.browser-markdown :is(ul,ol) {padding-left:1.6em;margin:0 0 1em}
+.browser-markdown li+li {margin-top:.3em}
+.browser-markdown blockquote {margin:1.5em 0;padding:16px 20px;background:var(--surface-tint);border-radius:8px}
+.browser-markdown blockquote p:last-child {margin-bottom:0}
+.browser-markdown pre {padding:18px;background:var(--surface-subtle);border-radius:8px;overflow:auto;font-size:13px;line-height:1.7}
+.browser-markdown code {font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em}
+.browser-markdown :not(pre)>code {background:var(--surface-tint);padding:2px 5px;border-radius:3px}
+.browser-markdown table {display:block;overflow:auto;border-collapse:collapse;font-size:13px;margin:20px 0}
+.browser-markdown :is(td,th) {border:1px solid var(--line);padding:9px 13px;text-align:left}
+.browser-markdown th {font-weight:600;background:var(--surface-tint)}
+.browser-markdown a {color:var(--blue);text-underline-offset:3px}
+.browser-markdown hr {border:0;border-top:1px solid var(--line);margin:28px 0}
+.browser-text-link {font:inherit;display:inline;padding:0}
+.browser-image {display:block;max-width:100%;max-height:75vh;object-fit:contain;margin:24px auto}
+.browser-pdf {display:block;width:100%;height:70vh;min-height:400px;margin-top:24px;border:1px solid var(--line)}
+.browser-notice,.browser-image-label {font-size:12px;color:var(--ink-3)}
+.browser-notice {padding:12px 0;border-block:1px solid var(--line);line-height:1.6}
+@media(min-width:1150px){.file-network{max-width:1800px}.network-layout{grid-template-columns:minmax(0,1fr) 300px}}
+@media(max-width:500px){.browser-markdown{font-size:14px}.browser-markdown h1{font-size:26px}.browser-preview-toolbar{align-items:flex-start}.browser-entry-copy strong{font-size:13px}}

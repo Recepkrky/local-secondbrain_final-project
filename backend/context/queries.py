@@ -7,14 +7,15 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import (
-    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, FileEvent, MediaSpanRecord, Segment, Evidence, Description,
+    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, FileEvent, MediaSpanRecord, Segment,
 )
 from backend.server.history import local_time
 
+from .flow import MIN_SEGMENT_SECONDS
 from .items import Rows, build_items, utc
 from .pipeline import TABLES, WRITE_LOCK, context_name
 
@@ -30,7 +31,8 @@ def list_contexts(sessions: sessionmaker[Session]) -> dict[str, Any]:
     with sessions() as db:
         contexts = list(db.scalars(select(Context).where(Context.status != "archived")))
         segments = db.execute(select(Segment.context_id, Segment.started_at, Segment.ended_at, Segment.active_seconds,
-                                     Segment.anchor, Segment.status).where(Segment.context_id.is_not(None)))
+                                     Segment.anchor, Segment.status).where(Segment.context_id.is_not(None),
+                                     or_(Segment.embedding_model.is_(None), Segment.embedding_model.not_like("legacy:%"))))
         per: dict[int, dict[str, Any]] = defaultdict(lambda: {"segments": 0, "seconds": 0.0, "first": None, "last": None,
                                                               "days": set(), "anchors": set(), "open": False})
         for context_id, started, ended, seconds, anchor, status in segments:
@@ -42,13 +44,16 @@ def list_contexts(sessions: sessionmaker[Session]) -> dict[str, Any]:
             entry["last"] = ended if entry["last"] is None else max(entry["last"], ended)
             entry["days"].add(started.astimezone().date())
             entry["open"] = entry["open"] or status == "active"
-            if anchor:
+            if anchor and (seconds or 0) >= MIN_SEGMENT_SECONDS:
                 entry["anchors"].add(anchor)
         waiting = db.execute(select(func.count(), func.coalesce(func.sum(Segment.active_seconds), 0.0)).where(
-            Segment.context_id.is_(None))).one()
+            Segment.context_id.is_(None), Segment.active_seconds >= MIN_SEGMENT_SECONDS,
+            or_(Segment.embedding_model.is_(None), Segment.embedding_model.not_like("legacy:%")))).one()
         rows = []
         for context in contexts:
             entry = per[context.id]
+            if not entry["segments"] and context.name_source != "user":
+                continue
             rows.append({
                 "id": context.id, "name": context.name, "nameSource": context.name_source, "status": context.status,
                 "description": context.description, "segments": entry["segments"], "seconds": round(entry["seconds"]),
@@ -60,11 +65,11 @@ def list_contexts(sessions: sessionmaker[Session]) -> dict[str, Any]:
 
 
 def list_segments(sessions: sessionmaker[Session], context_id: int | None, limit: int) -> list[dict[str, Any]]:
-    """A context's segments, newest first; with context_id None the unassigned ones."""
+    """A context's segments, newest first; with context_id None the unassigned ones (2 min or longer)."""
     with sessions() as db:
-        query = select(Segment).order_by(Segment.started_at.desc()).limit(limit)
+        query = select(Segment).where(or_(Segment.embedding_model.is_(None), Segment.embedding_model.not_like("legacy:%"))).order_by(Segment.started_at.desc()).limit(limit)
         if context_id is None:
-            query = query.where(Segment.context_id.is_(None))
+            query = query.where(Segment.context_id.is_(None), Segment.active_seconds >= MIN_SEGMENT_SECONDS)
         else:
             if db.get(Context, context_id) is None:
                 raise EditError(f"no context {context_id}")
@@ -95,7 +100,7 @@ def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]
     owner: dict[tuple[str, Any], int] = {}
     desktop = []
     for row in db.execute(select(DesktopActivity.id, DesktopActivity.application, DesktopActivity.window_title,
-                                 DesktopActivity.type, DesktopActivity.started_at, DesktopActivity.ended_at,
+                                 DesktopActivity.type, DesktopActivity.started_at, DesktopActivity.ended_at, DesktopActivity.data,
                                  DesktopActivity.segment_id).where(DesktopActivity.segment_id.in_(segment_ids))):
         desktop.append(dict(row._mapping))
         owner[("desktop_activities", row.id)] = row.segment_id
@@ -112,17 +117,15 @@ def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]
                           .where(FileEvent.segment_id.in_(segment_ids))):
         files.append(dict(row._mapping))
         owner[("file_events", row.id)] = row.segment_id
-    # Display the persisted input BGE actually received, including cached keywords.
-    processed = {}
-    for refs, text in db.execute(select(Evidence.refs, Description.text).join(
-            Description, Evidence.description == Description.key).where(Evidence.segment_id.in_(segment_ids))):
-        for table, key in refs:
-            processed[(table, key)] = text
     totals: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
-    for item in build_items(Rows(desktop, captures, files)).items:
+    rows = Rows(desktop, captures, files)
+    built = build_items(rows)
+    from .keywords import enrich
+    enrich(db, built.items, rows, persist=False)
+    for item in built.items:
         segment_id = owner.get(item.refs[0])
         if segment_id is not None:
-            totals[segment_id][(processed.get(item.refs[0], item.text), item.label)] += item.seconds
+            totals[segment_id][(item.text, item.label)] += item.seconds
     return {segment_id: [{"text": text, "label": label, "seconds": round(seconds)}
                          for (text, label), seconds in sorted(texts.items(), key=lambda pair: -pair[1])[:TOP_ITEMS]]
             for segment_id, texts in totals.items()}
@@ -160,8 +163,6 @@ def confirm_context(sessions: sessionmaker[Session], context_id: Any) -> dict[st
     with WRITE_LOCK, sessions.begin() as db:
         context = _context(db, context_id)
         context.status, context.updated_at = "active", datetime.now(timezone.utc)
-        segment_ids = list(db.scalars(select(Segment.id).where(Segment.context_id == context.id)))
-        _move(db, segment_ids, context.id, "confirmed by you", context.updated_at)
         return {"id": context.id, "status": context.status}
 
 

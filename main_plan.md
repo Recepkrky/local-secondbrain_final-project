@@ -70,8 +70,8 @@ until product behavior is decided.
 
 ## 5. Evaluate the decision model with synthetic data
 
-- [ ] Review the existing Activity, batch, classifier, and test-file pipeline; reuse and adapt it.
-- [ ] Test the current ModernBERT ONNX decision model on synthetic activities and candidate contexts.
+- [x] Use the integrated context batch worker and remove the superseded standalone classification pipeline.
+- [x] Retire the standalone ModernBERT worker. Current segmentation and context matching use BGE and rules, with selected LLM review.
 - [ ] Keep expected assignments out of model inputs and synthetic records out of real user history.
 - [ ] Examine candidate scores, weak/ambiguous matches, unassigned results, and provisional thresholds.
 - [ ] Include interruptions, returns to earlier work, brief meaningful task changes, long sessions, and idle periods.
@@ -98,7 +98,7 @@ until product behavior is decided.
 - [x] Reuse the existing local LLM module and connect it to the shared queue and communication contract.
 - [x] Provide tools for retrieving supporting resources and performing explicitly supported actions, including web search where appropriate.
 - [x] Define tool inputs, validated outputs, execution limits, and approval requirements for actions that need user consent.
-- [x] Offer opt-in, source-linked local recap drafts every two hours when useful new evidence exists.
+- [x] Offer source-linked For you assistance on two-hour opportunities when useful new evidence exists.
 - [x] Queue related-file validation on successful indexing and recheck passage versions before saving.
 - [ ] Generate artifacts, summaries, suggested tasks, and reminders grounded in captured resources.
 - [ ] Implement semantic organization and linking using retrieval evidence, validated proposals, and inspect/edit/undo controls.

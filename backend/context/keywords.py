@@ -1,4 +1,4 @@
-"""Bounded, cached TF-IDF enrichment using distinct content across batches."""
+"""Content keyword extraction using bounded approximate TF-IDF statistics and caching."""
 import math
 import re
 from collections import Counter
@@ -16,12 +16,12 @@ MAX_VOCABULARY = 12000
 MAX_TERMS_PER_DOCUMENT = 256
 
 
-def enrich(db, items, rows):
+def enrich(db, items, rows, *, persist=True):
     payloads = {}
     for table, group in (("desktop_activities", rows.desktop), ("file_events", rows.files)):
         for row in group:
             payloads[(table, row["id"])] = row.get("data") or {}
-    for row in rows.captures:
+    for row in [*getattr(rows, "enrich", []), *rows.captures]:
         data = row.get("data") or {}
         payloads[("browser_captures", row["id"])] = data.get("data", data)
     # Bounded FIFO cache. Persist order so restarts keep the same eviction policy.
@@ -30,7 +30,7 @@ def enrich(db, items, rows):
         select(RuntimeState.key).where(RuntimeState.key.startswith("keywords:v1:"),
                                       RuntimeState.key != "keywords:v1:corpus",
                                       RuntimeState.key != "keywords:v1:order").order_by(RuntimeState.key)))
-    if len(order) > MAX_CACHE:
+    if persist and len(order) > MAX_CACHE:
         db.execute(delete(RuntimeState).where(RuntimeState.key.in_(order[:-MAX_CACHE])))
         order = order[-MAX_CACHE:]
     state = db.get(RuntimeState, "keywords:v1:corpus")
@@ -41,7 +41,7 @@ def enrich(db, items, rows):
         corpus["n"] //= 2
         corpus["df"] = {word: max(1, count // 2) for word, count in corpus["df"].items()}
     for item in items:
-        data = payloads.get(item.refs[0], {})
+        data = getattr(item, "content", None) or payloads.get(item.refs[0], {})
         text = "\n".join(data[k][:24000] for k in
                          ("content", "body", "abstract", "description", "transcript", "text", "accessible_text")
                          if isinstance(data.get(k), str))[:24000]
@@ -51,6 +51,8 @@ def enrich(db, items, rows):
         cached = db.get(RuntimeState, key)
         if cached:
             terms = cached.value
+        elif not persist:
+            continue
         else:
             words = re.findall(r"[^\W\d_][\w]{2,40}", text.casefold())
             counts = Counter(w for w in words if w not in STOP and len(w) < 40)
@@ -72,5 +74,6 @@ def enrich(db, items, rows):
             item.text += "\nKeywords: " + ", ".join(terms)
             item.weak = False
             item.identity = sha256((item.identity + key).encode()).hexdigest()
-    db.merge(RuntimeState(key="keywords:v1:corpus", value=corpus))
-    db.merge(RuntimeState(key="keywords:v1:order", value=order))
+    if persist:
+        db.merge(RuntimeState(key="keywords:v1:corpus", value=corpus))
+        db.merge(RuntimeState(key="keywords:v1:order", value=order))

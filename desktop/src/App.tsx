@@ -1,6 +1,6 @@
-import "./assets/orb/particles.css";
-import { GeneratedFilesPage } from "./pages/GeneratedFilesPage";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -9,18 +9,22 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  request,
   ask,
   askGeneral,
+  completeReminder,
+  listOverdueReminders,
   runTools,
   onBackendEvent,
+  request,
   status,
+  updateReminder,
   type AskTurn,
   type BackendError,
+  type ReminderRecord,
   type Status,
 } from "./backend";
 import { ChatMessage, type ChatTurn } from "./components/ChatMessage";
-import { ContextIcon, SendIcon } from "./components/Icons";
+import { CloseIcon, ContextIcon, SendIcon } from "./components/Icons";
 import { ParticleOrb } from "./components/ParticleOrb";
 import {
   Topbar,
@@ -29,6 +33,7 @@ import {
 } from "./components/Topbar";
 import { WorkspaceMenu } from "./components/WorkspaceMenu";
 import { ActivityPage } from "./pages/ActivityPage";
+import { ForYouPage } from "./pages/ForYouPage";
 import { IndexedFilesPage } from "./pages/IndexedFilesPage";
 import { NotesPage } from "./pages/NotesPage";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -47,8 +52,11 @@ import {
   type ThemeMode,
 } from "./storage";
 import { toBackendError } from "./utils";
+import "./assets/orb/particles.css";
 import "./App.css";
 import "./workspace.css";
+
+const FILE_EVENT_COALESCE_MS = 2000;
 
 // Passages the answer may draw on; five fit the model's context with room for the answer.
 const ANSWER_SOURCES = 5;
@@ -57,6 +65,8 @@ const ASK_HISTORY_TURNS = 3;
 
 /** Earlier answered turns, so a follow-up ("how many goals does he have?") knows who "he" is.
  * A turn not found in the files counts with its general-knowledge answer, if it has one. */
+const FileGraphPage = lazy(() => import("./pages/FileGraphPage").then(m => ({default: m.FileGraphPage})));
+
 function historyOf(turns: ChatTurn[]): AskTurn[] {
   return turns
     .filter((turn) => turn.state === "done" && turn.answer)
@@ -82,6 +92,12 @@ function App() {
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<BackendError | null>(null);
   const [fileEventVersion, setFileEventVersion] = useState(0);
+  const [remindersVersion, setRemindersVersion] = useState(0);
+  const [insightsVersion, setInsightsVersion] = useState(0);
+  const [dueAlerts, setDueAlerts] = useState<
+    Array<{ reminder: ReminderRecord; missed: boolean }>
+  >([]);
+  const [dueBusyId, setDueBusyId] = useState<number | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [inputValue, setInputValue] = useState("");
@@ -93,6 +109,9 @@ function App() {
   const menuToggleRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  // While a folder is indexed, file events come every second or so: the pages that list
+  // files and the status refresh at most once per FILE_EVENT_COALESCE_MS, not per file.
+  const fileEventTimerRef = useRef<number | null>(null);
   const nextTurnIdRef = useRef(1);
   const mountedRef = useRef(true);
 
@@ -102,6 +121,9 @@ function App() {
       mountedRef.current = false;
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
+      }
+      if (fileEventTimerRef.current !== null) {
+        window.clearTimeout(fileEventTimerRef.current);
       }
     };
   }, []);
@@ -133,7 +155,7 @@ function App() {
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
-  // Sync reduced motion setting with body.motion-paused
+  // Sync reduced motion setting with body.motion-paused (used by orb particles.css & App.css)
   useEffect(() => {
     document.body.classList.toggle("motion-paused", settings.reducedMotion);
   }, [settings.reducedMotion]);
@@ -149,10 +171,34 @@ function App() {
     [notify],
   );
 
+  // The backend keeps the settings (settings.json). Once per connection: take its copy, or give it
+  // this window's settings the first time (from before settings were kept by the backend).
+  const settingsSyncedRef = useRef(false);
+  useEffect(() => {
+    if (connectionState !== "connected" || settingsSyncedRef.current) return;
+    settingsSyncedRef.current = true;
+    void request<{ settings: CoreSettings; initialized: boolean }>("settings.get")
+      .then(async (result) => {
+        if (!result.initialized) {
+          await saveSettings(loadSettings());
+        } else if (mountedRef.current) {
+          setSettings(result.settings);
+          try {
+            localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(result.settings));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch((cause) => notify(`Could not load settings. ${toBackendError(cause).message}`));
+  }, [connectionState, notify]);
+
   const handleUpdateSettings = useCallback(
     (nextSettings: CoreSettings, toastMessage?: string) => {
       setSettings(nextSettings);
-      void saveSettings(nextSettings).catch(e => notify("Settings could not be saved. " + String(e.message || e)));
+      void saveSettings(nextSettings).catch((cause) =>
+        notify(`Settings could not be saved. ${toBackendError(cause).message}`),
+      );
       if (toastMessage) {
         notify(toastMessage);
       }
@@ -160,21 +206,11 @@ function App() {
     [notify],
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    void request<{settings: typeof DEFAULT_SETTINGS; initialized: boolean}>("settings.get").then(async result => {
-      if (!result.initialized) {
-        const legacy = loadSettings();
-        await saveSettings(legacy);
-        if (!cancelled) setSettings(legacy);
-      } else if (!cancelled) setSettings(result.settings);
-    }).catch(e => notify("Could not load settings. " + String(e.message || e)));
-    return () => { cancelled = true; };
-  }, [notify]);
-
   const handleResetWorkspace = useCallback(() => {
     setSettings({ ...DEFAULT_SETTINGS });
-    void saveSettings({...DEFAULT_SETTINGS}).catch(e => notify("Settings reset failed. " + String(e.message || e)));
+    void saveSettings({ ...DEFAULT_SETTINGS }).catch((cause) =>
+      notify(`Settings reset failed. ${toBackendError(cause).message}`),
+    );
     setTheme("light");
     applyThemeToDocument("light", true);
     setWorkspaceResetKey((key) => key + 1);
@@ -220,12 +256,40 @@ function App() {
           void refreshStatus();
           break;
         case "file.event":
-          setFileEventVersion((version) => version + 1);
-          void refreshStatus();
+        case "file.queued":
+          if (fileEventTimerRef.current === null) {
+            fileEventTimerRef.current = window.setTimeout(() => {
+              fileEventTimerRef.current = null;
+              if (!mountedRef.current) return;
+              setFileEventVersion((version) => version + 1);
+              void refreshStatus();
+            }, FILE_EVENT_COALESCE_MS);
+          }
           break;
         case "browser.capture": // the count of captured pages in the status
           void refreshStatus();
           break;
+        case "reminders.updated":
+          setRemindersVersion((version) => version + 1);
+          break;
+        case "insights.updated":
+          setInsightsVersion((version) => version + 1);
+          break;
+        case "reminders.due": {
+          const incoming = message.data.reminders ?? [];
+          const missed = Boolean(message.data.missed);
+          if (incoming.length > 0) {
+            setDueAlerts((prev) => {
+              const map = new Map(prev.map((item) => [item.reminder.id, item]));
+              for (const reminder of incoming) {
+                map.set(reminder.id, { reminder, missed });
+              }
+              return Array.from(map.values());
+            });
+            setRemindersVersion((version) => version + 1);
+          }
+          break;
+        }
         case "fatal":
           setStatusError({ code: "fatal", message: message.data.message });
           setConnectionState("disconnected");
@@ -469,6 +533,82 @@ function App() {
     }
   }
 
+  // Overdue reminders announced before this window listened (startup, reload): asked once
+  // per connection and shown with the live ones.
+  const overdueAskedRef = useRef(false);
+  useEffect(() => {
+    if (connectionState !== "connected") {
+      overdueAskedRef.current = false;
+      return;
+    }
+    if (overdueAskedRef.current) return;
+    overdueAskedRef.current = true;
+    listOverdueReminders()
+      .then(({ reminders }) => {
+        if (!mountedRef.current || reminders.length === 0) return;
+        setDueAlerts((prev) => {
+          const map = new Map(prev.map((item) => [item.reminder.id, item]));
+          for (const reminder of reminders) {
+            if (!map.has(reminder.id)) map.set(reminder.id, { reminder, missed: true });
+          }
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {
+        // An older backend without reminders.overdue: the live events still work.
+      });
+  }, [connectionState]);
+
+  const handleDueComplete = useCallback(
+    async (reminder: ReminderRecord) => {
+      setDueBusyId(reminder.id);
+      try {
+        await completeReminder(reminder.id, true);
+        setDueAlerts((prev) =>
+          prev.filter((item) => item.reminder.id !== reminder.id),
+        );
+        notify(
+          reminder.repeat === "once"
+            ? "Reminder completed."
+            : "Moved to next occurrence.",
+        );
+      } catch (cause) {
+        notify(toBackendError(cause).message);
+      } finally {
+        setDueBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const handleDueSnooze = useCallback(
+    async (reminder: ReminderRecord) => {
+      setDueBusyId(reminder.id);
+      try {
+        const next = new Date(Date.now() + 10 * 60 * 1000);
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const offsetMin = -next.getTimezoneOffset();
+        const sign = offsetMin >= 0 ? "+" : "-";
+        const absOff = Math.abs(offsetMin);
+        const localIso = `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T${pad(next.getHours())}:${pad(next.getMinutes())}:${pad(next.getSeconds())}${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`;
+        await updateReminder({ id: reminder.id, due: localIso, allDay: false });
+        setDueAlerts((prev) =>
+          prev.filter((item) => item.reminder.id !== reminder.id),
+        );
+        notify("Snoozed 10 minutes.");
+      } catch (cause) {
+        notify(toBackendError(cause).message);
+      } finally {
+        setDueBusyId(null);
+      }
+    },
+    [notify],
+  );
+
+  const handleDueDismiss = useCallback((id: number) => {
+    setDueAlerts((prev) => prev.filter((item) => item.reminder.id !== id));
+  }, []);
+
   const hasMessages = turns.length > 0;
   const canSend = inputValue.trim().length > 0;
 
@@ -624,6 +764,8 @@ function App() {
         <ActivityPage key={`activity-${workspaceResetKey}`} topbar={topbarShared} />
       )}
 
+      {activePage === "file-graph" && <Suspense fallback={<p role="status">Loading files…</p>}><FileGraphPage topbar={topbarShared} nodeSize={settings.graphNodeSize} gravity={settings.graphGravity} /></Suspense>}
+
       {activePage === "indexed-files" && (
         <IndexedFilesPage
           key={`indexed-files-${workspaceResetKey}`}
@@ -633,7 +775,14 @@ function App() {
         />
       )}
 
-      {activePage === "generated" && <GeneratedFilesPage topbar={topbarShared} />}
+      {activePage === "for-you" && (
+        <ForYouPage
+          key={`for-you-${workspaceResetKey}`}
+          topbar={topbarShared}
+          insightsVersion={insightsVersion}
+          onNotify={notify}
+        />
+      )}
 
       {activePage === "notes" && (
         <NotesPage
@@ -648,6 +797,7 @@ function App() {
         <RemindersPage
           key={`reminders-${workspaceResetKey}`}
           topbar={topbarShared}
+          remindersVersion={remindersVersion}
           onNotify={notify}
         />
       )}
@@ -687,6 +837,54 @@ function App() {
         onSelectPage={handleSelectPage}
         onChangeTheme={handleChangeTheme}
       />
+
+      {dueAlerts.length > 0 && (
+        <aside
+          className="due-banner-stack"
+          aria-label="Due reminders"
+          role="region"
+        >
+          {dueAlerts.map(({ reminder, missed }) => (
+            <div key={reminder.id} className="due-banner" role="alert">
+              <div className="due-banner-head">
+                <div className="due-banner-title-row">
+                  <strong>{reminder.title}</strong>
+                  {missed && <span className="badge badge-missed">Missed</span>}
+                </div>
+                <button
+                  type="button"
+                  className="icon-button due-banner-close"
+                  aria-label={`Dismiss notification for ${reminder.title}`}
+                  onClick={() => handleDueDismiss(reminder.id)}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+              {reminder.note && (
+                <p className="due-banner-note">{reminder.note}</p>
+              )}
+              <div className="due-banner-actions">
+                <button
+                  type="button"
+                  className="btn-primary btn-xs"
+                  disabled={dueBusyId === reminder.id}
+                  onClick={() => void handleDueComplete(reminder)}
+                >
+                  Done
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  disabled={dueBusyId === reminder.id}
+                  onClick={() => void handleDueSnooze(reminder)}
+                >
+                  Snooze 10 min
+                </button>
+              </div>
+            </div>
+          ))}
+        </aside>
+      )}
 
       <div
         id="notice"

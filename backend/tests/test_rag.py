@@ -7,7 +7,7 @@ import numpy as np
 from backend.AI import rag
 from backend.embedding.search import SearchResult
 
-MODEL = Path(__file__).resolve().parents[1] / "models/gemma-4-e2b/gemma-4-E2B-it-Q4_0.gguf"
+MODEL = Path(__file__).resolve().parents[1] / "models/gemma-4-e2b/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
 
 
 def hit(text: str, path: str = "/notes/offside.txt", page: int | None = None, heading: str | None = "Rules",

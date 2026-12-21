@@ -1,34 +1,62 @@
-"""Render metadata for the source-history schema; never opens the application DB."""
+"""Render the actual SQLite schema or an isolated, fully migrated implementation schema.
+
+No ORM models are copied here. Live mode uses a read-only SQLite connection.
+Implemented mode runs migrations only in an in-memory database.
+"""
 import argparse
 from pathlib import Path
-from eralchemy import render_er
-from backend.database.main import Base
+import sqlite3
+
+from sqlalchemy import MetaData, create_engine
+
+from backend.database.main import DATABASE_PATH, initialize_database
 
 
-def visualize_database(output_path: Path = Path("/tmp/core-database-schema.svg")) -> None:
-    from graphviz import Source
-    dot = render_er(Base, None, mode="dot", sort_mode="original").decode()
-    dot = dot.replace('graph [rankdir=LR];', 'graph [rankdir=LR, bgcolor="white", pad="0.4", fontname="Helvetica", fontsize=19, labelloc=t, label="CORE — IMPLEMENTED SOURCE-SPECIFIC SCHEMA\"];')
-    dot = dot.replace('CELLBORDER="1" CELLPADDING="4"', 'CELLBORDER="1" COLOR="#c2cddd" CELLPADDING="5"')
-    dot = dot.replace('<TR><TD><B><FONT POINT-SIZE="16">', '<TR><TD BGCOLOR="#163b70"><B><FONT COLOR="white" POINT-SIZE="16">')
-    seen: set[str] = set()
-    lines: list[str] = []
-    for line in dot.splitlines():
-        if line.startswith('"segments":"context_id" -- '):
-            continue
-        if ' -- ' in line:
-            key = line.split(' [', 1)[0]
-            if key in seen:
-                continue
-            seen.add(key)
-            if line.startswith('"files":"id" -- "links":'):
-                line = line.replace('headlabel=<<FONT>1</FONT>>', 'headlabel=<<FONT>0..N</FONT>>')
-        lines.append(line)
-    source = "\n".join(lines)
-    output_path.write_bytes(source.encode() if output_path.suffix == ".dot" else Source(source).pipe(format=output_path.suffix.lstrip(".")))
+def schema_metadata(database: Path = DATABASE_PATH, *, schema: str = "live") -> MetaData:
+    if schema == "live":
+        database = database.expanduser().resolve()
+        if not database.is_file():
+            raise FileNotFoundError(database)
+        uri = database.as_uri() + "?mode=ro"
+        engine = create_engine("sqlite://", creator=lambda: sqlite3.connect(uri, uri=True))
+    elif schema == "implemented":
+        engine = create_engine("sqlite://")
+        initialize_database(engine)
+    else:
+        raise ValueError("Choose live or implemented schema")
+    try:
+        metadata = MetaData()
+        metadata.reflect(bind=engine)
+        return metadata
+    finally:
+        engine.dispose()
+
+
+def visualize_database(output_path: Path = Path("/tmp/core-database-schema.svg"), *,
+                       database: Path = DATABASE_PATH, schema: str = "live") -> None:
+    from eralchemy import render_er
+    metadata = schema_metadata(database, schema=schema)
+    dot = render_er(metadata, None, mode="dot", sort_mode="original")
+    if isinstance(dot, bytes):
+        dot = dot.decode()
+    # Keep every table and relationship. The old script hid a real segment/context edge.
+    output_path = output_path.expanduser().resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.suffix == ".dot":
+        output_path.write_text(dot)
+    else:
+        from graphviz import Source
+        fmt = output_path.suffix.lstrip(".")
+        if fmt not in {"svg", "png", "pdf"}:
+            raise ValueError("Choose an .svg, .png, .pdf or .dot output")
+        output_path.write_bytes(Source(dot).pipe(format=fmt))
+    print(f"Rendered {len(metadata.tables)} tables from {schema} schema into {output_path}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Render the schema without touching the application database")
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("/tmp/core-database-schema.svg"))
-    visualize_database(parser.parse_args().output)
+    parser.add_argument("--database", type=Path, default=DATABASE_PATH)
+    parser.add_argument("--schema", choices=("live", "implemented"), default="live")
+    args = parser.parse_args()
+    visualize_database(args.output, database=args.database, schema=args.schema)

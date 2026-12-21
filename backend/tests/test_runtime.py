@@ -6,10 +6,56 @@ import unittest
 
 from sqlalchemy import select
 
-from backend.AI import background, tools
-from backend.database.main import Recap, RuntimeState
+from backend.AI import tools
+from backend.database.main import RuntimeState
 from backend.server.jobs import Queue, Schedule, ASSIST, LINK, REVIEW, USER
-from backend.tests.test_context import BASE, DatabaseTest, job
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.context import pipeline
+from backend.database.main import DesktopActivity, initialize_database
+from backend.server.jobs import Job
+
+BASE = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+
+def job():
+    return Job("review", 1, None, 0)
+
+
+def encode(texts):
+    return [[0, 1] if "passport" in t.lower() else [1, 0] for t in texts]
+
+
+class DatabaseTest(unittest.TestCase):
+    """A fresh database; windows become segments through the context pipeline (backend/context)."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.engine = create_engine(f"sqlite:///{Path(folder.name) / 'test.db'}")
+        self.addCleanup(self.engine.dispose)
+        initialize_database(self.engine)
+        self.sessions = sessionmaker(bind=self.engine)
+
+    def window(self, title, start, seconds=60, kind="active", app="Code"):
+        with self.sessions.begin() as db:
+            row = DesktopActivity(application=app, window_title=title, type=kind,
+                                  started_at=BASE + timedelta(seconds=start),
+                                  ended_at=BASE + timedelta(seconds=start + seconds))
+            db.add(row)
+            db.flush()
+            return row.id
+
+    def batch(self):
+        return pipeline.run(self.sessions, encode, "test", now=BASE + timedelta(minutes=12))
+
+    def rows(self, cls):
+        with self.sessions() as db:
+            return list(db.scalars(select(cls).order_by(*cls.__table__.primary_key)))
 
 
 class QueueTests(unittest.TestCase):
@@ -130,26 +176,24 @@ class ScheduleTests(DatabaseTest):
         self.assertEqual(run.due, {"review": 18000, "assist": 21600})
 
     def test_combined_opportunity_reviews_first_and_suppresses_duplicates(self):
-        from backend.context import review
         from backend.database.main import Context
         clock = [0]
         queue = Queue(resources=lambda: {"optionalAllowed":True})
         self.addCleanup(queue.close)
-        with self.sessions.begin() as db:
-            db.add(RuntimeState(key="recaps", value=True))
         self.window("Core retrieval work", 0, 640)
         self.batch()
         entered, resume, finished = Event(), Event(), Event()
         calls = []
         def classify(j):
+            from backend.context import review
             entered.set()
             resume.wait(3)
-            review.run(self.sessions, "test", j, Mock(side_effect=AssertionError()))
+            self.batch()
+            # a segment that opened its own context is not a question for the local model
+            review.run(self.sessions, "test", j, Mock(side_effect=AssertionError()), BASE + timedelta(hours=1))
             calls.append("review")
         def draft(j):
             self.assertEqual(len(self.rows(Context)), 1)
-            background.assist(j, self.sessions, BASE+timedelta(hours=1),
-                              Mock(return_value=background.Draft(text="Review retrieval work", citations=[1])))
             calls.append("draft")
             finished.set()
         run = Schedule(self.sessions, queue, classify, draft, lambda: clock[0])
@@ -161,57 +205,6 @@ class ScheduleTests(DatabaseTest):
         resume.set()
         self.assertTrue(finished.wait(3))
         self.assertEqual(calls, ["review", "draft"])
-        self.assertEqual(len(self.rows(Recap)), 1)
-
-    def test_no_recap_without_evidence_or_when_disabled_mid_call(self):
-        generate = Mock(side_effect=AssertionError())
-        with self.sessions.begin() as db:
-            db.add(RuntimeState(key="recaps",value=True))
-        self.window("New Tab", 0)
-        self.batch()
-        background.assist(job(), self.sessions, BASE+timedelta(hours=1), generate)
-        def disable(prompt, payload, schema):
-            self.assertEqual(payload["activities"][0]["refs"], [["desktop_activities",2]])
-            with self.sessions.begin() as db:
-                db.get(RuntimeState,"recaps").value = False
-            return background.Draft(text="Check the tests.",citations=[1])
-        self.window("Core tests", 3)
-        self.batch()
-        background.assist(job(), self.sessions, BASE+timedelta(hours=1), disable)
-        self.assertEqual(self.rows(Recap), [])
-
-    def test_explicit_recap_export_preserves_edits_and_sources(self):
-        from backend.server.main import Server, RequestError
-        from pathlib import Path
-        server = Server(None, self.sessions)
-        self.addCleanup(server.close)
-        server.watcher = Mock(folder=self.root)
-        with self.sessions.begin() as db:
-            db.add(Recap(id=1, text="Review the search index.", fingerprint="abcd",
-                         sources=[dict(text="Core", refs=[["desktop_activities",7]])]))
-        path = Path(server.save_recap({"id":1})["path"])
-        self.assertEqual(path.parent, self.root / "generated")
-        self.assertIn("desktop_activities #7", path.read_text())
-        server.save_recap({"id":1})
-        path.write_text("my edits")
-        with self.assertRaises(RequestError):
-            server.save_recap({"id":1})
-        self.assertEqual(path.read_text(), "my edits")
-
-    def test_recap_opt_in_provenance_and_dedup(self):
-        generate = Mock(return_value=background.Draft(text="Review vector retrieval.", citations=[1]))
-        now = BASE + timedelta(minutes=50)
-        self.window("vector retrieval", 0)
-        self.batch()
-        background.assist(job(), self.sessions, now, generate)
-        generate.assert_not_called()
-        with self.sessions.begin() as db:
-            db.add(RuntimeState(key="recaps", value=True))
-        background.assist(job(), self.sessions, now, generate)
-        background.assist(job(), self.sessions, now+timedelta(hours=2), generate)
-        generate.assert_called_once()
-        with self.sessions() as db:
-            self.assertEqual(db.scalar(select(Recap)).sources[0]["refs"], [["desktop_activities",1]])
 
 
 class ToolTests(unittest.TestCase):

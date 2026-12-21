@@ -10,7 +10,7 @@ DEFAULTS = dict(workspaceName="My Core workspace", language="en", sendKey="enter
     reducedMotion=False, filesOnly=True, model="core-balanced", creativity="Balanced",
     autoNotes=True, ambientReminders=True, memoryWindow="90d", briefEnabled=True,
     briefTime="08:30", quietEnabled=True, quietStart="22:00", quietEnd="08:00",
-    desktopAlerts=False, soundCue=True, localOnly=True)
+    desktopAlerts=False, soundCue=True, localOnly=True, graphNodeSize=2, graphGravity=5)
 ENUMS = dict(language={"en","tr","de"}, sendKey={"enter","cmd-enter"},
     model={"core-fast","core-balanced","core-deep"}, creativity={"Precise","Balanced","Creative"},
     memoryWindow={"30d","90d","all"})
@@ -41,6 +41,8 @@ def update(values):
     for key, value in values.items():
         if type(value) is not type(DEFAULTS[key]):
             raise ValueError("Invalid setting type: " + key)
+        if key in ("graphNodeSize", "graphGravity") and not 1 <= value <= (8 if key == "graphNodeSize" else 20):
+            raise ValueError("Graph setting out of range")
         if key in ENUMS and value not in ENUMS[key]:
             raise ValueError("Invalid setting value: " + key)
         if key in ("briefTime","quietStart","quietEnd"):

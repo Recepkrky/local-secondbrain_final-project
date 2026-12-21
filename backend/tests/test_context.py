@@ -1,327 +1,389 @@
-"""Scored assignments and incremental review on isolated databases."""
+"""The context pipeline (backend/context): items, threads, decisions, a run over a database, and edits."""
+import re
 import tempfile
 import unittest
+import zlib
+from unittest.mock import Mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import Mock
 
 import numpy as np
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from backend.context import pipeline, queries, review
-from backend.context.flow import Candidate, match, rank, unit
-from backend.context.items import describe_window
-from backend.context.job import ContextJob
-from backend.database.main import (BrowserCaptureRecord, BrowserResource, Context, DesktopActivity,
-                                   Description, Evidence, MediaSpanRecord, Segment, initialize_database)
-from backend.server.jobs import Job
+from backend.context import pipeline, queries
+from backend.context.flow import ContextView, Draft, decide, groups_to_open, threads
+from backend.context.items import HOME, Item, Rows, build_items, describe_window, generic_terminal_titles
+from backend.database.main import (
+    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, MediaSpanRecord, Segment, initialize_database,
+)
 
+MODEL = "test-model"
 BASE = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
 
-def encode(texts):
-    return [[0, 1] if "passport" in t.lower() else [1, 0] for t in texts]
+def encode(texts: list[str]) -> np.ndarray:
+    """Bag of words: texts that share words are similar, texts that do not are orthogonal."""
+    vectors = np.zeros((len(texts), 512), dtype=np.float32)
+    for row, text in enumerate(texts):
+        for word in re.findall(r"\w+", text.lower()):
+            vectors[row, zlib.crc32(word.encode()) % 512] += 1.0
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    return vectors / np.where(norms == 0, 1, norms)
 
 
-def job():
-    return Job("review", 1, None, 0)
+def item(text: str, start: int, minutes: float, anchors: set[str] | None = None, weak: bool = False,
+         app: str = "Terminal") -> Item:
+    begin = BASE + timedelta(minutes=start)
+    result = Item(begin, begin + timedelta(minutes=minutes), "span", "desktop", app, text, anchors or set(),
+                  [("desktop_activities", start)], weak=weak)
+    result.vec = encode([text])[0]
+    return result
 
 
-class DatabaseTest(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.engine = create_engine(f"sqlite:///{self.root / 'test.db'}")
-        self.addCleanup(self.engine.dispose)
+class ItemTests(unittest.TestCase):
+
+    def test_titles_become_content_without_template_words(self) -> None:
+        self.assertEqual(describe_window("Terminal", "core — ✳ fix the tests — claude — 120×40"),
+                         ("core: fix the tests, claude", {"folder:core"}, "Terminal"))
+        self.assertEqual(describe_window("Code", "main.py — core")[:2], ("core: main.py", {"folder:core"}))
+        self.assertEqual(describe_window("Google Chrome", "(3) Israel vs Turkey - YouTube - Ses çalıyor - Google Chrome - Ada")[0::2],
+                         ("Israel vs Turkey", "YouTube"))
+        self.assertIsNone(describe_window("Google Chrome", "New Tab - Google Chrome"))
+        self.assertEqual(describe_window("Önizleme", "paper.pdf – Sayfa 3 / 22")[:2], ("paper.pdf", {"doc:paper.pdf"}))
+
+    def test_a_task_title_seen_under_several_folders_is_not_a_topic(self) -> None:
+        generic = generic_terminal_titles(["a — inspect the folder — claude", "b — inspect the folder — claude",
+                                           "a — write the report — claude"])
+        self.assertEqual(generic, frozenset({"inspect the folder, claude"}))
+        self.assertEqual(describe_window("Terminal", "b — inspect the folder — claude", generic)[0], "b")
+
+    def test_email_captures_are_named_by_their_subject(self) -> None:
+        from backend.context.items import describe_capture
+        outlook = describe_capture("outlook", "email_viewed", "Posta - Recep KARAKAYA - Outlook",
+                                   {"subject": "Final exam date"})
+        self.assertEqual(outlook[0], "Final exam date")
+        self.assertEqual(outlook[3], "Outlook")
+        sent = describe_capture("outlook", "email_send_clicked", "Posta - Recep KARAKAYA - Outlook", {"subject": "CDTP"})
+        self.assertEqual((sent[0], sent[3]), ("CDTP", "Outlook, sent"))
+        gmail = describe_capture("gmail", "email_viewed", "Randevu - me@example.com - Gmail", {"subject": "Randevu"})
+        self.assertEqual((gmail[0], gmail[3]), ("Randevu", "Gmail"))
+
+    def test_noise_is_reported_and_captures_enrich_their_window(self) -> None:
+        at = BASE.replace(tzinfo=None)
+        rows = Rows(
+            desktop=[
+                {"id": 1, "application": "desktop", "window_title": "desktop", "type": "active",
+                 "started_at": at, "ended_at": at + timedelta(minutes=2)},
+                {"id": 2, "application": "Safari", "window_title": "Gear Compared - YouTube", "type": "active",
+                 "started_at": at, "ended_at": at + timedelta(seconds=3)},
+                {"id": 3, "application": "Google Chrome", "window_title": "Gear Compared - YouTube - Google Chrome",
+                 "type": "active", "started_at": at, "ended_at": at + timedelta(minutes=4)},
+                {"id": 4, "application": "Terminal", "window_title": "x", "type": "idle",
+                 "started_at": at, "ended_at": at + timedelta(minutes=9)},
+            ],
+            captures=[{"id": "c1", "occurred_at": at + timedelta(minutes=1), "adapter": "youtube", "type": "video_watched",
+                       "title": "YouTube", "data": {"data": {"videoTitle": "Gear Compared", "channelName": "Statewide"}}}],
+        )
+        built = build_items(rows)
+        self.assertEqual(built.noise, {("desktop_activities", 1): "Core's own window",
+                                       ("desktop_activities", 2): "shorter than 5 s", ("desktop_activities", 4): "idle"})
+        [window] = built.items
+        self.assertEqual((window.text, window.label), ("Gear Compared — Statewide", "YouTube"))
+        self.assertEqual(window.refs, [("desktop_activities", 3), ("browser_captures", "c1")])  # counted once
+
+
+class FlowTests(unittest.TestCase):
+
+    def test_a_home_folder_shell_joins_the_sessions_project(self) -> None:
+        project = item("core: python server", 0, 10, {"folder:core"})
+        video = item("Israel vs Turkey", 12, 5, app="Google Chrome")
+        shell = item(f"{HOME}: claude", 14, 20, weak=True)
+        groups = threads([project, video, shell])
+        core = next(group for group in groups if project in group)
+        self.assertIn(shell, core)
+        draft = Draft(core)
+        self.assertEqual(draft.anchor, "folder:core")
+        self.assertAlmostEqual(float(draft.centroid @ project.vec), 1.0, places=5)  # the shell has no say in the topic
+
+    def test_decisions(self) -> None:
+        core = ContextView(1)
+        core.add(encode(["core python server"])[0], 900, "folder:core", False)
+        videos = ContextView(2)
+        videos.add(encode(["israel turkey war"])[0], 900, None, False)
+        contexts = [core, videos]
+        rule = decide(encode(["anything"])[0], "folder:core", 60, contexts, True)
+        self.assertEqual((rule.context_id, rule.method), (1, "rule"))
+        # another project folder is another context even when the titles look alike
+        other = decide(encode(["core python server"])[0], "folder:homework", 900, contexts, True)
+        self.assertEqual((other.context_id, other.method), (None, "new"))
+        similar = decide(encode(["israel turkey war"])[0], None, 60, contexts, True)
+        self.assertEqual((similar.context_id, similar.method), (2, "similarity"))
+        short = decide(encode(["cooking pasta"])[0], None, 300, contexts, True)
+        self.assertEqual((short.context_id, short.method, short.reason), (None, None, "too short to open a context"))
+        # the user split the folder's work: the closest of the two, never a third context
+        report = ContextView(3)
+        report.add(encode(["core thesis report latex"])[0], 900, "folder:core", False)
+        split = decide(encode(["thesis report"])[0], "folder:core", 900, [*contexts, report], True)
+        self.assertEqual((split.context_id, split.method), (3, "rule"))
+
+    def test_similar_unassigned_segments_open_a_context_together(self) -> None:
+        pool = [("a", encode(["pasta recipe"])[0], None, 400.0), ("b", encode(["pasta recipe"])[0], None, 300.0),
+                ("c", encode(["tax forms"])[0], None, 900.0)]
+        self.assertEqual(groups_to_open(pool), [["a", "b"]])
+
+
+class PipelineTests(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.engine = create_engine(f"sqlite:///{Path(self.folder.name) / 'test.db'}")
         initialize_database(self.engine)
         self.sessions = sessionmaker(bind=self.engine)
 
-    def window(self, title, start, seconds=1, kind="active", app="Code"):
+    def tearDown(self) -> None:
+        self.engine.dispose()
+        self.folder.cleanup()
+
+    def window(self, application: str, title: str, start: datetime, minutes: float) -> int:
         with self.sessions.begin() as db:
-            row = DesktopActivity(application=app, window_title=title, type=kind,
-                                  started_at=BASE + timedelta(seconds=start),
-                                  ended_at=BASE + timedelta(seconds=start+seconds))
+            row = DesktopActivity(platform="darwin", application=application, window_title=title, type="active",
+                                  started_at=start, ended_at=start + timedelta(minutes=minutes))
             db.add(row)
             db.flush()
             return row.id
 
-    def batch(self, encoder=encode, limit=32):
-        return pipeline.run(self.sessions, encoder, "test", now=BASE + timedelta(minutes=10), limit=limit)
+    def session_a(self) -> None:
+        self.window("Terminal", "core — python3 ◂ python3 -m backend.server — 120×40", BASE, 15)
+        self.window("Code", "main.py — core", BASE + timedelta(minutes=15), 10)
+        self.window("Google Chrome", "Pasta Recipe Ideas - YouTube - Google Chrome", BASE + timedelta(minutes=25), 4)
+        self.window("desktop", "desktop", BASE + timedelta(minutes=29), 2)
+        self.window("Finder", "core", BASE + timedelta(minutes=31), 1)
 
-    def rows(self, cls):
+    def run_at(self, now: datetime, **options) -> dict:
+        return pipeline.run(self.sessions, encode, MODEL, now=now, **options)
+
+    def segments(self) -> list[Segment]:
         with self.sessions() as db:
-            return list(db.scalars(select(cls).order_by(*cls.__table__.primary_key)))
+            return list(db.scalars(select(Segment).order_by(Segment.started_at)))
 
-
-class PipelineTests(DatabaseTest):
-    def test_manual_classification_skips_resumed_segment_across_batches(self):
-        runner = ContextJob(self.sessions, encode, "test", max_batch=1)
-        self.window("Core vector search", 0, 600)
-        self.assertFalse(runner.run_now(job())["changed"])
-        self.window("Send passport confirmation", 601, app="Mail")
-        self.window("Core vector search", 603)
-        result = runner.run_now(job())
-        self.assertTrue(result["deferredLatest"])
-        self.assertEqual(result["segments"], 1)
-        core, mail = self.rows(Segment)
-        self.assertIsNone(core.assigned_at)
-        self.assertIsNotNone(mail.assigned_at)
-        self.assertFalse(runner.run_now(job())["changed"])
-        self.assertTrue(review.run(self.sessions, "test", job(), now=BASE + timedelta(minutes=12))["deferredLatest"])
-        self.assertEqual(review.run(self.sessions, "test", job(), now=BASE + timedelta(hours=1))["assigned"], 1)
-
-    def test_only_bare_desktop_focus_is_removed_before_embedding(self):
-        empty = self.window("desktop", 0, 45, app="Desktop")
+    def test_file_events_are_noise_not_activity(self) -> None:
+        from backend.database.main import FileEvent
+        self.session_a()
         with self.sessions.begin() as db:
-            db.get(DesktopActivity, empty).data = {
-                "kind": "focus_span", "app_id": "desktop", "document_path": None, "end_reason": "no_focus"}
-        encoder = Mock(side_effect=encode)
-        self.assertEqual(self.batch(encoder)["noise"], 1)
-        encoder.assert_not_called()
-        self.assertFalse(self.rows(Segment))
-        self.assertEqual(self.batch()["count"], 0)
-        self.assertEqual(self.rows(DesktopActivity)[0].assignment_reason, "noise: empty desktop focus")
+            # The watcher indexing a folder an hour later: no window was used then.
+            for n in range(30):
+                db.add(FileEvent(type="indexed", path=f"/ders/odev/resim_{n}.png",
+                                 occurred_at=BASE + timedelta(hours=1, seconds=n)))
+            db.add(FileEvent(type="deleted", path="/ders/old.pdf", occurred_at=BASE + timedelta(minutes=20)))
+        before = len(self.segments())
+        self.run_at(BASE + timedelta(days=1))
+        with self.sessions() as db:
+            events = list(db.scalars(select(FileEvent)))
+            self.assertTrue(all(e.segment_id is None and e.context_id is None for e in events))
+            self.assertEqual({e.assignment_reason for e in events}, {"noise: file event"})
+            names = set(db.scalars(select(Context.name)))
+        self.assertEqual(names, {"core"})  # no context from the indexed files
+        self.assertFalse(any("resim" in (s.title or "") for s in self.segments()))
+        self.assertEqual(self.run_at(BASE + timedelta(days=1)), {"changed": False})  # read once
+        self.assertGreaterEqual(len(self.segments()), before)
 
-        for i, payload in enumerate([{"document_path": "/work/report"}, {"text": "important"}]):
-            key = self.window("desktop", 50+i, app="Desktop")
-            with self.sessions.begin() as db:
-                db.get(DesktopActivity, key).data = payload
-        self.window("desktop", 53, kind="click", app="Desktop")
-        self.window("desktop", 55, app="Code")
-        self.window("Select File", 57, app="Desktop")
-        self.window("Passport renewal", 59, app="Mail")
-        self.assertEqual(self.batch()["noise"], 0)
-        self.assertTrue(all(row.segment_id for row in self.rows(DesktopActivity)[1:]))
+    def test_a_run_builds_segments_and_opens_contexts(self) -> None:
+        self.session_a()
+        self.window("Terminal", "core — python3 ◂ python3 -m backend.server — 120×40", BASE + timedelta(days=1), 3)
+        result = self.run_at(BASE + timedelta(days=2))
+        self.assertEqual((result["contextsOpened"], result["noise"]), (1, 2))
+        with self.sessions() as db:
+            [context] = db.scalars(select(Context))
+            self.assertEqual((context.name, context.name_source, context.status), ("core", "anchor", "provisional"))
+            rows = list(db.scalars(select(DesktopActivity)))
+            # every row ends up in a segment or is marked as noise, so it is not read again
+            self.assertTrue(all(row.segment_id or row.assignment_reason.startswith("noise: ") for row in rows))
+        core_a, video, core_b = self.segments()
+        self.assertEqual((core_a.context_id, core_a.assignment_method, core_a.anchor), (context.id, "new", "folder:core"))
+        self.assertEqual((core_b.context_id, core_b.assignment_method), (context.id, "rule"))  # the next day, same folder
+        self.assertEqual((video.context_id, video.assignment_reason), (None, "too short to open a context"))
+        self.assertEqual({s.status for s in (core_a, video, core_b)}, {"closed"})
+        self.assertEqual(self.run_at(BASE + timedelta(days=2)), {"changed": False})
 
-    def test_content_keywords_are_embedded_and_cached(self):
-        key = self.window("Untitled", 0)
+    def test_the_open_session_is_rebuilt_until_it_closes(self) -> None:
+        self.window("Terminal", "core — python3 ◂ python3 -m backend.server — 120×40", BASE, 12)
+        self.run_at(BASE + timedelta(minutes=14))
+        [open_] = self.segments()
+        self.assertEqual(open_.status, "active")
+        self.window("Code", "main.py — core", BASE + timedelta(minutes=13), 8)
+        # quiet for 20 minutes in the database, but a window has been in focus since then
+        self.run_at(BASE + timedelta(minutes=41), ongoing=BASE + timedelta(minutes=22))
+        [still_open] = self.segments()
+        self.assertEqual((still_open.id, still_open.status, still_open.active_seconds), (open_.id, "active", 1200.0))
+        self.run_at(BASE + timedelta(hours=2))
+        [closed] = self.segments()
+        self.assertEqual((closed.id, closed.status), (open_.id, "closed"))
+        with self.sessions() as db:
+            self.assertEqual(len(list(db.scalars(select(Context)))), 1)  # opened once, not on every run
+
+    def test_a_capture_and_music_join_the_segment_they_happened_in(self) -> None:
+        self.session_a()
         with self.sessions.begin() as db:
-            db.get(DesktopActivity, key).data = {"content": "FAISS embeddings similarity vector search"}
-        encoder = Mock(side_effect=encode)
-        self.batch(encoder)
-        self.assertIn("Keywords:", encoder.call_args.args[0][0])
-        self.assertIn("faiss", encoder.call_args.args[0][0])
-        listed = queries.list_segments(self.sessions, None, 10)
-        self.assertIn("Keywords:", listed[0]["items"][0]["text"])
-        key = self.window("Untitled", 2)
-        with self.sessions.begin() as db:
-            db.get(DesktopActivity, key).data = {"content": "FAISS embeddings similarity vector search"}
-        encoder.reset_mock()
-        self.batch(encoder)
-        encoder.assert_not_called()
-
-    def test_browser_capture_replaces_matching_window_in_batch(self):
-        from backend.context.items import Rows, build_items
-        rows = Rows(
-            desktop=[dict(id=1, application="Google Chrome", window_title="Passport renewal - Gmail - Google Chrome",
-                          type="active", started_at=BASE, ended_at=BASE + timedelta(seconds=30), data={})],
-            captures=[dict(id=2, adapter="gmail", type="email_viewed", title="Passport renewal",
-                           occurred_at=BASE + timedelta(seconds=10), data={"data": {"subject": "Passport renewal",
-                           "body": "Please renew the passport"}})])
-        result = build_items(rows)
-        self.assertEqual(len(result.items), 1)
-        self.assertEqual(result.items[0].source, "browser")
-        self.assertEqual(result.items[0].seconds, 30)
-        self.assertEqual(len(result.items[0].refs), 2)
-
-    def test_processing_copies_and_short_actions(self):
-        self.assertEqual(describe_window("Terminal", "core — ✳ fix tests — 120×40")[0], "core: fix tests")
-        title = "(3) Send passport - Gmail - Google Chrome"
-        self.window(title, 1, app="Google Chrome")
-        self.window("status report", 2, app="Finder")
-        self.window("New Tab", 3, app="Firefox")
-        self.window("unchanged", 4, kind="collector.heartbeat")
-        self.window("resting", 5, kind="idle")
-        self.assertEqual(self.batch()["noise"], 2)
-        self.assertEqual(self.rows(DesktopActivity)[0].window_title, title)
-        self.assertEqual(self.rows(Segment)[0].title, "Send passport")
-        self.assertTrue(self.rows(Evidence)[2].weak)
-        self.assertEqual(len(queries.list_segments(self.sessions, None, 10)), 3)
-        self.assertEqual(self.rows(Context), [])
-
-    def test_count_time_and_rollover_during_encode_and_restart(self):
-        clock = [0]
-        calls = []
-        def slow(texts):
-            calls.append(texts)
-            self.window("main.py — Core", 2)
-            return encode(texts)
-        runner = ContextJob(self.sessions, slow, "test", max_batch=2, wait=10, clock=lambda: clock[0])
-        self.window("main.py — Core", 0)
-        self.assertFalse(runner.batch())
-        self.window("main.py — Core", 1)
-        self.assertEqual(runner.batch(), 2)
-        self.assertIsNone(self.rows(DesktopActivity)[-1].segment_id)
-        clock[0] = 10
-        self.assertEqual(runner.batch(), 1)
-        self.assertEqual(len(calls), 1)
-        [observation] = self.rows(Evidence)
-        self.assertEqual((observation.seconds, len(observation.refs)), (3, 3))
-        self.window("passport pickup", 3)
-        with self.assertRaises(RuntimeError):
-            self.batch(Mock(side_effect=RuntimeError()))
-        self.assertIsNone(self.rows(DesktopActivity)[-1].segment_id)
-        self.batch()
-        self.assertEqual(len(self.rows(Segment)), 2)
-        self.assertEqual(self.batch()["count"], 0)
-
-    def test_tutorial_and_email_and_resume(self):
-        self.window("Core: FAISS vector search for local notes", 0, 600)
-        with self.sessions.begin() as db:
-            r = BrowserResource(identity_key="k", event_id="e", main_type="item", adapter="youtube",
-                                type="video_watched", occurred_at=BASE, url="https://youtube.com/watch?v=1",
-                                title="Newer unrelated video", data={})
-            db.add(r)
+            resource = BrowserResource(identity_key="k", event_id="e", main_type="item", adapter="youtube",
+                                       type="video_watched", occurred_at=BASE, url="https://youtube.com/watch?v=1",
+                                       title="YouTube", data={})
+            db.add(resource)
             db.flush()
-            db.add(BrowserCaptureRecord(id="c1", resource_id=r.id, occurred_at=BASE + timedelta(seconds=601),
-                                        payload_hash="h", data={"data": {"videoTitle": "FAISS tutorial"}}))
-            db.add(MediaSpanRecord(platform="darwin", application="Spotify", started_at=BASE,
-                                   ended_at=BASE + timedelta(minutes=1)))
-        self.window("Send passport confirmation", 603, 1, app="Mail")
-        self.window("Core: FAISS vector search for local notes", 604)
-        while self.batch(limit=1)["count"]:
-            pass
-        first, mail, back = self.rows(DesktopActivity)
-        self.assertEqual(first.segment_id, self.rows(BrowserCaptureRecord)[0].segment_id)
-        self.assertEqual(first.segment_id, self.rows(MediaSpanRecord)[0].segment_id)
-        self.assertNotEqual(first.segment_id, mail.segment_id)
-        self.assertEqual(back.assignment_scores[0]["segment"], first.segment_id)
-        self.assertEqual(back.segment_id, first.segment_id)
-        core, interruption = self.rows(Segment)
-        self.assertEqual((core.active_seconds, interruption.active_seconds), (601, 1))
-        self.assertEqual((core.status, interruption.status), ("active", "suspended"))
-        self.assertEqual(len(self.rows(Description)), 3)
-        self.assertFalse(self.rows(Context))
-        generate = Mock(side_effect=AssertionError("No exception"))
-        self.assertEqual(review.run(self.sessions, "test", job(), generate)["contextsOpened"], 1)
-        self.assertFalse(review.run(self.sessions, "test", job(), generate)["changed"])
-        self.assertEqual(queries.list_segments(self.sessions, None, 5)[0]["seconds"], 1)
+            db.add(BrowserCaptureRecord(id="c1", resource_id=resource.id, occurred_at=BASE + timedelta(minutes=26),
+                                        payload_hash="h", data={"data": {"videoTitle": "Pasta Recipe Ideas",
+                                                                         "channelName": "Chef"}}))
+            db.add(MediaSpanRecord(platform="darwin", application="Spotify", title="Song", artist="Band",
+                                   started_at=BASE + timedelta(minutes=2), ended_at=BASE + timedelta(minutes=6)))
+        self.run_at(BASE + timedelta(days=1))
+        with self.sessions() as db:
+            capture = db.get(BrowserCaptureRecord, "c1")
+            window = db.scalar(select(DesktopActivity).where(DesktopActivity.application == "Google Chrome"))
+            self.assertEqual(capture.segment_id, window.segment_id)
+            core = db.scalar(select(Segment).where(Segment.anchor == "folder:core"))
+            self.assertEqual(db.scalar(select(MediaSpanRecord)).segment_id, core.id)
+        [segment] = queries.list_segments(self.sessions, None, 10)  # the video, unassigned
+        self.assertEqual(segment["items"][0]["text"], "Pasta Recipe Ideas — Chef")
 
-    def test_local_bge_return_with_interruption(self):
-        from backend.embedding.main import MODEL_DIR, load_model
-        from backend.tests.evaluate_segments import CORE, VIDEO, MAIL, RETURN
-        if not all((MODEL_DIR / name).is_file() for name in ("onnx/model.onnx", "tokenizer.json")):
-            self.skipTest("Requires locally installed BGE")
-        self.window(CORE, 0, 600)
-        self.window(VIDEO, 600, 15, app="Firefox")
-        self.window(MAIL, 615, 1, app="Mail")
-        self.window(RETURN, 616, 40)
-        self.batch(load_model().encode)
-        core, video, mail, resumed = self.rows(DesktopActivity)
-        self.assertEqual(core.segment_id, video.segment_id)
-        self.assertNotEqual(core.segment_id, mail.segment_id)
-        self.assertEqual(core.segment_id, resumed.segment_id)
-        self.assertEqual([s.active_seconds for s in self.rows(Segment)], [655, 1])
+    def test_user_edits_are_kept_by_later_runs(self) -> None:
+        self.session_a()
+        self.run_at(BASE + timedelta(days=1))
+        core_a, video = self.segments()
+        queries.move_segment(self.sessions, video.id, core_a.context_id)
+        moved = queries.move_segment(self.sessions, core_a.id, None)  # a new context of its own
+        queries.rename_context(self.sessions, moved["contextId"], "  Thesis   backend ")
+        self.window("Terminal", "core — python3 ◂ python3 -m backend.server — 120×40", BASE + timedelta(days=1), 12)
+        self.run_at(BASE + timedelta(days=2))
+        with self.sessions() as db:
+            video = db.get(Segment, video.id)
+            self.assertEqual(video.assignment_method, "user")
+            thesis = db.get(Context, moved["contextId"])
+            self.assertEqual((thesis.name, thesis.name_source, thesis.status), ("Thesis backend", "user", "active"))
+            # the old core context lost core_a to the user, so the next day's folder opens or joins by rule
+            rows = db.scalars(select(DesktopActivity).where(DesktopActivity.segment_id == video.id))
+            self.assertTrue(all(row.assignment_method == "user" for row in rows))
+        listing = queries.list_contexts(self.sessions)
+        self.assertEqual(listing["unassigned"], {"segments": 0, "seconds": 0})
+        first, second = (context["id"] for context in listing["contexts"][:2])
+        merged = queries.merge_contexts(self.sessions, first, second)
+        queries.confirm_context(self.sessions, second)
+        with self.sessions() as db:
+            self.assertIsNone(db.get(Context, first))
+            self.assertEqual(db.get(Context, second).status, "active")
+            self.assertTrue(all(s.context_id == second for s in db.scalars(select(Segment))))
+        self.assertGreaterEqual(merged["moved"], 1)
+        for invalid in (lambda: queries.rename_context(self.sessions, second, " "),
+                        lambda: queries.merge_contexts(self.sessions, second, second),
+                        lambda: queries.move_segment(self.sessions, 999, second),
+                        lambda: queries.confirm_context(self.sessions, first)):
+            with self.assertRaises(queries.EditError):
+                invalid()
 
-    def test_different_projects_and_a_common_stack_do_not_force_a_merge(self):
-        self.window("Core — FAISS retrieval pipeline", 0, 600, app="Terminal")
-        self.window("Clinic — FAISS retrieval pipeline", 610, 600, app="Terminal")
-        self.batch(lambda _: [[1,0], [.93,.368]])
-        self.assertEqual(len(self.rows(Segment)), 2)
-        review.run(self.sessions, "test", job(), Mock(return_value=review.Review(changes=[])))
-        self.assertEqual(len(self.rows(Context)), 2)
 
-    def test_later_return_reopens_same_id_and_excludes_the_gap(self):
-        self.window("main.py — Core", 0, 601)
-        self.batch()
-        review.run(self.sessions, "test", job(), now=BASE + timedelta(hours=1))
-        [before] = self.rows(Segment)
-        self.assertEqual(before.status, "closed")
-        self.window("Passport", 3601, 2)
-        self.window("main.py — Core", 3604, 20)
-        pipeline.run(self.sessions, encode, "test", now=BASE + timedelta(seconds=3625))
-        after, mail = self.rows(Segment)
-        self.assertEqual((after.id, after.active_seconds, after.status), (before.id,621,"active"))
-        self.assertEqual(mail.active_seconds, 2)
+if __name__ == "__main__":
+    unittest.main()
 
-    def test_edits_and_merges_survive_later_runs(self):
-        self.window("main.py — Core", 0, 600)
-        self.window("passport", 601, 1)
-        self.batch()
-        review.run(self.sessions, "test", job())
-        first, second = self.rows(Segment)
-        moved = queries.move_segment(self.sessions, second.id, None)["contextId"]
-        queries.rename_context(self.sessions, moved, "  Thesis   work ")
-        queries.confirm_context(self.sessions, moved)
-        queries.merge_contexts(self.sessions, first.context_id, moved)
-        self.window("passport", 602)
-        self.batch()
-        review.run(self.sessions, "test", job())
-        self.assertTrue(all(r.assignment_method == "user" for r in self.rows(DesktopActivity)))
-        self.assertEqual(self.rows(Context)[0].name, "Thesis work")
-        with self.assertRaises(queries.EditError):
-            queries.merge_contexts(self.sessions, moved, moved)
 
-    def test_exception_review_recomputes_before_classifying(self):
-        self.window("Core retrieval", 0, 605)
-        self.window("FAISS notes", 606)
-        self.batch(lambda _: [[1,0], [.78, .626]])
-        first, second = self.rows(Evidence)
-        def correct(prompt, items, schema, **kwargs):
-            self.assertEqual([it["item"] for it in items], [second.id])
-            return review.Review(changes=[review.Correction(item=second.id, target=first.segment_id, reason="Same work")])
-        self.assertEqual(review.run(self.sessions, "test", job(), correct)["corrected"], 1)
-        [segment] = self.rows(Segment)
-        self.assertEqual(segment.active_seconds, 606)
-        self.assertGreater(np.frombuffer(segment.centroid, np.float32)[1], .2)
-        self.assertTrue(all(row.context_id == segment.context_id for row in self.rows(DesktopActivity)))
+class ReviewTests(PipelineTests):
+    """The local model checks similarity decisions and unassigned segments (backend/context/review.py)."""
 
-    def test_failed_review_keeps_exception_pending_for_retry(self):
-        self.window("Core retrieval", 0, 605)
-        self.window("FAISS notes", 606)
-        self.batch(lambda _: [[1, 0], [.78, .626]])
-        unavailable = Mock(side_effect=FileNotFoundError("GGUF unavailable"))
-        result = review.run(self.sessions, "test", job(), unavailable)
-        self.assertIn("unavailable", result["reviewError"])
-        self.assertEqual([e.dirty for e in self.rows(Evidence)], [False, True])
-        retry = Mock(return_value=review.Review(changes=[]))
-        review.run(self.sessions, "test", job(), retry)
-        retry.assert_called_once()
-        review.run(self.sessions, "test", job(), retry)
-        retry.assert_called_once()
-        self.assertFalse(any(e.dirty for e in self.rows(Evidence)))
-
-    def test_coalescing_preserves_item_ids_and_separate_point_actions(self):
+    def segment(self, title: str, vector: list[float], minutes: float, context_id: int | None, method: str | None,
+                start: int) -> int:
+        from backend.context.pipeline import to_blob
+        begin = BASE + timedelta(hours=start)
         with self.sessions.begin() as db:
-            db.add(BrowserResource(id=1, identity_key="k", event_id="last", main_type="item",
-                                   adapter="gmail", type="email_send_clicked", occurred_at=BASE,
-                                   url="https://mail.example.org/compose", title="Updated subject", data={}))
+            segment = Segment(context_id=context_id, started_at=begin, ended_at=begin + timedelta(minutes=minutes),
+                              status="closed", title=title, active_seconds=minutes * 60,
+                              centroid=to_blob(np.asarray(vector, dtype=np.float32) / np.linalg.norm(vector)),
+                              embedding_model="test", assignment_method=method, decisions=[], unfinished_work=[])
+            db.add(segment)
             db.flush()
-            for i, main_type in enumerate(["item", "item", "event", "event"]):
-                db.add(BrowserCaptureRecord(id=f"mail{i}", resource_id=1, occurred_at=BASE+timedelta(seconds=i),
-                       payload_hash=str(i), data={"mainType":main_type, "title":"Passport", "data":{"subject":"Passport"}}))
-        self.batch()
-        self.assertEqual([len(e.refs) for e in self.rows(Evidence)], [2,1,1])
-        self.assertEqual(len(self.rows(Description)), 1)
-        self.assertEqual(self.rows(Segment)[0].active_seconds, 0)
-        self.assertEqual(len(self.rows(BrowserCaptureRecord)), 4)
+            db.add(DesktopActivity(platform="darwin", application="Google Chrome", window_title=f"{title} - Google Chrome",
+                                   type="active", started_at=begin, ended_at=begin + timedelta(minutes=minutes),
+                                   segment_id=segment.id, context_id=context_id,
+                                   assignment_status="assigned" if context_id else "unassigned",
+                                   assignment_method=method if context_id else None))
+            return segment.id
 
-    def test_reject_unoffered_correction_and_user_edit_during_inference(self):
-        self.window("Core retrieval", 0)
-        self.window("FAISS notes", 2)
-        self.batch(lambda _: [[1,0], [.78,.626]])
-        def suggest(*args, **kwargs):
-            queries.move_segment(self.sessions, 2, None)
-            return review.Review(changes=[review.Correction(item=2, target=999, reason="Unknown"),
-                                          review.Correction(item=2, target=1, reason="Same")])
-        self.assertEqual(review.run(self.sessions, "test", job(), suggest)["corrected"], 0)
-        self.assertEqual(self.rows(Segment)[1].assignment_method, "user")
+    def test_the_model_removes_moves_confirms_and_is_asked_once(self) -> None:
+        from backend.context import review
+        from backend.server.jobs import Job
+        with self.sessions.begin() as db:
+            db.add(Context(name="core", name_source="anchor", status="provisional"))
+        anchor = self.segment("core: main.py", [1, 0, 0], 30, 1, "rule", 0)
+        pasta = self.segment("Pasta recipes", [0.75, 0.66, 0], 10, 1, "similarity", 1)  # 0.75 to core
+        commits = self.segment("Commits · local-secondbrain", [0.6, 0, 0.8], 3, None, None, 2)  # 0.6 to core
+        moved = self.segment("Moved by me", [0, 1, 0], 5, 1, "user", 3)
+        asked = []
+
+        def answer(prompt, payload, schema, tokens):
+            asked.append(payload["segment"]["titles"][0])
+            return schema(context=0 if "Pasta" in asked[-1] else 1, reason="x" * 400)
+
+        result = review.run(self.sessions, "test", Job("review", 1, None, 0), answer, BASE + timedelta(days=1))
+        self.assertEqual(asked, ["Pasta recipes", "Commits · local-secondbrain"])  # largest first; never rule or user
+        self.assertEqual((result["removed"], result["moved"]), (1, 1))
+        with self.sessions() as db:
+            self.assertIsNone(db.get(Segment, pasta).context_id)
+            self.assertEqual(db.get(Segment, pasta).decisions[-1]["verdict"], "none")
+            self.assertEqual(len(db.get(Segment, pasta).decisions[-1]["reason"]), 160)  # cut, not rejected
+            self.assertEqual(db.get(Segment, commits).context_id, 1)
+            self.assertEqual([row.context_id for row in db.scalars(select(DesktopActivity).order_by(DesktopActivity.id))],
+                             [1, None, 1, 1])
+            self.assertEqual((db.get(Segment, anchor).decisions, db.get(Segment, moved).decisions), ([], []))
+        # The pipeline does not reassign what the model rejected, and nothing is asked twice.
+        pipeline.run(self.sessions, encode, "test", now=BASE + timedelta(days=1))
+        result = review.run(self.sessions, "test", Job("review", 1, None, 0), answer, BASE + timedelta(days=1))
+        self.assertEqual((result["checked"], len(asked)), (0, 2))
+        with self.sessions() as db:
+            self.assertIsNone(db.get(Segment, pasta).context_id)
+
+    def test_an_unusable_answer_is_recorded_once(self) -> None:
+        from backend.context import review
+        from backend.server.jobs import Job
+        with self.sessions.begin() as db:
+            db.add(Context(name="core", name_source="anchor", status="provisional"))
+        self.segment("core: main.py", [1, 0, 0], 30, 1, "rule", 0)
+        pasta = self.segment("Pasta recipes", [0.75, 0.66, 0], 10, 1, "similarity", 1)
+        broken = Mock(side_effect=ValueError("invalid JSON"))
+        review.run(self.sessions, "test", Job("review", 1, None, 0), broken, BASE + timedelta(days=1))
+        review.run(self.sessions, "test", Job("review", 1, None, 0), broken, BASE + timedelta(days=1))
+        broken.assert_called_once()
+        with self.sessions() as db:
+            self.assertEqual((db.get(Segment, pasta).context_id, db.get(Segment, pasta).decisions[-1]["verdict"]),
+                             (1, "unclear"))
 
 
-class ScoreTests(unittest.TestCase):
-    def test_time_alone_and_one_lucky_item_are_insufficient(self):
-        v = np.array([1, 0])
-        candidate = Candidate(1, unit([.65, .76]), np.array([v]), set(), 0)
-        immediate = rank(v, set(), [candidate], alpha=.9)
-        self.assertIsNone(match(immediate))
-        candidate.gap = 900
-        self.assertLess(rank(v, set(), [candidate])[0]["score"], immediate[0]["score"])
-        candidate.centroid = unit([0,1])
-        self.assertIsNone(match(rank(v, set(), [candidate])))
-        candidates = [Candidate(i, v, np.array([v]), set(), 0) for i in range(1,7)]
-        board = rank(v, set(), candidates)
-        self.assertEqual(len(board), 5)
-        self.assertIsNone(match(board))
-        self.assertEqual(match(board[:1]), 1)
+class BatchTests(unittest.TestCase):
+    """New rows run the pipeline in batches: a full batch at once, else after the batch deadline."""
+
+    def test_runs_on_a_full_batch_or_after_the_deadline(self) -> None:
+        import threading
+        import time
+        from unittest.mock import patch
+        from backend.context.job import ContextJob
+
+        runs: list[float] = []
+        ran = threading.Event()
+
+        def fake_run(*args, **kwargs):
+            runs.append(time.monotonic())
+            ran.set()
+            return {"changed": False}
+
+        with patch("backend.context.job.pipeline.run", side_effect=fake_run):
+            job = ContextJob(Mock(), lambda texts: [], "test", interval=60, batch_size=3, batch_seconds=0.4)
+            job.start()
+            self.addCleanup(job.stop)
+            self.assertTrue(ran.wait(2))  # the first run at start
+            ran.clear()
+            job.trigger(); job.trigger()
+            self.assertFalse(ran.wait(0.15))  # two rows: not a batch yet
+            job.trigger()
+            self.assertTrue(ran.wait(0.2))    # the third fills the batch
+            ran.clear()
+            started = time.monotonic()
+            job.trigger()
+            self.assertTrue(ran.wait(2))      # one row: run at the deadline
+            self.assertGreaterEqual(runs[-1] - started, 0.35)
+            self.assertEqual(len(runs), 3)

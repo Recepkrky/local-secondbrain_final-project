@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import DATABASE_PATH, Chunk, File, session
+from backend.embedding import fulltext
 from backend.embedding.main import INDEX_DIR, EmbeddingStore, VectorArray
 from backend.fileTrack.pipeline import FileChanged, hash_file, read_document
 from backend.parser import Document
@@ -55,13 +56,25 @@ class SearchEngine:
         if not index.ntotal:
             return []
         vector: VectorArray = self.embeddings.embed_query(query)
-        scores, ids = index.search(vector, min(int(index.ntotal), max(k * 4, 20)))
+        wanted: int = max(k * 4, 20) if mode == "files" else max(k * 4, fulltext.CANDIDATES)
+        scores, ids = index.search(vector, min(int(index.ntotal), wanted))
+        ranked: list[tuple[float | None, int]] = [
+            (float(score), int(identifier)) for score, identifier in zip(scores[0], ids[0]) if identifier >= 0]
         documents: dict[int, Document | None] = {}
         results: list[SearchResult] = []
         with self.sessions() as database:
-            for score, identifier in zip(scores[0], ids[0]):
-                if identifier < 0:
-                    continue
+            if mode == "chunks":
+                # Hybrid: the vector list fused with the BM25 lists (backend/embedding/fulltext.py).
+                keyword: list[list[int]] = fulltext.keyword_ranks(database, query)
+                if any(keyword):
+                    dense_score = dict((identifier, score) for score, identifier in ranked)
+                    ranked = [(dense_score.get(identifier), identifier)
+                              for identifier in fulltext.fuse([[i for _, i in ranked], *keyword])]
+            # Texts kept at indexing: no file is re-read (or re-OCR'd) for a stored chunk.
+            stored: dict[int, str] = fulltext.texts(database, [identifier for _, identifier in ranked]) \
+                if mode == "chunks" else {}
+            unchanged: dict[int, bool] = {}
+            for score, identifier in ranked:
                 if mode == "chunks":
                     chunk: Chunk | None = database.get(Chunk, int(identifier))
                     file: File | None = database.get(File, chunk.file_id) if chunk is not None else None
@@ -81,9 +94,12 @@ class SearchEngine:
                         vector[0], self.embeddings.chunk_index.reconstruct(chunk.id)
                     )), reverse=True)
                 for chunk in candidates:
-                    text: str | None = self._read_chunk(file, chunk, documents)
+                    text: str | None = (stored[chunk.id] if chunk.id in stored and self._unchanged(file, unchanged)
+                                        else None) or self._read_chunk(file, chunk, documents)
                     if text is None:
                         continue
+                    if score is None:  # found by keywords only: still report its cosine similarity
+                        score = float(np.dot(vector[0], self.embeddings.chunk_index.reconstruct(chunk.id)))
                     results.append(SearchResult(float(score), file.id, chunk.id, chunk.chunk_index,
                                                 file.path, text, chunk.page, chunk.heading))
                     break
@@ -91,7 +107,25 @@ class SearchEngine:
                     break
         return results
 
+    def _unchanged(self, file: File, cache: dict[int, bool]) -> bool:
+        """The file still matches what was indexed (hashing is fast; parsing and OCR were the slow part)."""
+        if file.id not in cache:
+            try:
+                cache[file.id] = hash_file(Path(file.path)) == file.hash
+            except OSError as error:
+                self.warnings.append(f"{file.path}: {error}")
+                cache[file.id] = False
+        return cache[file.id]
+
+
     def _read_chunk(self, file: File, chunk: Chunk, cache: dict[int, Document | None]) -> str | None:
+        # The text kept at indexing (fulltext.chunk_texts) first: link validation and the passages
+        # view call this directly, and re-reading meant re-running OCR (minutes for a scanned book).
+        with self.sessions() as database:
+            stored: str | None = fulltext.texts(database, [chunk.id]).get(chunk.id)
+        # Checked once per call's cache (a search, a link validation): files can change in between.
+        if stored is not None and self._unchanged(file, cache.setdefault(("hashes",), {})):  # type: ignore[arg-type]
+            return stored
         if file.id not in cache:
             try:
                 path: Path = Path(file.path)

@@ -1,4 +1,5 @@
-"""UTF-8 manual notes in the watched root. Only UI preferences live in SQLite."""
+"""UTF-8 manual notes as files in the notes folder (watched and indexed like any other file, so
+chat search finds them). Only UI preferences (category, pin) live in SQLite."""
 import os
 import re
 import tempfile
@@ -84,9 +85,9 @@ def handle(root, sessions, operation, params):
     root = root.resolve()
     prefix = "note:" + digest(str(root).encode()) + ":"
     with LOCK, sessions.begin() as db:
-        root.mkdir(parents=True, exist_ok=True)
         if operation in ("list", "count"):
-            paths = [p for p in root.iterdir() if NAME.fullmatch(p.name)
+            # Created on the first save, not by looking at the page.
+            paths = [] if not root.is_dir() else [p for p in root.iterdir() if NAME.fullmatch(p.name)
                      and not p.name.startswith((".", "~", "#")) and not p.is_symlink() and p.is_file()]
             if operation == "count":
                 return {"count": len(paths)}
@@ -101,6 +102,7 @@ def handle(root, sessions, operation, params):
             notes.sort(key=lambda note: note["updated"], reverse=True)
             return dict(notes=notes, warnings=warnings, folder=str(root))
 
+        root.mkdir(parents=True, exist_ok=True)
         old = None
         version = params.get("version")
         if params.get("id") is not None:

@@ -221,17 +221,11 @@ Backend integration tests use the local BGE model and temporary databases/indexe
 [Implementation notes](md_files/04_PARSER_RETRIEVAL_MOVES.md) explain the integration
 with Recep's code and the metadata-only retrieval design.
 
-## Experimental activity classification
+## Activity classification
 
-To evaluate the current BGE assignment parameters against the small labeled
-calibration set, run `python -m backend.tests.evaluate_segments` using a locally
-installed model. These scores are provisional and need held-out evaluation.
-
-ModernBERT is a separate experiment. Use its fixture mode to avoid modifying
-live assignments.
-
-```bash
-python -m backend.activity.main --test-file backend/activity/examples/classification.json
-```
+The integrated backend uses `backend/context/` for BGE-based segmentation and
+hourly/manual context assignment and review. The retired standalone ModernBERT
+worker and its test runner have been removed. Run `backend.tests.test_context`
+and `backend.tests.test_integration_preservation` for the current flow.
 
 See [the roadmap](main_plan.md) for remaining work. Files under `md_files/` are historical.

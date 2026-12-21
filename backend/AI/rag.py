@@ -134,7 +134,8 @@ def answer(question: str, search: Callable[[str, int], Sequence[Any]],
     knowledge; only when files_only is False) or "none" (nothing found)."""
     sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(search(search_text(question, history), k), 1)]
     attempts: list[Sequence[Turn]] = [history]
-    if sources and history and sources[0]["score"] >= STRONG_MATCH:
+    # The best match, not the first source: the hybrid search ranks by fused order, not by score.
+    if sources and history and max(source["score"] for source in sources) >= STRONG_MATCH:
         attempts.append(())
     for turns in attempts if sources else []:
         text: str = clean_answer(generate(build_messages(question, sources, turns)))

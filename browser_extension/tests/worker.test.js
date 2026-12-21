@@ -146,3 +146,24 @@ test("manifest hosts and adapter files agree; local delivery permissions and tra
   assert.ok(manifest.host_permissions.includes("http://127.0.0.1/*"));
   assert.ok((await readFile(new URL("background/transport.js", root))).length > 0);
 });
+
+
+test("a fresh install delivers to Core's local receiver; an empty saved URL pauses delivery", async () => {
+  const api = fakeChrome();
+  const delivered = [];
+  const worker = createController(api, createQueue(api.storage.local), async (url, options) => {
+    delivered.push(url);
+    const event = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ ok: true, id: event.id }) };
+  });
+  assert.equal((await worker.handleMessage({ kind: "adapter:event", event: makeEvent() }, siteSender)).ok, true);
+  await worker.handleAlarm({ name: DELIVERY_ALARM });
+  assert.deepEqual(delivered, ["http://127.0.0.1:8000/events"]);
+
+  const paused = fakeChrome();
+  paused.storage.local.data[SETTINGS_KEY] = { ...defaultSettings(), backendUrl: "" };
+  const idle = createController(paused, createQueue(paused.storage.local), async () => assert.fail("Delivery should be paused"));
+  assert.equal((await idle.handleMessage({ kind: "adapter:event", event: makeEvent() }, siteSender)).ok, true);
+  await idle.handleAlarm({ name: DELIVERY_ALARM });
+  assert.equal((await idle.handleMessage({ kind: "queue:status" }, optionsSender)).queue.count, 1);
+});

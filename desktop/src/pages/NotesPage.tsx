@@ -253,7 +253,7 @@ export function NotesPage({
       <main id="main" className="page-main">
         {error && <div className="error-box" role="alert">{error}</div>}
         {oldCount > 0 && <button className="btn-secondary" disabled={frozen} onClick={importOld}>
-          Import {oldCount} previous notes as Markdown into the watched folder
+          Import {oldCount} previous notes as Markdown into the notes folder
         </button>}
         <section className="toolbar-row" aria-label="Filter notes">
           <div className="toolbar-left">
@@ -332,7 +332,7 @@ export function NotesPage({
                 <SearchIcon />
                 <h3>No notes yet</h3>
                 <p>
-                  Use New note to write a note. Choose Markdown or plain text and save directly in the watched folder.
+                  Use New note to write a note. Choose Markdown or plain text and save it in the notes folder (Documents/Core/Notes), where Core indexes it like your other files.
                 </p>
               </div>
             ) : filteredNotes.length === 0 ? (

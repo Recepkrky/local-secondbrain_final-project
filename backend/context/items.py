@@ -1,16 +1,26 @@
-"""Processing copies of source observations. Original titles and payloads remain in source tables."""
-import json
-from hashlib import sha256
-from urllib.parse import urldefrag
+"""Stage 1: recorded rows -> clean items.
+
+An item is one focused window, one browser capture, or one file event, with the text that gets
+embedded (content only, no template words), the rule anchors it carries (project folder, repository,
+document, playlist), and the rows it came from. Rows that say nothing about the work are returned
+separately as noise, with the reason, so they are not looked at again.
+"""
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-POINT_SECONDS = 0.0  # instantaneous evidence has no measured duration
-NON_SEMANTIC = {"idle", "heartbeat", "collector.heartbeat", "collector.status", "collector.error", "status"}
+MIN_SPAN_SECONDS = 5      # shorter window switches are noise
+POINT_SECONDS = 30.0      # weight of a point event (capture, file event) in a segment
 
+CORE_APPS = frozenset({"desktop", "Core", "core"})
+NOISE_APPS = frozenset({
+    "loginwindow", "Finder", "Denetim Merkezi", "Control Center", "MenuBarAgent", "Etkinlik Monitörü",
+    "Activity Monitor", "App Store", "System Settings", "Sistem Ayarları", "Ekran Resmi", "Screenshot",
+    "Spotify", "Music", "Müzik",  # player windows; what played comes from media_spans
+})
 BROWSERS = frozenset({"Google Chrome", "Safari", "Firefox", "Arc", "Brave Browser", "Microsoft Edge", "Chromium"})
 TERMINALS = frozenset({"Terminal", "iTerm2", "Warp", "gnome-terminal", "Konsole", "kitty", "Alacritty"})
 EDITORS = frozenset({"Antigravity IDE", "Code", "Cursor", "PyCharm", "IntelliJ IDEA", "Xcode", "code"})
@@ -19,10 +29,11 @@ GENERIC = frozenset({
     "start page", "zoom toplantısı", "zoom meeting", "gmail", "new session", "claude", "desktop",
 })
 SITE_TAILS = ("YouTube", "Gmail", "Claude", "Google Dokümanlar", "Google Docs", "GitHub", "LinkedIn")
-NOTICE_TAILS = re.compile(r"\s+-\s+(Ses çalıyor|Audio playing|Kamera kullanımda|Camera in use)$")
-BROWSER_TAIL = re.compile(r"\s+-\s+(Google Chrome|Safari|Firefox|Arc|Brave|Microsoft Edge|Chromium)$")
-SPINNER = re.compile(r"^([✳✻✽✶✢◐◑◒◓])\s+")
+NOTICE_TAILS = re.compile(r"\s+-\s+(Ses çalıyor|Audio playing|Yüksek bel.*|High memory.*|Kamera.*|Camera.*)$")
+BROWSER_TAIL = re.compile(r"\s+-\s+(Google Chrome|Safari|Firefox|Arc|Brave|Microsoft Edge|Chromium)(\s+-\s+.*)?$")
+SPINNER = re.compile(r"[✳✻✽✶✢◐◑◒◓⠀-⣿]\s*")
 DIMENSIONS = re.compile(r"^\d+×\d+$")
+EMAIL = re.compile(r"\s*-?\s*[\w.+-]+@[\w-]+\.[\w.]+")
 FILE_EXT = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 HOME = os.path.basename(os.path.expanduser("~"))
 
@@ -32,6 +43,10 @@ Ref = tuple[str, Any]  # (table, row id)
 def clean(text: Any) -> str:
     text = str(text or "").replace("‎", "").replace("‪", "").replace("‬", "")
     return re.sub(r"\s+", " ", text).strip()
+
+
+def page_key(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()[:40]
 
 
 def utc(value: datetime) -> datetime:
@@ -50,6 +65,8 @@ class Item:
     refs: list[Ref] = field(default_factory=list)
     label: str = ""                 # for display: site, app, or action
     weak: bool = False              # says nothing about the topic (a shell in the home folder)
+    vec: Any = None
+    content: dict[str, Any] = field(default_factory=dict, repr=False)
     identity: str = ""
 
     @property
@@ -58,16 +75,25 @@ class Item:
             return POINT_SECONDS
         return max((self.end - self.start).total_seconds(), 0.0)
 
+    @property
+    def web(self) -> bool:
+        return self.app in BROWSERS or self.source == "browser"
+
+
 @dataclass
 class Rows:
+    """Rows to turn into items. `enrich` holds captures outside the batch that may name a page a
+    batch window shows (they add the channel or repository, but are not items themselves)."""
     desktop: list[dict[str, Any]] = field(default_factory=list)   # id, application, window_title, type, started_at, ended_at
     captures: list[dict[str, Any]] = field(default_factory=list)  # id, occurred_at, adapter, type, title, data
     files: list[dict[str, Any]] = field(default_factory=list)     # id, type, path, occurred_at
+    enrich: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
 class Built:
     items: list[Item]
+    times: list[tuple[datetime, datetime]]  # when anything was recorded, noise included: it keeps a session open
     noise: dict[Ref, str]
 
 
@@ -75,6 +101,7 @@ def browser_title(title: str) -> tuple[str, str]:
     title = BROWSER_TAIL.sub("", re.sub(r"^\(\d+\)\s*", "", clean(title)))
     while (stripped := NOTICE_TAILS.sub("", title)) != title:
         title = stripped
+    title = EMAIL.sub("", title)
     for site in SITE_TAILS:
         for separator in (" - ", " | "):
             if title.endswith(f"{separator}{site}"):
@@ -87,26 +114,48 @@ def terminal_parts(title: str) -> tuple[str, str]:
     parts = [clean(SPINNER.sub("", part)) for part in clean(title).split(" — ")]
     if parts and DIMENSIONS.match(parts[-1]):
         parts.pop()
-    rest = [part for part in parts[1:] if part]
+    rest = [part for part in parts[1:] if part and part not in ("-zsh", "zsh", "bash")]
+    rest = [re.sub(r"^(caffeinate|python3?|node)\s*◂\s*", "", part).replace(" ▸ git", "") for part in rest]
     return (parts[0] if parts else ""), ", ".join(rest)
 
 
-def describe_window(app: str, title: str) -> tuple[str, set[str], str]:
-    """Description, resource references and label for a focused window."""
+def generic_terminal_titles(titles: Iterable[str]) -> frozenset[str]:
+    """What runs in a terminal is not a topic when it shows up under several folders (an agent's
+    default session name, for example)."""
+    folders: dict[str, set[str]] = {}
+    for title in titles:
+        folder, rest = terminal_parts(title)
+        if rest:
+            folders.setdefault(rest, set()).add(folder)
+    return frozenset(rest for rest, seen in folders.items() if len(seen) >= 2)
+
+
+def describe_window(app: str, title: str, generic: frozenset[str] = frozenset()) -> tuple[str, set[str], str] | None:
+    """Text, rule anchors, and display label of a window; None when it says nothing about the work."""
     title = clean(title)
     if app in TERMINALS:
         folder, rest = terminal_parts(title)
+        if rest in generic:
+            rest = ""
         anchors = {f"folder:{folder}"} if folder and folder != HOME else set()
         return (f"{folder}: {rest}" if rest else folder), anchors, "Terminal"
     if app in EDITORS:
         parts = [clean(part) for part in title.split(" — ")]
-        if len(parts) == 2 and FILE_EXT.search(parts[0]):
-            return f"{parts[1]}: {parts[0]}", {f"folder:{parts[1]}"}, app
-        return title, set(), app
+        files = [part for part in parts if FILE_EXT.search(part)]
+        folders = [part for part in parts if part not in files and part]
+        folder = folders[-1] if folders else ""
+        if not folder and not files:
+            return None
+        return (f"{folder}: {files[0]}" if files and folder else folder or files[0]), \
+            ({f"folder:{folder}"} if folder else set()), app
     if app in BROWSERS:
         page, site = browser_title(title)
+        if page.lower() in GENERIC or page.lower().startswith(("gelen kutusu", "inbox")):
+            return None
         return page, set(), site or app
     page = re.sub(r"\s+[–-]\s+(Sayfa|Page)\s+\d+\s*/\s*\d+$", "", title)
+    if page.lower() in GENERIC or page.lower() == app.lower():
+        return None
     return page, ({f"doc:{page}"} if FILE_EXT.search(page) else set()), app
 
 
@@ -125,14 +174,15 @@ def describe_capture(adapter: str, kind: str, title: str, data: dict[str, Any]) 
         if playlist and kind.startswith("playlist"):
             anchors.add(f"playlist:{playlist}")
         return (f"{page} — {channel}" if channel else page), page, anchors, label
-    if adapter == "gmail":
-        subject = clean(data.get("subject")) or title
-        return subject, subject, anchors, "Gmail, sent" if kind == "email_send_clicked" else "Gmail"
+    if adapter in ("gmail", "outlook"):
+        # Outlook's page title is always "Mail - <name> - Outlook": the subject is the item.
+        site = "Gmail" if adapter == "gmail" else "Outlook"
+        subject = clean(data.get("subject")) or clean(EMAIL.sub("", title))
+        return subject, subject, anchors, f"{site}, sent" if kind == "email_send_clicked" else site
     if adapter == "github":
         repository = clean(data.get("repository")) or title
         owner = clean(data.get("owner"))
-        repo = f"{owner}/{repository}".strip("/")
-        return repo, repository, {f"repo:{repo.lower()}"}, "GitHub"
+        return f"{owner}/{repository}".strip("/"), repository, {f"repo:{repository.lower()}"}, "GitHub"
     if adapter in ("arxiv", "medium", "google_docs"):
         page = clean(data.get("title")) or title
         if adapter == "google_docs":
@@ -149,81 +199,72 @@ def capture_payload(data: Any) -> dict[str, Any]:
     return inner if isinstance(inner, dict) else data
 
 
-def empty_desktop_focus(row: dict[str, Any]) -> bool:
-    """Only drop the bare desktop surface. Unknown payload fields may carry content."""
-    data = row.get("data") or {}
-    return (
-        row.get("type") == "active"
-        and clean(row.get("application")).casefold() == "desktop"
-        and clean(row.get("window_title")).casefold() in {"", "desktop"}
-        and row.get("file_id") is None
-        and data.get("kind") in (None, "focus_span")
-        and clean(data.get("app_id")).casefold() in {"", "desktop"}
-        and not data.get("document_path")
-        and data.keys() <= {"kind", "app_id", "document_path", "end_reason"}
-    )
-
-
-def build_items(rows: Rows) -> Built:
-    items, noise = [], {}
-
-    def add(table, row, start, end, app, source, description, resource, payload=None):
-        ref = (table, row["id"])
-        kind = row.get("type", "")
-        if kind in NON_SEMANTIC:
-            noise[ref] = kind
-            return
-        text, resources, label = description
-        if resource:
-            resources.add(resource)
-        weak = text.casefold() in GENERIC or text.casefold() in {app.casefold(), "untitled", HOME.casefold()}
-        digest = sha256(json.dumps([source, kind, app, resource, text, payload], sort_keys=True,
-                                  ensure_ascii=False).encode()).hexdigest()
-        items.append(Item(utc(start), utc(end or start), "span" if end else "point", source, app,
-                          text or label or kind, resources, [ref], label, weak, identity=digest))
+def build_items(rows: Rows, generic: frozenset[str] = frozenset()) -> Built:
+    items: list[Item] = []
+    times: list[tuple[datetime, datetime]] = []
+    noise: dict[Ref, str] = {}
 
     for row in rows.desktop:
-        if empty_desktop_focus(row):
-            noise[("desktop_activities", row["id"])] = "empty desktop focus"
+        ref: Ref = ("desktop_activities", row["id"])
+        start = utc(row["started_at"])
+        end = utc(row["ended_at"]) if row.get("ended_at") else start
+        if row.get("type") == "idle":
+            noise[ref] = "idle"
             continue
+        times.append((start, end))  # every active row keeps a session open, even Core's own window
         app = clean(row.get("application"))
-        path = (row.get("data") or {}).get("document_path")
-        add("desktop_activities", row, row["started_at"], row.get("ended_at"), app, "desktop",
-            describe_window(app, row.get("window_title") or ""), f"path:{path}" if path else "")
-    for row in rows.captures:
-        original = row.get("data") or {}
-        data = capture_payload(original)
-        kind = original.get("type", row["type"])
-        title = original.get("title", row.get("title", ""))
-        text, _, resources, label = describe_capture(row["adapter"], kind, title, data)
-        url = original.get("url") or row.get("url")
-        if url:
-            resources.add("url:" + urldefrag(url)[0])
-        for field in ("repositoryId", "documentId", "videoId", "messageId"):
-            if data.get(field):
-                resources.add(f"{field}:{data[field]}")
-        resource = original.get("itemId") or row.get("resource_id") or row["id"]
-        add("browser_captures", row, row["occurred_at"], None, row["adapter"], "browser",
-            (text, resources, label), f"browser:{resource}", data)
+        point = row.get("ended_at") is None
+        if app in CORE_APPS:
+            noise[ref] = "Core's own window"
+        elif app in NOISE_APPS:
+            noise[ref] = "system or player window"
+        elif not point and (end - start).total_seconds() < MIN_SPAN_SECONDS:
+            noise[ref] = f"shorter than {MIN_SPAN_SECONDS} s"
+        elif (described := describe_window(app, row.get("window_title") or "", generic)) is None:
+            noise[ref] = "title says nothing about the work"
+        else:
+            text, anchors, label = described
+            weak = app in TERMINALS and (text == HOME or text.startswith(f"{HOME}:"))
+            items.append(Item(start, end, "point" if point else "span", "desktop", app, text, anchors, [ref], label, weak))
+            items[-1].content = row.get("data") or {}
+
+    # A capture knows more (channel, repository, subject) than the window title, so it rewrites every
+    # browser window showing the same page, and is not counted a second time.
+    rich: dict[str, Item] = {}
+    batch: list[tuple[Item, str]] = []
+    for row, in_batch in [*((row, False) for row in rows.enrich), *((row, True) for row in rows.captures)]:
+        data = capture_payload(row.get("data"))
+        text, page, anchors, label = describe_capture(row["adapter"], row["type"], row.get("title") or "", data)
+        moment = utc(row["occurred_at"])
+        capture = Item(moment, moment, "point", "browser", row["adapter"], text, anchors,
+                       [("browser_captures", row["id"])], label)
+        capture.content = data
+        if page:
+            rich.setdefault(page_key(page), capture)
+        if in_batch:
+            batch.append((capture, page_key(page) if page else ""))
+    windows = [item for item in items if item.app in BROWSERS]
+    for window in windows:
+        found = rich.get(page_key(window.text))
+        if found is not None:
+            window.text, window.label = found.text, found.label
+            window.anchors |= found.anchors
+            window.content = found.content
+    for capture, key in batch:
+        times.append((capture.start, capture.end))
+        shown = [w for w in windows if key and page_key(w.text) == page_key(capture.text)
+                 and abs((w.start - capture.start).total_seconds()) < 3600]
+        if shown:
+            nearest = min(shown, key=lambda w: abs((w.start - capture.start).total_seconds()))
+            nearest.refs.extend(capture.refs)
+        else:
+            items.append(capture)
+
+    # File events (indexed, moved, deleted: what the watcher did) are not the user's activity: they
+    # neither form segments nor keep a session open. Marked as noise, so each is read only once.
     for row in rows.files:
-        path = row.get("path") or ""
-        add("file_events", row, row["occurred_at"], None, "file", "file",
-            (os.path.basename(path), set(), f"file {row['type']}"), f"path:{path}")
-    # Prefer the browser payload only for an exact page-title match during
-    # the captured focus span. Keep the duration and both source references.
-    removed = set()
-    for window in items:
-        if window.source != "desktop" or window.app not in BROWSERS or window.weak:
-            continue
-        matches = [page for page in items if page.source == "browser"
-                   and window.start <= page.start <= window.end
-                   and clean(page.text).casefold() == clean(window.text).casefold()]
-        if len(matches) == 1:
-            page = matches[0]
-            page.refs.extend(window.refs)
-            page.start, page.end, page.kind = window.start, window.end, "span"
-            page.anchors.update(window.anchors)
-            removed.add(id(window))
-    items = [item for item in items if id(item) not in removed]
+        noise[("file_events", row["id"])] = "file event"
+
     items.sort(key=lambda item: item.start)
-    return Built(items, noise)
+    times.sort()
+    return Built(items, times, noise)

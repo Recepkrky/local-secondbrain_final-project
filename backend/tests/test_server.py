@@ -97,6 +97,18 @@ class ServerTests(unittest.TestCase):
         return self.messages()[-1]
 
 
+    def test_graph_includes_isolated_files_and_all_links(self):
+        from backend.database.main import Link
+        with self.sessions.begin() as db:
+            db.add_all([File(id=i, hash=str(i), path=f"/demo/{i}.txt", index_status="indexed") for i in (1,2,3)])
+            db.flush()
+            db.add(Link(source_id=1, target_id=2, decision="suggested",
+                        explanation="Related content", source_hash="1", target_hash="2"))
+        result = self.call({"id": 1, "method": "files.graph"})["result"]
+        self.assertEqual(len(result["files"]), 3)
+        self.assertEqual(len(result["links"]), 1)
+        self.assertEqual(result["links"][0]["explanation"], "Related content")
+
     def test_index_changes_coalesce_and_recover_without_waiting_for_review(self):
         from threading import Event
         from unittest.mock import patch
@@ -171,13 +183,13 @@ class ServerTests(unittest.TestCase):
         self.server.contexts = ContextJob(self.sessions, words, "test", on_update=self.server.on_contexts_updated)
         first = self.call({"id": 40, "method": "contexts.refresh"})["result"]
         self.assertTrue(first["deferredLatest"])
-        self.assertFalse(first["changed"])
+        self.assertEqual(first["contextsOpened"], 0)
         with self.sessions.begin() as db:
             db.add(DesktopActivity(platform="darwin", application="Mail", type="active",
                                    window_title="Passport renewal", started_at=started.replace(minute=45),
                                    ended_at=started.replace(minute=46)))
         built = self.call({"id": 4, "method": "contexts.refresh"})["result"]
-        self.assertEqual((built["segments"], built["contextsOpened"]), (1, 1))
+        self.assertEqual(built["contextsOpened"], 1)
         self.assertEqual(self.messages()[-2]["event"], "contexts.updated")
         [context] = self.call({"id": 5, "method": "contexts.list"})["result"]["contexts"]
         self.assertEqual((context["name"], context["status"], context["seconds"], context["anchors"]),
@@ -278,6 +290,20 @@ class ServerTests(unittest.TestCase):
                          datetime.now().astimezone().utcoffset())
         self.assertEqual((second["total"], [f["name"] for f in second["files"]]), (3, ["b.txt"]))
         self.assertEqual((failed["total"], [f["name"] for f in failed["files"]]), (1, ["a.pdf"]))
+
+
+    def test_pending_lists_queued_and_processing_files_and_queued_is_one_event(self) -> None:
+        with self.sessions.begin() as database:
+            database.add_all([
+                File(id=1, path="/q/a.txt", hash="", index_status="pending"),
+                File(id=2, path="/q/b.txt", hash="h2", index_status="processing"),
+                File(id=3, path="/q/c.txt", hash="h3", index_status="indexed"),
+            ])
+        pending = self.call({"id": 1, "method": "files.list", "params": {"status": "pending"}})["result"]
+        self.assertEqual([f["name"] for f in pending["files"]], ["a.txt", "b.txt"])
+        self.server.on_file_result({"status": "queued", "count": 2, "name": "", "path": ""})
+        events = [m for m in self.messages() if "event" in m]
+        self.assertEqual([(m["event"], m["data"]) for m in events], [("file.queued", {"count": 2})])
 
 
     def test_watcher_results_are_recorded_and_sent(self) -> None:

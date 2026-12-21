@@ -1,32 +1,25 @@
 """Writes observations to their source tables: desktop_activities, file_events, media_spans.
 
 Every collector stores through this module, so a record is written once and in one shape:
-the stdin/stdout server and the stand-alone file watcher use the add_* functions, and the
-Linux AT-SPI collector uses publish(). Browser captures are stored by activity/browser/storage.
+the stdin/stdout server and the stand-alone file watcher use the add_* functions.
+Browser captures are stored by activity/browser/storage.
 
 Times are stored in UTC: SQLite keeps no UTC offset, so an aware time is converted first.
 """
 
 from datetime import datetime, timezone
-import sys
-from threading import Lock
 from typing import Any
-from weakref import WeakSet
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from backend.database.main import (
-    DesktopActivity, File, FileEvent, MediaSpanRecord, initialize_database, session,
+    DesktopActivity, File, FileEvent, MediaSpanRecord,
 )
-from .model import Activity
 
 # Watcher results worth keeping. "unchanged" is reported for every file at each start,
 # and "retry" and "ignored" are transient, so they would only fill the table.
 RECORDED_FILE_STATUSES: frozenset[str] = frozenset({"indexed", "moved", "deleted", "failed"})
-
-_initialized: WeakSet = WeakSet()
-_init_lock: Lock = Lock()
 
 
 def utc(value: datetime) -> datetime:
@@ -103,34 +96,3 @@ def record_file_event(sessions: Any, info: dict[str, Any]) -> None:
     """Stores a watcher result in its own transaction (the stand-alone watcher)."""
     with sessions.begin() as database:
         add_file_event(database, info)
-
-
-def insert_activity(database: Session, activity: Activity, **references: Any) -> None:
-    """A collector observation, stored in the table of its source (desktop or file)."""
-    table = FileEvent if activity.source == "file" else DesktopActivity
-    if database.scalar(select(table.id).where(table.capture_id == activity.id)) is not None:
-        return
-    if activity.source == "desktop":
-        platform: str = "linux" if sys.platform.startswith("linux") else sys.platform
-        database.add(DesktopActivity(
-            capture_id=activity.id, platform=platform, application=activity.application,
-            window_title=activity.title, type=activity.event_type,
-            started_at=utc(activity.timestamp), data=activity.record(), **references))
-    elif activity.source == "file":
-        database.add(FileEvent(
-            capture_id=activity.id, type=activity.event_type, occurred_at=utc(activity.timestamp),
-            path=activity.path or str(activity.payload.get("path", "")), data=activity.record(),
-            **references))
-    else:
-        raise ValueError(f"Unsupported activity source {activity.source!r}; browser captures "
-                         "are stored by backend.activity.browser.storage")
-
-
-def publish(activity: Activity, sessions=session) -> None:
-    binding = sessions.kw["bind"]
-    with _init_lock:
-        if binding not in _initialized:
-            initialize_database(binding)
-            _initialized.add(binding)
-    with sessions.begin() as database:
-        insert_activity(database, activity)

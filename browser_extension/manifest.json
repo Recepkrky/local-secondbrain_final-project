@@ -11,6 +11,11 @@
   ],
   "host_permissions": [
     "https://mail.google.com/*",
+    "https://outlook.office.com/mail/*",
+    "https://outlook.office365.com/mail/*",
+    "https://outlook.live.com/mail/*",
+    "https://outlook.cloud.microsoft/*",
+    "https://calendar.google.com/calendar/*",
     "https://www.youtube.com/*",
     "https://youtube.com/*",
     "https://docs.google.com/document/*",

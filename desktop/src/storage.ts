@@ -1,11 +1,13 @@
 import { request } from "./backend";
+
 export type ThemeMode = "light" | "dark";
 
 export type AppPage =
   | "chat"
   | "activity"
+  | "file-graph"
   | "indexed-files"
-  | "generated"
+  | "for-you"
   | "notes"
   | "reminders"
   | "tools"
@@ -69,6 +71,8 @@ export function applyThemeToDocument(mode: ThemeMode, persist = true) {
 
 /* ---------- Settings ---------- */
 export interface CoreSettings {
+  graphNodeSize: number;
+  graphGravity: number;
   workspaceName: string;
   language: "en" | "tr" | "de";
   sendKey: "enter" | "cmd-enter";
@@ -91,6 +95,8 @@ export interface CoreSettings {
 }
 
 export const DEFAULT_SETTINGS: CoreSettings = {
+  graphNodeSize: 2,
+  graphGravity: 5,
   workspaceName: "My Core workspace",
   language: "en",
   sendKey: "enter",
@@ -123,8 +129,12 @@ export function loadSettings(): CoreSettings {
   return { ...DEFAULT_SETTINGS };
 }
 
-export async function saveSettings(settings: CoreSettings) {
-  await request("settings.update", settings as unknown as Record<string, unknown>);
+let pendingSettingsSave: Promise<unknown> = Promise.resolve();
+export function saveSettings(settings: CoreSettings): Promise<unknown> {
+  // Preserve slider update order when several saves are in flight.
+  pendingSettingsSave = pendingSettingsSave.catch(() => undefined).then(() =>
+    request("settings.update", settings as unknown as Record<string, unknown>));
+  return pendingSettingsSave;
 }
 
 /* ---------- System Prompt ---------- */
@@ -237,7 +247,7 @@ export function savePromptState(state: SystemPromptState) {
   }
 }
 
-// Read-only compatibility with notes written before file storage.
+// Read-only compatibility with notes written before file storage (NotesPage imports them once).
 export function legacyNotes() {
   const raw = localStorage.getItem(STORAGE_KEYS.legacyNotes);
   const notes = raw ? JSON.parse(raw) : [];
@@ -316,6 +326,14 @@ export function loadRemindersState(): RemindersState {
 export function saveRemindersState(state: RemindersState) {
   try {
     localStorage.setItem(STORAGE_KEYS.reminders, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearLegacyRemindersStorage() {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.reminders);
   } catch {
     // ignore
   }

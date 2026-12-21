@@ -1,4 +1,1 @@
-from .model import Activity
-from .batch import Batch
-
-__all__ = ["Activity", "Batch"]
+"""Desktop/browser collection and durable source observation storage."""

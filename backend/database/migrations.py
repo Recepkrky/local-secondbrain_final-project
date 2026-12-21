@@ -33,6 +33,13 @@ def _time(value: Any) -> datetime | None:
 
 
 RUNTIME_REVISION = "file_links_and_review_v4"
+REMINDERS_REVISION = "reminders_v5"
+INSIGHTS_REVISION = "insights_v6"
+FULLTEXT_REVISION = "fulltext_v7"
+FILES_OUT_REVISION = "files_out_of_contexts_v8"
+CHUNK_TEXTS_REVISION = "chunk_texts_v9"
+REMINDERS_SOURCES_REVISION = "reminders_sources_v10"
+REMINDERS_TABLES = ("reminders", "reminder_suggestions")
 FOLDER_TABLES = ("folder_files", "virtualfolderfiles", "virtual_folder_files",
                  "folders", "virtualfolders", "virtual_folders")
 
@@ -61,24 +68,219 @@ def migrate(engine: Engine) -> None:
     if engine.dialect.name != "sqlite":
         raise ValueError("The database migration currently supports SQLite only")
     _backup(engine)
+    _remove_retired_tables(engine)
     _migrate_source_history(engine)
     _migrate_context_flow(engine)
     with engine.begin() as conn:
         conn.exec_driver_sql("BEGIN IMMEDIATE")
-        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,)).first():
+        if not conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (RUNTIME_REVISION,)).first():
+            Base.metadata.create_all(conn)
+            columns = {col["name"] for col in inspect(conn).get_columns("links")}
+            for name, kind in {"decision": "TEXT NOT NULL DEFAULT 'accepted'", "explanation": "TEXT",
+                               "source_hash": "TEXT", "target_hash": "TEXT", "source_chunk": "INTEGER",
+                               "target_chunk": "INTEGER"}.items():
+                if name not in columns:
+                    conn.exec_driver_sql(f'ALTER TABLE links ADD COLUMN "{name}" {kind}')
+            for table in FOLDER_TABLES:
+                conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
+            if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+                raise RuntimeError("Broken references during runtime migration")
+            conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
+    _migrate_reminders(engine)
+    _migrate_insights(engine)
+    _migrate_fulltext(engine)
+    _migrate_files_out_of_contexts(engine)
+    _migrate_chunk_texts(engine)
+    _migrate_reminders_sources(engine)
+
+
+def _remove_retired_tables(engine: Engine) -> None:
+    """Remove retired activity-vector and recap storage, without touching source history.
+
+    This is idempotent so opening an older database cannot recreate the retired tables.
+    No additional schema revision is required for the optional legacy tables.
+    """
+    retired = ("evidence", "descriptions", "recaps")
+    with engine.connect() as conn:
+        present = set(inspect(conn).get_table_names()).intersection(retired)
+    if present:
+        _copy_database(engine, "before-legacy-cleanup")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        for table in retired:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
+        if "runtime_state" in inspect(conn).get_table_names():
+            conn.exec_driver_sql("DELETE FROM runtime_state WHERE key = 'recaps'")
+        if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+            raise RuntimeError("Broken references during legacy cleanup")
+
+
+def _migrate_reminders(engine: Engine) -> None:
+    """Additive reminders_v5 migration: adds `reminders` and `reminder_suggestions`."""
+    from .main import Base
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_REVISION,)).first():
             return
         Base.metadata.create_all(conn)
-        columns = {col["name"] for col in inspect(conn).get_columns("links")}
-        for name, kind in {"decision": "TEXT NOT NULL DEFAULT 'accepted'", "explanation": "TEXT",
-                           "source_hash": "TEXT", "target_hash": "TEXT", "source_chunk": "INTEGER",
-                           "target_chunk": "INTEGER"}.items():
-            if name not in columns:
-                conn.exec_driver_sql(f'ALTER TABLE links ADD COLUMN "{name}" {kind}')
-        for table in FOLDER_TABLES:
-            conn.exec_driver_sql(f'DROP TABLE IF EXISTS "{table}"')
         if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
-            raise RuntimeError("Broken references during runtime migration")
-        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (RUNTIME_REVISION,))
+            raise RuntimeError("Broken references during reminders migration")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (REMINDERS_REVISION,))
+
+
+def _migrate_insights(engine: Engine) -> None:
+    """Additive insights_v6 migration: adds `summaries` and `insights`."""
+    from .main import Base
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (INSIGHTS_REVISION,)).first():
+            return
+        Base.metadata.create_all(conn)
+        if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+            raise RuntimeError("Broken references during insights migration")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (INSIGHTS_REVISION,))
+
+
+def _migrate_fulltext(engine: Engine) -> None:
+    """fulltext_v7: contentless FTS5 tables for keyword search (backend/embedding/fulltext.py).
+    Where SQLite is older than 3.43 nothing is created or recorded, so a later SQLite adds them."""
+    from backend.embedding import fulltext
+
+    if not fulltext.AVAILABLE:
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FULLTEXT_REVISION,)).first():
+            return
+        fulltext.create(conn)
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FULLTEXT_REVISION,))
+
+
+def _copy_database(engine: Engine, tag: str) -> None:
+    """A checked copy next to the database (SQLite backup API, committed WAL pages included)."""
+    with engine.connect() as conn:
+        path = conn.exec_driver_sql("PRAGMA database_list").first()[2]
+        if not path:  # ephemeral SQLite
+            return
+        dest = Path(f"{path}.{tag}-{uuid4().hex}.db")
+        dest.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(dest)) as backup:
+            conn.connection.driver_connection.backup(backup)
+            if backup.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError(f"Invalid database backup {dest}")
+
+
+def _migrate_files_out_of_contexts(engine: Engine) -> None:
+    """files_out_of_contexts_v8: file events (the watcher indexing, moving, deleting files) leave
+    segments and contexts and become noise, as new ones do (backend/context/items.py). Segments
+    made of file events only are removed with their summaries; mixed segments stay. Contexts left
+    without segments are removed by the next pipeline run if provisional. A copy is kept first."""
+    with engine.connect() as conn:
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,)).first():
+            return
+        changes = conn.exec_driver_sql(
+            "SELECT 1 FROM file_events WHERE segment_id IS NOT NULL OR context_id IS NOT NULL LIMIT 1").first()
+    if changes:
+        _copy_database(engine, "before-files-out")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (FILES_OUT_REVISION,)).first():
+            return
+        only_files = [row[0] for row in conn.exec_driver_sql(
+            "SELECT s.id FROM segments s WHERE EXISTS (SELECT 1 FROM file_events f WHERE f.segment_id = s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM desktop_activities d WHERE d.segment_id = s.id) "
+            "AND NOT EXISTS (SELECT 1 FROM browser_captures b WHERE b.segment_id = s.id)")]
+        conn.exec_driver_sql(
+            "UPDATE file_events SET segment_id = NULL, context_id = NULL, assignment_status = 'unassigned', "
+            "assignment_method = NULL, assignment_reason = 'noise: file event', assignment_model = NULL, "
+            "assignment_error = NULL, assignment_revision = assignment_revision + 1 "
+            "WHERE assignment_method IS NULL OR assignment_method != 'user'")
+        for segment_id in only_files:
+            user_owned = conn.exec_driver_sql(
+                "SELECT 1 FROM segments WHERE id=? AND assignment_method='user' "
+                "UNION SELECT 1 FROM file_events WHERE segment_id=? AND assignment_method='user' LIMIT 1",
+                (segment_id, segment_id)).first()
+            if user_owned:
+                continue
+            conn.exec_driver_sql("UPDATE media_spans SET segment_id = NULL WHERE segment_id = ?", (segment_id,))
+            conn.exec_driver_sql("DELETE FROM summaries WHERE scope = 'segment' AND ref_id = ?", (segment_id,))
+            conn.exec_driver_sql("DELETE FROM segments WHERE id = ?", (segment_id,))
+        if conn.exec_driver_sql("PRAGMA foreign_key_check").first():
+            raise RuntimeError("Broken references while taking file events out of contexts")
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (FILES_OUT_REVISION,))
+
+
+def _migrate_chunk_texts(engine: Engine) -> None:
+    """chunk_texts_v9: chunk text kept with the index, so search no longer re-reads (and re-OCRs) files
+    (backend/embedding/fulltext.py). Filled for indexed files by the backfill when watching starts."""
+    from backend.embedding import fulltext
+
+    with engine.begin() as conn:
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (CHUNK_TEXTS_REVISION,)).first():
+            return
+        conn.exec_driver_sql(fulltext.CREATE_TEXTS)
+        conn.exec_driver_sql("INSERT INTO core_schema_version VALUES (?)", (CHUNK_TEXTS_REVISION,))
+
+
+def _migrate_reminders_sources(engine: Engine) -> None:
+    """reminders_sources_v10: rebuild `reminders` and `reminder_suggestions` so `source_kind`
+    CHECK constraints allow 'calendar' and 'course', preserving every existing row and FK."""
+    from .main import Base
+
+    with engine.connect() as conn:
+        if conn.exec_driver_sql(
+            "SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_SOURCES_REVISION,),
+        ).first():
+            return
+        table_sql = {
+            name: sql or ""
+            for name, sql in conn.exec_driver_sql(
+                "SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('reminders','reminder_suggestions')"
+            )
+        }
+        has_rows = any(
+            conn.exec_driver_sql(f'SELECT 1 FROM "{name}" LIMIT 1').first() is not None
+            for name in table_sql
+        )
+        needs_backup = bool(table_sql) and (
+            has_rows or any("'calendar'" not in sql or "'course'" not in sql for sql in table_sql.values())
+        )
+    if needs_backup:
+        _copy_database(engine, "before-reminder-sources")
+
+    raw = engine.raw_connection()
+    connection = raw.driver_connection
+    previous = connection.isolation_level
+    # Disable foreign keys while rebuilding `reminders` so dropping it does not trigger
+    # ON DELETE SET NULL on `reminder_suggestions.reminder_id`.
+    connection.isolation_level = None
+    try:
+        connection.execute("PRAGMA foreign_keys=OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            applied = connection.execute(
+                "SELECT 1 FROM core_schema_version WHERE revision=?", (REMINDERS_SOURCES_REVISION,),
+            ).fetchone()
+            if not applied:
+                for name in REMINDERS_TABLES:
+                    _rebuild(connection, Base.metadata.tables[name], revision=REMINDERS_SOURCES_REVISION)
+                broken = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise RuntimeError(f"{REMINDERS_SOURCES_REVISION} would leave broken references: {broken[:5]}")
+                connection.execute(
+                    "INSERT INTO core_schema_version(revision) VALUES (?)", (REMINDERS_SOURCES_REVISION,),
+                )
+            connection.execute("COMMIT")
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+    finally:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.isolation_level = previous
+        raw.close()
 
 
 def _migrate_source_history(engine: Engine) -> None:
@@ -282,14 +484,14 @@ _CONVERSIONS = {
 }
 
 
-def _rebuild(connection: Any, table: Table) -> None:
+def _rebuild(connection: Any, table: Table, revision: str = CONTEXT_FLOW_REVISION) -> None:
     """Recreate `table` from the current model and copy every row over (SQLite's documented procedure:
     create the new table, copy, drop the old one, rename the new one)."""
     dialect = sqlite.dialect()
     existing = [row[1] for row in connection.execute(f'PRAGMA table_info("{table.name}")')]
     if not existing:
         return  # created by create_all in source_history_v2 already in its current form
-    temporary = f"{table.name}__context_flow_v3"
+    temporary = f"{table.name}__{revision}"
     ddl = str(CreateTable(table).compile(dialect=dialect)).strip()
     ddl, replaced = re.subn(rf'^CREATE TABLE "?{re.escape(table.name)}"? ', f'CREATE TABLE "{temporary}" ', ddl, count=1)
     if not replaced:
@@ -306,4 +508,4 @@ def _rebuild(connection: Any, table: Table) -> None:
         connection.execute(str(CreateIndex(index).compile(dialect=dialect)))
     after = connection.execute(f'SELECT count(*) FROM "{table.name}"').fetchone()[0]
     if before != after:
-        raise RuntimeError(f"context_flow_v3 copied {after} of {before} rows of {table.name}")
+        raise RuntimeError(f"{revision} copied {after} of {before} rows of {table.name}")

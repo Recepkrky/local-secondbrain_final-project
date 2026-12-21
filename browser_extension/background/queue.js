@@ -4,6 +4,10 @@ export const MAX_EVENTS = 10_000;
 export const MAX_BYTES = 8 * 1024 * 1024;
 export const META_KEY = "collector.queue.meta";
 export const ENTRY_PREFIX = "collector.queue.event.";
+// Records the backend refused for good (dead letters): a short summary of the last ones, kept
+// for diagnosis; the queue itself moves on to the next record.
+export const REJECTED_KEY = "collector.queue.rejected";
+export const MAX_REJECTED = 50;
 
 const encoder = new TextEncoder();
 
@@ -144,6 +148,25 @@ export function createQueue(storage, { maxEvents = MAX_EVENTS, maxBytes = MAX_BY
         const next = { ...meta, order: meta.order.slice(1), entryBytes: meta.entryBytes - storageBytes(key, entry) };
         // A crash here can redeliver the same ID; the future backend must deduplicate.
         await storage.set({ [META_KEY]: next });
+        await storage.remove(key);
+        meta = next;
+        return status();
+      });
+    },
+
+    reject(id, reason, now = Date.now()) {
+      return serial(async () => {
+        if (meta.order[0] !== id) throw new Error("Only the first queued event can be rejected");
+        const key = ENTRY_PREFIX + id;
+        const entry = (await storage.get(key))[key];
+        if (!entry) throw new Error("Queue record is missing");
+        const log = (await storage.get(REJECTED_KEY))[REJECTED_KEY];
+        const rejected = [...(Array.isArray(log) ? log : []), {
+          id, adapter: entry.event.adapter, type: entry.event.type, url: entry.event.url,
+          reason: String(reason).slice(0, 500), at: new Date(now).toISOString(),
+        }].slice(-MAX_REJECTED);
+        const next = { ...meta, order: meta.order.slice(1), entryBytes: meta.entryBytes - storageBytes(key, entry) };
+        await storage.set({ [META_KEY]: next, [REJECTED_KEY]: rejected });
         await storage.remove(key);
         meta = next;
         return status();

@@ -65,7 +65,6 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   const [merging, setMerging] = useState<{ id: number; into: number } | null>(null);
   const [acting, setActing] = useState(false);
   const [hintHidden, setHintHidden] = useState(loadContextsHintHidden);
-  const [summary, setSummary] = useState("");
   const lastRefresh = useRef(refreshKey);
   const openRef = useRef<ListKey[]>([]);
   const unassignedRef = useRef<HTMLElement | null>(null);
@@ -121,17 +120,8 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
     lastRefresh.current = refreshKey;
     let cancelled = false;
     onBusyChange(true);
-    setSummary("");
     refreshContexts()
-      .then((result) => {
-        if (cancelled) return;
-        const counts = result.segments
-          ? `Assigned ${result.assigned} of ${result.segments} segments to contexts.`
-          : "No changed segments were ready to classify.";
-        setSummary(counts + (result.deferredLatest ? " The latest segment was left out." : "") +
-          (result.reviewError ? ` Review incomplete. ${result.reviewError}` : ""));
-      })
-      .catch((reason) => !cancelled && setSummary(toBackendError(reason).message))
+      .catch((reason) => !cancelled && setError(toBackendError(reason)))
       .finally(() => {
         onBusyChange(false);
         if (!cancelled) {
@@ -231,11 +221,9 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
                 <li key={index}>
                   <span className="context-segment-text" title={item.text}>
                     {item.text.split("\nKeywords: ")[0]}
-                    {item.text.includes("\nKeywords: ") && (
-                      <small style={{ display: "block", whiteSpace: "normal", overflowWrap: "anywhere" }}>
-                        Important words · {item.text.split("\nKeywords: ")[1]}
-                      </small>
-                    )}
+                    {item.text.includes("\nKeywords: ") && <small style={{display:"block",whiteSpace:"normal",overflowWrap:"anywhere"}}>
+                      Important words · {item.text.split("\nKeywords: ")[1]}
+                    </small>}
                   </span>
                   {item.label && <span className="context-segment-label">{item.label}</span>}
                   <span className="activity-duration">{formatDuration(item.seconds)}</span>
@@ -382,21 +370,21 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   return (
     <>
       <p className="activity-intro">
-        A segment groups related activities and can resume after an interruption. Core reviews segments hourly
-        and suggests contexts for shared goals. Classify now skips the latest segment so you can keep working.
+        A segment groups related work, also across a break of up to 45 minutes. Core suggests contexts for
+        projects and interests you come back to, and the local model checks the uncertain ones every hour.
+        You can confirm, rename or merge suggestions; your changes are kept.
         {job?.state === "off" &&
           " The recording backend handles processing."}
         {job?.lastRun && ` Last updated ${clock(job.lastRun)}.`}
       </p>
-
-      {summary && <p role="status" className="activity-intro">{summary}</p>}
 
       {!hintHidden && (
         <div className="context-hint" role="note">
           <p>
             <strong>Want a context of your own?</strong> Open the segments of a context with <em>Show segments</em>, or
             the <em>Not in a context yet</em> card at the bottom, and choose <em>Move to… → A new context</em> on a
-            segment. Then <em>Rename</em> it, and move or merge more work into it the same way. Core checks whether new work supports the same goal.
+            segment. Then <em>Rename</em> it, and move or merge more work into it the same way. Core adds new work
+            from the same project folder, or similar work, on its own.
           </p>
           <div className="context-hint-actions">
             {Boolean(waiting?.segments) && (
@@ -438,7 +426,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
       {list && contexts.length === 0 && !waiting?.segments && (
         <div className="empty-state">
           <h3>No contexts yet</h3>
-          <p>Core reviews new work hourly. Use Classify now to run a review sooner.</p>
+          <p>Segments update in batches. Contexts are assigned hourly, or press Classify now to review sooner. The latest segment is left out of manual classification.</p>
         </div>
       )}
 
@@ -450,8 +438,8 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
             <h3 className="context-name">Not in a context yet</h3>
           </div>
           <p className="context-meta">
-            {formatDuration(waiting.seconds)} · {plural(waiting.segments, "segment")}. You can
-            move these segments yourself.
+            {formatDuration(waiting.seconds)} · {plural(waiting.segments, "segment")}. Core looks at them again
+            after every update; you can also move them yourself.
           </p>
           <div className="context-actions">
             <button

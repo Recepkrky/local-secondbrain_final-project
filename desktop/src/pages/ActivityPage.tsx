@@ -64,6 +64,15 @@ const BROWSER_VERBS: Record<string, string> = {
   watch_later_removed: "Removed from Watch later",
   playlist_saved: "Saved to playlist",
   playlist_removed: "Removed from playlist",
+  email_viewed: "Read",
+  email_send_clicked: "Sent",
+  events_viewed: "Viewed the calendar",
+  event_viewed: "Opened an event",
+};
+
+const SITE_NAMES: Record<string, string> = {
+  youtube: "YouTube", gmail: "Gmail", outlook: "Outlook", google_calendar: "Google Calendar",
+  google_docs: "Google Docs", github: "GitHub", arxiv: "arXiv",
 };
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
@@ -113,13 +122,15 @@ function fromBrowser(item: BrowserResource): Entry {
   };
   const verb = BROWSER_VERBS[item.type] ?? item.type.replace(/_/g, " ");
   const playlist = item.type.startsWith("playlist") ? text("playlistName") : null;
-  const site = item.adapter.charAt(0).toUpperCase() + item.adapter.slice(1);
+  const site = SITE_NAMES[item.adapter] ?? item.adapter.charAt(0).toUpperCase() + item.adapter.slice(1);
   return {
     key: `b${item.resourceId}`,
     kind: "browser",
     keywords: item.keywords,
     at: new Date(item.occurredAt),
-    title: text("videoTitle") || item.title || item.url,
+    // The page title says little for some sites (Outlook's is always "Mail - <name> - Outlook"):
+    // the captured subject or title comes first.
+    title: text("videoTitle") || text("subject") || text("title") || item.title || item.url,
     detail: [site, playlist ? `${verb} “${playlist}”` : verb, text("channelName")].filter(Boolean).join(" · "),
     seconds: null,
   };

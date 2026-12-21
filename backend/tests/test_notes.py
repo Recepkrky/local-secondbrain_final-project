@@ -1,19 +1,23 @@
 import io
 import json
-from unittest.mock import Mock
+import tempfile
+from pathlib import Path
 
 from backend.server.main import Output, Server
-from backend.tests.test_context import DatabaseTest
+from backend.tests.test_runtime import DatabaseTest
 
 
 class NoteTests(DatabaseTest):
     def setUp(self):
         super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
         self.stream = io.StringIO()
         self.server = Server(Output(self.stream), self.sessions)
         self.addCleanup(self.server.close)
         self.folder = self.root / "core"
-        self.server.watcher = Mock(folder=self.folder)
+        self.server.notes_folder = self.folder
 
     def call(self, method, **params):
         self.server.handle_line(json.dumps(dict(id=1, method="notes." + method, params=params))).result(5)
@@ -55,3 +59,24 @@ class NoteTests(DatabaseTest):
         self.assertIn("error", self.call("save", **note))
         self.assertIn("error", self.call("delete", **note))
         self.assertEqual(path.read_text(), "external edit")
+
+    def test_listing_does_not_create_the_folder_and_saving_watches_it_once(self):
+        from unittest.mock import Mock
+        self.assertEqual(self.call("list")["result"]["notes"], [])
+        self.assertEqual(self.call("count")["result"]["count"], 0)
+        self.assertFalse(self.folder.exists())
+        other = self.root / "projects"
+        other.mkdir()
+        watcher = Mock(roots=[other], files=[])
+        watcher._lock = __import__("threading").Lock()
+        self.server.watcher = watcher
+        self.call("save", title="First", format="md", body="hello")
+        self.assertTrue((self.folder / "First.note.md").is_file())
+        watcher.update_targets.assert_called_once_with([other, self.folder.resolve()], [])
+        watcher.roots = [other, self.folder.resolve()]
+        self.call("save", title="Second", format="md", body="again")
+        self.assertEqual(watcher.update_targets.call_count, 1)  # already watched
+        # A notes folder inside a watched folder is not added again.
+        watcher.roots = [self.root]
+        self.call("save", title="Third", format="md", body="inside")
+        self.assertEqual(watcher.update_targets.call_count, 1)
