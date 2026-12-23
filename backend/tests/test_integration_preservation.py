@@ -22,11 +22,14 @@ class PreservationTests(DatabaseTest):
     def test_batches_segment_without_assigning_contexts_and_manual_skips_latest(self):
         self.window("Core work",0,700)
         self.window("passport renewal",800,40)
-        pipeline.run(self.sessions,encode,"test",now=BASE+timedelta(hours=2),classify_contexts=False)
+        pipeline.run(self.sessions,encode,"test",now=BASE+timedelta(hours=2))
         self.assertTrue(self.rows(Segment))
         self.assertEqual(self.rows(Context),[])
-        pipeline.run(self.sessions,encode,"test",now=BASE+timedelta(hours=2),
-                     classify_contexts=True,defer_latest=True)
+        from backend.context import review
+        from backend.server.jobs import Job
+        create = review.Choice.model_validate(dict(action="new", name="Core development", reason="Building Core", continuation="Ongoing software development"))
+        review.run(self.sessions, "test", Job("review", 1, None, 0), Mock(return_value=create),
+                   defer_latest=True, encode=encode)
         self.assertEqual(len(self.rows(Context)),1)
         segments=self.rows(Segment)
         self.assertIsNotNone(segments[0].context_id)
@@ -35,7 +38,7 @@ class PreservationTests(DatabaseTest):
     def test_keywords_reach_bge_and_are_visible_without_mutating_cache_on_read(self):
         self.window("Untitled",0,180,"FAISS embeddings vectors vectors nearest neighbors")
         encoder=Mock(side_effect=encode)
-        pipeline.run(self.sessions,encoder,"test",now=BASE+timedelta(hours=2),classify_contexts=False)
+        pipeline.run(self.sessions,encoder,"test",now=BASE+timedelta(hours=2))
         self.assertIn("Keywords:",encoder.call_args.args[0][0])
         with self.sessions() as db:
             before=db.get(RuntimeState,"keywords:v1:corpus").value
@@ -85,11 +88,9 @@ class PreservationTests(DatabaseTest):
         with patch("backend.context.job.pipeline.run",return_value={"changed":False}) as run, \
                 patch("backend.context.job.review.run",return_value={"changed":False}) as review:
             runner.run_now()
-            self.assertFalse(run.call_args.kwargs["classify_contexts"])
+            self.assertNotIn("classify_contexts",run.call_args.kwargs)
             review.assert_not_called()
             runner.run_now(Job("manual",0,None,0))
-            self.assertTrue(run.call_args.kwargs["classify_contexts"])
-            self.assertTrue(run.call_args.kwargs["defer_latest"])
+            self.assertTrue(review.call_args.kwargs["defer_latest"])
             runner.review(Job("hourly",1,None,0))
-            self.assertTrue(run.call_args.kwargs["classify_contexts"])
-            self.assertFalse(run.call_args.kwargs["defer_latest"])
+            self.assertFalse(review.call_args.kwargs["defer_latest"])

@@ -26,7 +26,7 @@ class OllamaTests(unittest.TestCase):
                 self.assertEqual(payload["model"], "example")
                 self.assertEqual(payload["format"], {"type": "object"})
                 self.assertFalse(payload["stream"])
-                self.assertEqual(payload["options"]["num_ctx"], 4096)
+                self.assertEqual(payload["options"]["num_ctx"], 8192)
 
     def test_thinking_models_answer_without_thinking(self):
         ollama._CAPABILITIES.clear()

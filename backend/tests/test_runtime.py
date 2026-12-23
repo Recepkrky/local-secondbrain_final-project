@@ -90,6 +90,25 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(CancelledError):
             cancelled.future.result()
 
+    def test_skip_slots_and_retry_link_after_fifteen_minutes(self):
+        self.allowed = False
+        calls = []
+        def record(j):
+            calls.append(j.key)
+        link = self.queue.submit("link-7", LINK, record)
+        for name, priority in [("review", REVIEW), ("assist", ASSIST)]:
+            result = self.queue.submit(name, priority, record).future.result(2)
+            self.assertEqual(result, {"skipped":"memory"})
+            self.assertNotIn(name, self.queue.active)
+        self.assertEqual(link.retry_at, 900)
+        self.time, self.allowed = 899, True
+        self.queue.submit("chat", USER, record).future.result(2)
+        self.assertEqual(calls, ["chat"])
+        self.time = 900
+        self.queue.submit("link-7", LINK, record).future.result(2)
+        self.queue.submit("review", REVIEW, record).future.result(2)
+        self.assertEqual(calls, ["chat","link-7","review"])
+
     def test_defer_aging_failure_and_user_promotion(self):
         self.allowed = False
         calls = []
@@ -123,14 +142,14 @@ class QueueTests(unittest.TestCase):
         from backend.server import jobs
         with patch.dict(os.environ, {"CORE_MAX_RSS_MIB": "1", "SECOND_BRAIN_N_CTX": "4096",
                                      "CORE_KV_KIB_PER_TOKEN": "128", "CORE_RESERVE_MIB": "invalid"}):
-            with patch.object(jobs.llm, "_model", None):
+            with patch.object(jobs.llm, "_model", None), patch.object(jobs.llm, "gpu_layers", return_value=0):
                 cold = jobs.budget()
             with patch.object(jobs.llm, "_model", object()):
                 warm = jobs.budget()
         self.assertFalse(warm["optionalAllowed"])
         self.assertEqual(warm["reserveMiB"], 768)
         self.assertEqual(warm["estimatedKVMiB"], 512)
-        self.assertEqual(cold["estimatedExtraMiB"] - warm["estimatedExtraMiB"], cold["ggufMiB"])
+        self.assertEqual(cold["estimatedExtraMiB"] - warm["estimatedExtraMiB"], cold["ggufMiB"] + cold["estimatedKVMiB"])
         self.assertIsNone(warm["gpuMemoryMiB"])
         self.assertIsNone(warm["gpuUtilization"])
 
@@ -189,8 +208,9 @@ class ScheduleTests(DatabaseTest):
             entered.set()
             resume.wait(3)
             self.batch()
-            # a segment that opened its own context is not a question for the local model
-            review.run(self.sessions, "test", j, Mock(side_effect=AssertionError()), BASE + timedelta(hours=1))
+            pipeline.run(self.sessions, encode, "test", now=BASE + timedelta(hours=2))
+            create = review.Choice.model_validate(dict(action="new", name="Core development", reason="Building Core", continuation="Ongoing software development"))
+            review.run(self.sessions, "test", j, Mock(return_value=create), BASE + timedelta(hours=2), encode=encode)
             calls.append("review")
         def draft(j):
             self.assertEqual(len(self.rows(Context)), 1)
@@ -243,6 +263,13 @@ class ToolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tools.web_search(call.query)
             self.assertEqual(stream.call_args.kwargs["params"], {"q":call.query, "format":"json"})
+
+    def test_status_preserves_counts(self):
+        gen = Mock(return_value=tools.Call(tool="status"))
+        result = tools.run(job(), "How many chunks?", None, lambda _: dict(chunks=47, files={"indexed":3}),
+                           None, generate=gen)
+        self.assertIn("Indexed chunks: 47", result["answer"])
+        self.assertEqual(gen.call_count, 1)
 
     def test_retrieve_status_and_cancellation(self):
         from backend.tests.test_rag import hit

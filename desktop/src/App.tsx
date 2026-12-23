@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   ask,
-  askGeneral,
   completeReminder,
   listOverdueReminders,
   runTools,
@@ -18,7 +17,6 @@ import {
   request,
   status,
   updateReminder,
-  type AskTurn,
   type BackendError,
   type ReminderRecord,
   type Status,
@@ -34,7 +32,6 @@ import {
 import { WorkspaceMenu } from "./components/WorkspaceMenu";
 import { ActivityPage } from "./pages/ActivityPage";
 import { ForYouPage } from "./pages/ForYouPage";
-import { IndexedFilesPage } from "./pages/IndexedFilesPage";
 import { NotesPage } from "./pages/NotesPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { RemindersPage } from "./pages/RemindersPage";
@@ -60,27 +57,12 @@ const FILE_EVENT_COALESCE_MS = 2000;
 
 // Passages the answer may draw on; five fit the model's context with room for the answer.
 const ANSWER_SOURCES = 5;
-// The backend uses the last 3 turns of the conversation (rag.MAX_HISTORY_TURNS).
-const ASK_HISTORY_TURNS = 3;
+const FilesPage = lazy(() => import("./pages/FilesPage").then(m => ({default: m.FilesPage})));
 
-/** Earlier answered turns, so a follow-up ("how many goals does he have?") knows who "he" is.
- * A turn not found in the files counts with its general-knowledge answer, if it has one. */
-const FileGraphPage = lazy(() => import("./pages/FileGraphPage").then(m => ({default: m.FileGraphPage})));
-
-function historyOf(turns: ChatTurn[]): AskTurn[] {
-  return turns
-    .filter((turn) => turn.state === "done" && turn.answer)
-    .slice(-ASK_HISTORY_TURNS)
-    .map((turn) => ({
-      question: turn.query,
-      answer:
-        turn.answer?.basis === "none" && turn.general?.answer
-          ? turn.general.answer.answer
-          : (turn.answer?.answer ?? ""),
-    }));
-}
+type SavedChat = { id: number; title: string };
 
 function App() {
+  const [thinking, setThinking] = useState(false);
   const [activePage, setActivePage] = useState<AppPage>("chat");
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [settings, setSettings] = useState<CoreSettings>(() => loadSettings());
@@ -91,6 +73,7 @@ function App() {
   const [backendStatus, setBackendStatus] = useState<Status | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<BackendError | null>(null);
+  const [initialFile, setInitialFile] = useState<{id: number; path: string}>();
   const [fileEventVersion, setFileEventVersion] = useState(0);
   const [remindersVersion, setRemindersVersion] = useState(0);
   const [insightsVersion, setInsightsVersion] = useState(0);
@@ -112,7 +95,13 @@ function App() {
   // While a folder is indexed, file events come every second or so: the pages that list
   // files and the status refresh at most once per FILE_EVENT_COALESCE_MS, not per file.
   const fileEventTimerRef = useRef<number | null>(null);
-  const nextTurnIdRef = useRef(1);
+  const [chatId, setChatId] = useState<number | null>(null);
+  const [chats, setChats] = useState<SavedChat[]>([]);
+  const [editing, setEditing] = useState<SavedChat | null>(null);
+  const [older, setOlder] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [compacting, setCompacting] = useState<number | null>(null);
+  const busy = pending || turns.some(t => t.state === "loading");
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -252,6 +241,9 @@ function App() {
         return;
       }
       switch (message.event) {
+        case "chat.compacting":
+          setCompacting(message.data.active ? message.data.messageId : null);
+          break;
         case "ready":
           void refreshStatus();
           break;
@@ -342,14 +334,13 @@ function App() {
     });
   }, [scrollToEnd]);
 
-  // A new question or the last answer arriving: show the end. (A general-knowledge part added
-  // to an older turn does not jump there.)
   const lastTurnState = turns[turns.length - 1]?.state;
+  const lastTurnId = turns[turns.length - 1]?.id;
   useEffect(() => {
-    if (activePage === "chat" && turns.length > 0) {
+    if (activePage === "chat" && lastTurnId !== undefined) {
       window.requestAnimationFrame(scrollToEnd);
     }
-  }, [activePage, turns.length, lastTurnState, scrollToEnd]);
+  }, [activePage, lastTurnId, lastTurnState, scrollToEnd]);
 
   function handleMenuClose() {
     setMenuOpen(false);
@@ -357,8 +348,49 @@ function App() {
   }
 
   function handleSelectPage(page: AppPage) {
+    setInitialFile(undefined);
     setActivePage(page);
     window.scrollTo({ top: 0 });
+  }
+
+  const refreshChats = useCallback(() => {
+    request<SavedChat[]>("chats.list").then(setChats).catch(e => notify(toBackendError(e).message));
+  }, [notify]);
+
+  useEffect(() => {
+    if (menuOpen && connectionState === "connected") refreshChats();
+  }, [menuOpen, connectionState, refreshChats]);
+
+  async function openChat(id: number | null, earlier = false) {
+    if (busy) return;
+    setPending(true);
+    try {
+      const page = id === null ? {turns: [], more: false} :
+        await request<{turns: ChatTurn[]; more: boolean}>("chats.page", {id, before: earlier ? turns[0]?.id : undefined});
+      setOlder(page.more);
+      setChatId(id);
+      setTurns(prev => earlier ? [...page.turns, ...prev] : page.turns);
+      if (!earlier) {
+        setInputValue("");
+        setActivePage("chat");
+        setMenuOpen(false);
+        setEditing(null);
+        window.requestAnimationFrame(() => {
+          inputRef.current?.focus();
+          window.scrollTo(0, document.body.scrollHeight);
+        });
+      }
+    } catch (e) {
+      notify(toBackendError(e).message);
+    } finally { setPending(false); }
+  }
+
+  async function renameChat() {
+    if (!editing?.title.trim()) return;
+    try {
+      setChats(await request<SavedChat[]>("chats.rename", {...editing}));
+      setEditing(null);
+    } catch (e) { notify(toBackendError(e).message); }
   }
 
   function handleGoHome() {
@@ -368,7 +400,7 @@ function App() {
       window.setTimeout(() => inputRef.current?.focus(), 0);
       return;
     }
-    setTurns([]);
+    void openChat(null);
     inputRef.current?.focus();
   }
 
@@ -405,7 +437,7 @@ function App() {
     }
     update({state: "loading", approval: undefined});
     try {
-      const result = await runTools(query.slice(7).trim(), approved);
+      const result = await runTools(query.slice(7).trim(), approved, id);
       if ("approvalRequired" in result) {
         update({state: "approval", approval: result.approvalRequired.query, provider: result.approvalRequired.provider});
         return;
@@ -424,12 +456,22 @@ function App() {
 
   async function submitQuery() {
     const query = inputValue.trim();
-    if (!query) {
+    if (!query || busy || turns.some(t => t.state === "approval")) {
       return;
     }
 
-    const history = historyOf(turns);
-    const turnId = nextTurnIdRef.current++;
+    setPending(true);
+    let turnId: number;
+    try {
+      const saved = await request<{id:number; messageId:number}>("chats.begin",
+        {id: chatId, query, filesOnly: settings.filesOnly});
+      setChatId(saved.id);
+      turnId = saved.messageId;
+      refreshChats();
+    } catch (e) {
+      notify(toBackendError(e).message);
+      return;
+    } finally { setPending(false); }
     setTurns((previous) => [
       ...previous,
       {
@@ -451,7 +493,7 @@ function App() {
 
     if (query.startsWith("/tools ")) return toolAnswer(turnId, query);
     try {
-      const response = await ask(query, ANSWER_SOURCES, settings.filesOnly, history);
+      const response = await ask(query, ANSWER_SOURCES, settings.filesOnly, [], thinking, turnId);
       if (!mountedRef.current) {
         return;
       }
@@ -483,31 +525,6 @@ function App() {
             : turn,
         ),
       );
-    }
-  }
-
-  // "Also answer from general knowledge" under an answer: the model's own answer, a separate part.
-  async function askGeneralFor(turnId: number) {
-    const index = turns.findIndex((turn) => turn.id === turnId);
-    const target = turns[index];
-    if (!target || target.general?.state === "loading") {
-      return;
-    }
-    const setGeneral = (general: ChatTurn["general"]) =>
-      setTurns((previous) =>
-        previous.map((turn) => (turn.id === turnId ? { ...turn, general } : turn)),
-      );
-    setGeneral({ state: "loading", answer: null, error: null });
-    try {
-      const response = await askGeneral(target.query, historyOf(turns.slice(0, index)));
-      if (mountedRef.current) {
-        setGeneral({ state: "done", answer: response, error: null });
-        scrollIfNearBottom();
-      }
-    } catch (cause) {
-      if (mountedRef.current) {
-        setGeneral({ state: "error", answer: null, error: toBackendError(cause) });
-      }
     }
   }
 
@@ -610,7 +627,7 @@ function App() {
   }, []);
 
   const hasMessages = turns.length > 0;
-  const canSend = inputValue.trim().length > 0;
+  const canSend = !busy && !turns.some(t => t.state === "approval") && inputValue.trim().length > 0;
 
   const composerContextText =
     inputValue.startsWith("/tools ") ? "Tools · web requires approval" :
@@ -668,10 +685,12 @@ function App() {
               aria-live="polite"
               hidden={!hasMessages}
             >
+              {older && <button className="chat-earlier" disabled={busy} onClick={() => void openChat(chatId, true)}>Load earlier messages</button>}
               {turns.map((turn) => (
                 <ChatMessage
                   key={turn.id}
                   turn={turn}
+                  compacting={compacting === turn.id}
                   onWebDecision={allow => {
                     if (allow) void toolAnswer(turn.id, turn.query, turn.approval);
                     else setTurns(prev => prev.map(t => t.id === turn.id ? {
@@ -679,7 +698,6 @@ function App() {
                     } : t));
                   }}
                   onStreamStep={scrollIfNearBottom}
-                  onAskGeneral={() => void askGeneralFor(turn.id)}
                 />
               ))}
             </section>
@@ -699,6 +717,7 @@ function App() {
                   name="message"
                   placeholder="Ask your second brain…"
                   rows={1}
+                  readOnly={pending}
                   maxLength={4000}
                   value={inputValue}
                   onChange={(event) => handleInputChange(event.currentTarget)}
@@ -715,9 +734,16 @@ function App() {
                     <ContextIcon />
                     {composerContextText}
                   </span>
+                  {!inputValue.startsWith("/tools ") && <label className="files-only-toggle">
+                    <span>Think</span>
+                    <span className="switch">
+                      <input type="checkbox" checked={thinking} onChange={e => setThinking(e.target.checked)} />
+                      <span className="switch-track" />
+                    </span>
+                  </label>}
                   {!inputValue.startsWith("/tools ") && <label
                     className="files-only-toggle"
-                    title="On: answers only from your indexed files. Off: when your files do not cover a question, the local model answers from general knowledge."
+                    title="When enabled, Core answers only from indexed files. Otherwise, Core uses your files when needed."
                   >
                     <span>Only my files</span>
                     <span className="switch">
@@ -729,7 +755,7 @@ function App() {
                             { ...settings, filesOnly: event.target.checked },
                             event.target.checked
                               ? "Answers only from your files."
-                              : "General knowledge allowed when your files do not cover a question.",
+                              : "Core will use your files when needed.",
                           )
                         }
                       />
@@ -764,15 +790,11 @@ function App() {
         <ActivityPage key={`activity-${workspaceResetKey}`} topbar={topbarShared} />
       )}
 
-      {activePage === "file-graph" && <Suspense fallback={<p role="status">Loading files…</p>}><FileGraphPage topbar={topbarShared} nodeSize={settings.graphNodeSize} gravity={settings.graphGravity} /></Suspense>}
-
-      {activePage === "indexed-files" && (
-        <IndexedFilesPage
-          key={`indexed-files-${workspaceResetKey}`}
-          topbar={topbarShared}
-          fileEventVersion={fileEventVersion}
-          onNotify={notify}
-        />
+      {activePage === "files" && (
+        <Suspense fallback={<p role="status">Loading files…</p>}>
+          <FilesPage initialFile={initialFile} key={workspaceResetKey} topbar={topbarShared} fileEventVersion={fileEventVersion}
+            onNotify={notify} nodeSize={settings.graphNodeSize} gravity={settings.graphGravity} />
+        </Suspense>
       )}
 
       {activePage === "for-you" && (
@@ -812,6 +834,12 @@ function App() {
       {activePage === "settings" && (
         <SettingsPage
           key={`settings-${workspaceResetKey}`}
+          fileEventVersion={fileEventVersion}
+          onOpenFile={({id, path}) => {
+            setInitialFile({id, path});
+            setActivePage("files");
+            window.scrollTo(0, 0);
+          }}
           topbar={topbarShared}
           settings={settings}
           onUpdateSettings={handleUpdateSettings}
@@ -836,6 +864,23 @@ function App() {
         onClose={handleMenuClose}
         onSelectPage={handleSelectPage}
         onChangeTheme={handleChangeTheme}
+        chats={<section className="chat-library" aria-label="Chats">
+          <div><span className="theme-block-label">Chats</span>
+            <button disabled={busy} onClick={() => void openChat(null)}>+ New chat</button>
+          </div>
+          {chats.map(chat => editing?.id === chat.id ?
+            <form key={chat.id} onSubmit={e => {e.preventDefault(); void renameChat();}}>
+              <input autoFocus aria-label="Conversation title" maxLength={120} value={editing.title}
+                onChange={e => setEditing({...editing, title: e.target.value})} />
+              <button disabled={!editing.title.trim()}>Save</button>
+              <button type="button" onClick={() => setEditing(null)}>Cancel</button>
+            </form> :
+            <div key={chat.id}>
+              <button className="saved-chat" title={chat.title} aria-current={chat.id === chatId && activePage === "chat"}
+                disabled={busy} onClick={() => void openChat(chat.id)}>{chat.title}</button>
+              <button aria-label={`Rename ${chat.title}`} onClick={() => setEditing(chat)}>Rename</button>
+            </div>)}
+        </section>}
       />
 
       {dueAlerts.length > 0 && (

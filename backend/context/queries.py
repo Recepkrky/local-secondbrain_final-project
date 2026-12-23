@@ -47,7 +47,7 @@ def list_contexts(sessions: sessionmaker[Session]) -> dict[str, Any]:
             if anchor and (seconds or 0) >= MIN_SEGMENT_SECONDS:
                 entry["anchors"].add(anchor)
         waiting = db.execute(select(func.count(), func.coalesce(func.sum(Segment.active_seconds), 0.0)).where(
-            Segment.context_id.is_(None), Segment.active_seconds >= MIN_SEGMENT_SECONDS,
+            Segment.context_id.is_(None),
             or_(Segment.embedding_model.is_(None), Segment.embedding_model.not_like("legacy:%")))).one()
         rows = []
         for context in contexts:
@@ -65,11 +65,11 @@ def list_contexts(sessions: sessionmaker[Session]) -> dict[str, Any]:
 
 
 def list_segments(sessions: sessionmaker[Session], context_id: int | None, limit: int) -> list[dict[str, Any]]:
-    """A context's segments, newest first; with context_id None the unassigned ones (2 min or longer)."""
+    """A context's segments, newest first; with context_id None the unassigned ones."""
     with sessions() as db:
         query = select(Segment).where(or_(Segment.embedding_model.is_(None), Segment.embedding_model.not_like("legacy:%"))).order_by(Segment.started_at.desc()).limit(limit)
         if context_id is None:
-            query = query.where(Segment.context_id.is_(None), Segment.active_seconds >= MIN_SEGMENT_SECONDS)
+            query = query.where(Segment.context_id.is_(None))
         else:
             if db.get(Context, context_id) is None:
                 raise EditError(f"no context {context_id}")
@@ -93,10 +93,10 @@ def list_segments(sessions: sessionmaker[Session], context_id: int | None, limit
         } for segment in segments]
 
 
-def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
-    """The most used windows, pages, and files of each segment, as the pipeline saw them."""
+def _source_items(db: Session, segment_ids: list[int]):
+    """Reconstruct source refs together so a browser capture stays with its window."""
     if not segment_ids:
-        return {}
+        return [], {}
     owner: dict[tuple[str, Any], int] = {}
     desktop = []
     for row in db.execute(select(DesktopActivity.id, DesktopActivity.application, DesktopActivity.window_title,
@@ -117,12 +117,19 @@ def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]
                           .where(FileEvent.segment_id.in_(segment_ids))):
         files.append(dict(row._mapping))
         owner[("file_events", row.id)] = row.segment_id
-    totals: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
     rows = Rows(desktop, captures, files)
     built = build_items(rows)
     from .keywords import enrich
     enrich(db, built.items, rows, persist=False)
-    for item in built.items:
+    return built.items, owner
+
+
+def _items(db: Session, segment_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    if not segment_ids:
+        return {}
+    items, owner = _source_items(db, segment_ids)
+    totals: dict[int, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
+    for item in items:
         segment_id = owner.get(item.refs[0])
         if segment_id is not None:
             totals[segment_id][(item.text, item.label)] += item.seconds
@@ -142,7 +149,7 @@ def _move(db: Session, segment_ids: list[int], context_id: int, reason: str, now
     if not segment_ids:
         return
     db.execute(update(Segment).where(Segment.id.in_(segment_ids)).values(
-        context_id=context_id, assignment_method="user", assignment_reason=reason, assigned_at=now))
+        context_id=context_id, status="closed", assignment_method="user", assignment_reason=reason, assigned_at=now))
     for model in TABLES.values():
         db.execute(update(model).where(model.segment_id.in_(segment_ids)).values(
             context_id=context_id, assignment_status="assigned", assignment_method="user", assignment_reason=reason,
@@ -198,3 +205,46 @@ def move_segment(sessions: sessionmaker[Session], segment_id: Any, context_id: A
             context = _context(db, context_id)
         _move(db, [segment.id], context.id, "moved by you", now)
         return {"id": segment.id, "contextId": context.id}
+
+
+def save_goal(sessions, context_id, name, description):
+    if not isinstance(description, str) or len(description) > 500:
+        raise EditError("Use up to 500 characters for the description")
+    with WRITE_LOCK, sessions.begin() as db:
+        if context_id is None:
+            name = " ".join(name.split()) if isinstance(name, str) else ""
+            if not name or len(name) > MAX_NAME:
+                raise EditError(f"Use 1 to {MAX_NAME} characters for the name")
+            if any(n.casefold() == name.casefold() for n in db.scalars(
+                    select(Context.name).where(Context.status != "archived"))):
+                raise EditError("That context already exists")
+            goal = Context(name=name, name_source="user", status="active")
+            db.add(goal)
+        else:
+            goal = _context(db, context_id)
+        goal.description = description.strip()
+        goal.updated_at = datetime.now(timezone.utc)
+        db.flush()
+        return {"id": goal.id}
+
+
+def delete_goal(sessions, context_id):
+    from backend.database.main import Summary
+    from .review import REVIEWER
+    with WRITE_LOCK, sessions.begin() as db:
+        goal = _context(db, context_id)
+        now = datetime.now(timezone.utc)
+        for row in db.scalars(select(Segment).where(Segment.context_id == context_id)):
+            row.context_id = row.assignment_method = None
+            row.assignment_reason = "Context deleted by user"
+            row.assigned_at = now
+            row.assignment_scores = []
+            row.decisions = [*row.decisions, dict(by=REVIEWER, verdict="user_removed")]
+        for source in TABLES.values():
+            db.execute(update(source).where(source.context_id == context_id).values(
+                context_id=None, assignment_method=None, assignment_status="unassigned",
+                assigned_at=now, assignment_reason="Context deleted by user",
+                assignment_revision=source.assignment_revision + 1))
+        db.query(Summary).filter_by(scope="context", ref_id=context_id).delete()
+        db.delete(goal)
+        return {"id": context_id}

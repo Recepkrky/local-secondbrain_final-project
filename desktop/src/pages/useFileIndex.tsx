@@ -8,7 +8,6 @@ import {
   listWatchPaths,
   pickPaths,
   removeWatchPath,
-  request,
   setIgnoreRules,
   unignorePath,
   type BackendError,
@@ -20,8 +19,8 @@ import {
   type WatchList,
   type WatchedRoot,
 } from "../backend";
-import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, WorkspaceIcon } from "../components/Icons";
-import { Topbar, type TopbarSharedProps } from "../components/Topbar";
+import { CloseIcon, PlusIcon, SearchIcon, WorkspaceIcon } from "../components/Icons";
+import type { TopbarSharedProps } from "../components/Topbar";
 import {
   formatDateTime,
   formatFileSize,
@@ -33,17 +32,32 @@ const PAGE_SIZE = 100;
 
 type FileStatusFilter = "all" | "indexed" | "pending" | "failed" | "ignored";
 
-interface IndexedFilesPageProps {
+interface IndexOptions {
+  indexing: boolean;
+  onOpen?: (file: IndexedFile) => void;
+  onChange: () => void;
   topbar: TopbarSharedProps;
   fileEventVersion: number;
   onNotify: (message: string) => void;
 }
 
-const IGNORE_PLACEHOLDER = `# Examples (.gitignore syntax):
-*.png
-assets/
-drafts/*
-!drafts/final.md`;
+// Keep the on-disk content separate for the backend's concurrent-edit check.
+function editorText(rules: IgnoreRules): string {
+  if (rules.content.trim()) return rules.content;
+  return [
+    "# Core always skips these folders, even if you remove these lines.",
+    ...rules.defaults.map(name => `${name}/`),
+    "",
+    "# Optional examples — remove the leading # to enable a rule.",
+    "# *.png",
+    "# assets/",
+    "# drafts/*",
+    "# !drafts/final.md",
+    "",
+    "# Add your own rules below.",
+    "",
+  ].join("\n");
+}
 
 function countIgnorePatterns(content: string): number {
   return content
@@ -69,113 +83,8 @@ function findOwnerRoot(roots: WatchedRoot[], filePath: string): string | null {
   return best;
 }
 
-interface FileLink {
-  source: number;
-  target: number;
-  paths: string[];
-  versions: (string | null)[];
-  chunks: (number | null)[];
-  current: boolean;
-  explanation: string | null;
-  decision: "suggested" | "accepted" | "rejected";
-}
-
-function SupportingPassages({ link }: {link: FileLink}) {
-  const [passages, setPassages] = useState<string[]>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  async function read() {
-    setLoading(true);
-    setError("");
-    const {source, target, versions} = link;
-    try {
-      setPassages((await request<{passages: string[]}>("links.passages", {source, target, versions})).passages);
-    } catch (cause) {
-      setError(toBackendError(cause).message);
-    } finally {
-      setLoading(false);
-    }
-  }
-  return (
-    <details onToggle={e => {
-      if (e.currentTarget.open && !loading) void read();
-    }}>
-      <summary>Supporting passages</summary>
-      {loading ? <span>Reading indexed versions…</span> : error ?
-        <p className="error-message" role="alert">{error}</p> :
-        passages?.map((passage, i) => <p key={i}>{i+1}. {passage}</p>)}
-    </details>
-  );
-}
-
-function FileConnections() {
-  const [links, setLinks] = useState<FileLink[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function refresh(link?: FileLink, decision?: "accepted" | "rejected") {
-    if (busy) return;
-    setBusy(true);
-    try {
-      if (link) {
-        const {source, target, versions} = link;
-        await request("links.decide", {source, target, versions, decision});
-      }
-      setLinks((await request<{links: FileLink[]}>("links.list")).links);
-      setError("");
-    } catch (cause) {
-      setError(toBackendError(cause).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <details className="settings-card" onToggle={e => {
-      if (e.target === e.currentTarget && e.currentTarget.open) void refresh();
-    }}>
-      <summary className="setting-row">Related files</summary>
-      <div className="setting-rows">
-        <div className="setting-row">
-          <div className="setting-copy">
-            <span>{busy ? "Loading…" : links.length ? "Review up to 200 connections, with suggestions first." :
-              "Connections appear here when Core finds supporting passages in indexed files."}</span>
-          </div>
-          <button className="btn-secondary btn-xs" disabled={busy} onClick={() => void refresh()}>Refresh</button>
-        </div>
-        {error && <p className="error-message" role="alert">{error}</p>}
-        {links.map(link => (
-          <div className="setting-row setting-row-column" key={[link.source, link.target, ...link.versions].join("-")}>
-            <div className="setting-copy">
-              <strong>{link.decision === "suggested" ? "Suggested" :
-                link.decision === "accepted" ? "Kept" : "Dismissed"}
-                {!link.current && " · Previous or unknown versions"}</strong>
-              {link.paths.map((path, i) => (
-                <span className="ignore-card-path" key={i} title={link.versions[i] ?? path}>
-                  {path}{link.versions[i] && " · " + link.versions[i]?.slice(0, 8) + " · chunk " + link.chunks[i]}
-                </span>
-              ))}
-              {link.explanation && <p>{link.explanation}</p>}
-              {link.current && <SupportingPassages link={link} />}
-            </div>
-            <div className="editor-actions">
-              {link.decision !== "accepted" && <button className="btn-primary btn-xs" disabled={busy}
-                onClick={() => void refresh(link, "accepted")}>Keep</button>}
-              {link.decision !== "rejected" && <button className="btn-secondary btn-xs" disabled={busy}
-                onClick={() => void refresh(link, "rejected")}>Dismiss</button>}
-            </div>
-          </div>
-        ))}
-      </div>
-    </details>
-  );
-}
-
-export function IndexedFilesPage({
-  topbar,
-  fileEventVersion,
-  onNotify,
-}: IndexedFilesPageProps) {
+export function useFileIndex({topbar, fileEventVersion, onNotify, indexing, onOpen, onChange}: IndexOptions) {
+  const [managing, setManaging] = useState(false);
   const [files, setFiles] = useState<IndexedFile[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -205,6 +114,7 @@ export function IndexedFilesPage({
   const [ignoreLoading, setIgnoreLoading] = useState(false);
   const [ignoreSaving, setIgnoreSaving] = useState(false);
   const [ignoreError, setIgnoreError] = useState<BackendError | null>(null);
+  const [confirmFolder, setConfirmFolder] = useState<string | null>(null);
   const [ignoringPath, setIgnoringPath] = useState<string | null>(null);
 
   const watcherAvailable =
@@ -279,26 +189,21 @@ export function IndexedFilesPage({
 
   // File events (already coalesced in App) refresh the file list and the per-location counts.
   useEffect(() => {
-    if (statusFilter !== "ignored") {
+    if (indexing && statusFilter !== "ignored") {
       void loadPage(0, statusFilter);
     }
-  }, [statusFilter, fileEventVersion, loadPage]);
+  }, [indexing, statusFilter, fileEventVersion, loadPage]);
 
   useEffect(() => {
     // The saved locations are shown even where this backend does not watch (read-only then).
     void loadWatchList();
   }, [watcherAvailable, fileEventVersion, loadWatchList]);
 
-  // The ignored list walks every watched folder: loaded when the page opens, when the Ignored
-  // tab is chosen and after rule or location changes, not on each indexed file (indexing a file
-  // does not change what is ignored).
-  const ignoredTab = statusFilter === "ignored";
+  // Walking every watched folder is only necessary when inspecting exclusions.
+  const ignoredTab = indexing && statusFilter === "ignored";
   useEffect(() => {
-    if (!watcherAvailable) {
-      setIgnoredList(null);
-      return;
-    }
-    void loadIgnored();
+    if (!watcherAvailable) setIgnoredList(null);
+    else if (ignoredTab) void loadIgnored();
   }, [watcherAvailable, ignoredTab, loadIgnored]);
 
   const visibleFiles = useMemo(() => {
@@ -328,7 +233,7 @@ export function IndexedFilesPage({
   }, [ignoredList, query]);
 
   const ignoreDirty =
-    ignoreRules !== null && ignoreDraft !== ignoreRules.content;
+    ignoreRules !== null && ignoreDraft !== editorText(ignoreRules);
   const patternCount = useMemo(
     () => (ignoreRules ? countIgnorePatterns(ignoreRules.content) : 0),
     [ignoreRules],
@@ -341,12 +246,14 @@ export function IndexedFilesPage({
       setIgnoreError(null);
       return;
     }
+    setIgnoreRulesState(null);
+    setIgnoreDraft("");
     setIgnoreLoading(true);
     setIgnoreError(null);
     try {
       const rules = await getIgnoreRules(root);
       setIgnoreRulesState(rules);
-      setIgnoreDraft(rules.content);
+      setIgnoreDraft(editorText(rules));
     } catch (cause) {
       setIgnoreError(toBackendError(cause));
     } finally {
@@ -395,9 +302,9 @@ export function IndexedFilesPage({
             : `Watching ${label}.`,
         );
       }
-      void loadIgnored();
-      void loadPage(0, statusFilter);
-      void topbar.onRefreshStatus();
+      if (ignoredTab) void loadIgnored();
+      if (indexing) void loadPage(0, statusFilter);
+      onChange();
       return true;
     } catch (cause) {
       setWatchError(toBackendError(cause));
@@ -501,9 +408,9 @@ export function IndexedFilesPage({
           ? `Stopped watching "${name}" — ${result.removedFiles} removed from index.`
           : `Stopped watching "${name}".`,
       );
-      void loadIgnored();
-      void loadPage(0, statusFilter);
-      void topbar.onRefreshStatus();
+      if (ignoredTab) void loadIgnored();
+      if (indexing) void loadPage(0, statusFilter);
+      onChange();
     } catch (cause) {
       setWatchError(toBackendError(cause));
     } finally {
@@ -524,7 +431,7 @@ export function IndexedFilesPage({
         selectedIgnoreRoot,
       );
       setIgnoreRulesState(saved);
-      setIgnoreDraft(saved.content);
+      setIgnoreDraft(editorText(saved));
       const summary: string[] = [];
       if (saved.removed > 0) {
         summary.push(`${saved.removed} removed`);
@@ -538,10 +445,10 @@ export function IndexedFilesPage({
           : "Ignore rules saved.",
       );
       void loadWatchList();
-      void loadIgnored();
+      if (ignoredTab) void loadIgnored();
       if (saved.removed > 0 || saved.queued > 0) {
-        void loadPage(0, statusFilter);
-        void topbar.onRefreshStatus();
+        if (indexing) void loadPage(0, statusFilter);
+        onChange();
       }
     } catch (cause) {
       setIgnoreError(toBackendError(cause));
@@ -567,16 +474,16 @@ export function IndexedFilesPage({
         selectedIgnoreRoot,
       );
       setIgnoreRulesState(saved);
-      setIgnoreDraft(saved.content);
+      setIgnoreDraft(editorText(saved));
       onNotify(
         saved.queued > 0
           ? `Removed "${rule.pattern}" — ${saved.queued} ${saved.queued === 1 ? "file" : "files"} queued for tracking.`
           : `Removed "${rule.pattern}" from .coreignore.`,
       );
       void loadWatchList();
-      void loadIgnored();
-      void loadPage(0, statusFilter);
-      void topbar.onRefreshStatus();
+      if (ignoredTab) void loadIgnored();
+      if (indexing) void loadPage(0, statusFilter);
+      onChange();
     } catch (cause) {
       setIgnoreError(toBackendError(cause));
     } finally {
@@ -584,25 +491,26 @@ export function IndexedFilesPage({
     }
   }
 
-  async function handleIgnoreFile(file: IndexedFile, rootPath: string) {
+  async function handleIgnoreFile(file: {path: string; name: string}, rootPath: string, kind: "dir" | "file" = "file") {
     if (ignoreSaving || ignoringPath || ignoreDirty) {
       return;
     }
     setIgnoringPath(file.path);
     setIgnoreError(null);
     try {
-      const saved = await addIgnorePath(file.path, rootPath, "file");
+      const saved = await addIgnorePath(file.path, rootPath, kind);
       if (selectedIgnoreRoot === rootPath) {
         setIgnoreRulesState(saved.ignore);
-        setIgnoreDraft(saved.ignore.content);
+        setIgnoreDraft(editorText(saved.ignore));
       }
       onNotify(`Ignored "${file.name}" — removed from index.`);
       void loadWatchList();
-      void loadIgnored();
-      void loadPage(0, statusFilter);
-      void topbar.onRefreshStatus();
+      if (ignoredTab) void loadIgnored();
+      if (indexing) void loadPage(0, statusFilter);
+      onChange();
     } catch (cause) {
-      setIgnoreError(toBackendError(cause));
+      onNotify(toBackendError(cause).message);
+      setManaging(true);
       setSelectedIgnoreRoot(rootPath);
       setIgnoreOpen(true);
     } finally {
@@ -620,7 +528,7 @@ export function IndexedFilesPage({
       const result = await unignorePath(entry.path, entry.root, entry.kind);
       if (selectedIgnoreRoot === entry.root) {
         setIgnoreRulesState(result.ignore);
-        setIgnoreDraft(result.ignore.content);
+        setIgnoreDraft(editorText(result.ignore));
       }
       onNotify(
         result.queued > 0
@@ -628,9 +536,8 @@ export function IndexedFilesPage({
           : `Now tracking "${entry.name}".`,
       );
       void loadWatchList();
-      void loadIgnored();
-      void loadPage(0, "all");
-      void topbar.onRefreshStatus();
+      if (ignoredTab) void loadIgnored();
+      onChange();
     } catch (cause) {
       setIgnoredError(toBackendError(cause));
     } finally {
@@ -655,38 +562,33 @@ export function IndexedFilesPage({
 
   const ignoredTotal = ignoredList?.total ?? 0;
 
-  return (
-    <>
-      <Topbar
-        {...topbar}
-        pageTitle="Indexed files"
-        actions={
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={loading || ignoredLoading}
-            onClick={() => {
-              if (statusFilter === "ignored") {
-                void loadIgnored();
-              } else {
-                void loadPage(0, statusFilter);
-              }
-              if (watcherAvailable) {
-                void loadWatchList();
-                void loadIgnored();
-                if (ignoreOpen && selectedIgnoreRoot && !ignoreDirty) {
-                  void loadIgnoreRules(selectedIgnoreRoot);
-                }
-              }
-            }}
-          >
-            <RefreshIcon />
-            <span>{loading || ignoredLoading ? "Refreshing…" : "Refresh"}</span>
-          </button>
-        }
-      />
+  function refreshIndex() {
+    void loadWatchList();
+    if (ignoredTab) void loadIgnored();
+    else if (indexing) void loadPage(0, statusFilter);
+    if (ignoreOpen && selectedIgnoreRoot && !ignoreDirty) void loadIgnoreRules(selectedIgnoreRoot);
+  }
 
-      <main id="main" className="page-main">
+  function ignoreControl(entry: {path: string; name: string; kind: "file" | "directory"; symlink?: boolean; available: boolean}) {
+    const root = findOwnerRoot(watchedRoots, entry.path);
+    if (!root || !watcherAvailable || entry.symlink || !entry.available ||
+        watchedRoots.some(r => r.path === entry.path) || watchedFiles.some(f => f.path === entry.path)) return null;
+    if (entry.kind === "directory" && confirmFolder === entry.path) {
+      return <div className="folder-ignore-confirm">
+        <span>Remove this folder’s files and links from the index? Files stay on disk.</span>
+        <button className="btn-secondary btn-xs" onClick={() => setConfirmFolder(null)}>Cancel</button>
+        <button className="btn-secondary btn-xs" disabled={ignoreDirty || ignoreSaving || !!ignoringPath}
+          onClick={() => { setConfirmFolder(null); void handleIgnoreFile(entry, root, "dir"); }}>Ignore folder</button>
+      </div>;
+    }
+    return <button className="btn-secondary btn-xs browser-ignore" disabled={ignoreDirty || ignoreSaving || !!ignoringPath}
+      title={ignoreDirty ? "Save or reset your .coreignore edits first" : "Exclude from indexing. Files stay on disk."}
+      aria-label={`Ignore ${entry.name}`} onClick={() => entry.kind === "directory" ? setConfirmFolder(entry.path) : void handleIgnoreFile(entry, root)}>
+      {ignoringPath === entry.path ? "Ignoring…" : "Ignore"}
+    </button>;
+  }
+
+  const management = managing && <div id="file-management" className="file-panels">
         {(watcherAvailable || watchList) && (
           <section className="settings-card watch-card" aria-label="Watched locations">
             <div className="setting-rows">
@@ -827,7 +729,7 @@ export function IndexedFilesPage({
                         type="button"
                         className={isSelected ? "btn-primary btn-xs" : "btn-secondary btn-xs"}
                         aria-expanded={isSelected}
-                        disabled={!watcherAvailable}
+                        disabled={!watcherAvailable || ignoreDirty || ignoreSaving || ignoreLoading}
                         onClick={() => handleOpenIgnoreForRoot(root.path)}
                       >
                         {root.coreignoreRuleCount > 0
@@ -957,11 +859,10 @@ export function IndexedFilesPage({
                   <textarea
                     className="field-textarea ignore-textarea"
                     aria-label="Ignore rules"
-                    rows={6}
+                    rows={14}
                     spellCheck={false}
-                    placeholder={IGNORE_PLACEHOLDER}
                     value={ignoreDraft}
-                    disabled={ignoreSaving}
+                    disabled={!ignoreRules || ignoreLoading || ignoreSaving}
                     onChange={(event) => setIgnoreDraft(event.target.value)}
                   />
                 )}
@@ -994,7 +895,7 @@ export function IndexedFilesPage({
                         type="button"
                         className="btn-secondary btn-xs"
                         disabled={ignoreSaving}
-                        onClick={() => setIgnoreDraft(ignoreRules.content)}
+                        onClick={() => setIgnoreDraft(editorText(ignoreRules))}
                       >
                         Reset
                       </button>
@@ -1014,7 +915,13 @@ export function IndexedFilesPage({
           </section>
         )}
 
-        <FileConnections />
+  </div>;
+
+  const counts = topbar.backendStatus?.files ?? {};
+  const panel = indexing && <div className="file-panels">
+        <p className="network-help" role="status">{topbar.backendStatus
+          ? `${counts.indexed ?? 0} indexed · ${counts.pending ?? 0} queued · ${counts.processing ?? 0} processing · ${counts.failed ?? 0} failed · ${topbar.backendStatus.chunks ?? 0} chunks`
+          : "Indexing status unavailable"}</p>
 
         <section className="toolbar-row" aria-label="Filter indexed files">
           <div className="toolbar-left">
@@ -1060,7 +967,7 @@ export function IndexedFilesPage({
                     {filter === "all"
                       ? "All"
                       : filter === "ignored"
-                        ? ignoredTotal > 0
+                        ? ignoredList !== null
                           ? `Ignored (${ignoredTotal})`
                           : "Ignored"
                         : filter.charAt(0).toUpperCase() + filter.slice(1)}
@@ -1142,7 +1049,7 @@ export function IndexedFilesPage({
                       <button
                         type="button"
                         className="btn-secondary btn-xs ignore-unignore-btn"
-                        disabled={ignoreSaving || unignoringPath === item.path}
+                        disabled={ignoreDirty || ignoreSaving || unignoringPath === item.path}
                         title={
                           item.source === ".coreignore"
                             ? "Remove from ignored and start tracking"
@@ -1193,12 +1100,12 @@ export function IndexedFilesPage({
               <div className="empty-state">
                 <WorkspaceIcon name="folders" />
                 <h3>
-                  {query.trim() ? "No matching files" : "No indexed files yet"}
+                  {query.trim() ? "No matching files" : statusFilter === "failed" ? "No failed files" : statusFilter === "pending" ? "Queue is empty" : "No indexed files yet"}
                 </h3>
                 <p>
                   {query.trim()
                     ? "Try a different file name or switch back to All."
-                    : "Add folders or files above and Core will index supported documents automatically."}
+                    : statusFilter === "pending" || statusFilter === "failed" ? "No files currently have this status." : "Open Files and choose Add to track a folder or file."}
                 </p>
               </div>
             )}
@@ -1214,7 +1121,7 @@ export function IndexedFilesPage({
                     <div key={file.id} className="dir-file-card" role="listitem">
                       <div className="dir-file-main">
                         <div className="dir-file-top">
-                          <h2 className="dir-file-name">{file.name}</h2>
+                          <h2 className="dir-file-name"><button className="browser-text-link" onClick={() => onOpen?.(file)}>{file.name}</button></h2>
                           <span
                             className={`status-pill ${statusPillTone(file.status)}`}
                           >
@@ -1239,7 +1146,7 @@ export function IndexedFilesPage({
                             type="button"
                             className="btn-secondary btn-xs"
                             disabled={
-                              ignoreSaving ||
+                              !watcherAvailable || ignoreSaving ||
                               ignoreDirty ||
                               ignoringPath === file.path
                             }
@@ -1279,7 +1186,10 @@ export function IndexedFilesPage({
             )}
           </>
         )}
-      </main>
-    </>
-  );
+  </div>;
+
+  return {panel, management, managing, setManaging, refreshIndex, ignoreControl,
+    addFolder: () => { setManaging(true); void handlePick("folder"); },
+    addFile: () => { setManaging(true); void handlePick("file"); },
+    canAdd: watcherAvailable && !watchBusy};
 }

@@ -1,4 +1,4 @@
-"""Stages 2-4: sessions, threads inside a session (segments), and the context decision.
+"""Sessions, threads inside a session (segments), and advisory goal recommendations.
 
 Thresholds come from the read-only prototype on real data (main_plan.md section 6). bge-small-en
 scores same-topic title pairs around 0.59 and cross-topic pairs around 0.48, so the rules (anchors,
@@ -7,6 +7,7 @@ continuity, the weak-item rule) carry as much weight as the embeddings.
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from math import exp
 from typing import Any
 
 import numpy as np
@@ -14,20 +15,26 @@ import numpy as np
 from .items import Item
 
 # No activity this long closes a session. Work that comes back sooner, after a break away from the
-# computer, continues the same session, so the same project stays one segment (45 min: 16 -> 11
+# computer, continues the same session, so related work can resume a segment (45 min: 16 -> 11
 # kisisel-bellek segments on the real data, scenario scores unchanged).
 SESSION_GAP = timedelta(minutes=45)
-THREAD_SIM = 0.60                    # average-linkage threshold for threads inside a session
-# A group seen for less than this joins another only when clearly similar: bge-small-en rates short
-# titles in the same language alike whatever they mean ("TU München bilgisayar mühendisliği master"
-# vs "kisisel-bellek" 0.61; "Vodafone: Kişiler" vs "kisisel-bellek: python …" 0.66).
+
+@dataclass(frozen=True)
+class Matching:
+    minimum: float = .60
+    threshold: float = .65
+    margin: float = .03
+    tau: int = 600
+    bonus: float = 0.
+    hybrid: bool = True
+    body_weight: float = .85
+    conflict_penalty: float = .15
+
+
+DEFAULT_MATCHING = Matching()
 SHORT_SECONDS = 60
-SHORT_SIM = 0.70
-CONTINUITY_BONUS = 0.10              # pages of the same site used back to back
-CONTINUITY_SECONDS = 180
-WEAK_JOIN_SECONDS = 600              # an item without a topic joins what was busiest this close to it
-MIN_SEGMENT_SECONDS = 120            # shorter threads may join a context but never open one
-NEW_CONTEXT_SECONDS = 600            # a segment, or a group of unassigned ones, needs this to open a context
+MIN_SEGMENT_SECONDS = 120            # minimum for the group creation heuristic
+NEW_CONTEXT_SECONDS = 600            # a segment, or a group of unassigned ones, triggers a creation suggestion
 ASSIGN_SIM = 0.70                    # segment centroid vs context centroid
 ASSIGN_GAP = 0.03                    # the best context must lead the runner-up by this much
 PRIMARY_SHARE = 0.4                  # an anchor rules a segment that spends this share of its time on it
@@ -35,18 +42,6 @@ PRIMARY_SHARE = 0.4                  # an anchor rules a segment that spends thi
 # similarity is shown in the context but does not pull it towards itself, so one wrong join
 # does not make the next ones easier.
 TRUSTED = frozenset({"rule", "new", "user"})
-REVIEWER = "local model"  # `by` of the local model's entries in Segment.decisions
-
-
-def verdict(decisions: Any) -> str | None:
-    """The local model's last verdict on a segment: 'belongs', 'none', 'unclear' or None."""
-    found = [entry.get("verdict") for entry in decisions or [] if isinstance(entry, dict) and entry.get("by") == REVIEWER]
-    return found[-1] if found else None
-
-
-def trusted(method: str | None, decisions: Any) -> bool:
-    # Not the local model's verdicts either: measured on real data it confirmed some wrong joins too.
-    return method in TRUSTED
 
 
 def unit(vector: Any) -> np.ndarray:
@@ -95,70 +90,64 @@ def average_linkage(similarity: np.ndarray, threshold: float, seconds: Sequence[
     return groups
 
 
-def _near(group: list[Item], item: Item, window: float) -> float:
-    """Seconds of `group` within `window` seconds of `item`."""
-    low, high = item.start.timestamp() - window, item.end.timestamp() + window
-    total = 0.0
-    for other in group:
-        if other.kind == "point":
-            total += other.seconds if low <= other.start.timestamp() <= high else 0.0
+def projects(anchors):
+    """Compare workspace hints without treating shell prefixes as project names."""
+    names = set()
+    for anchor in anchors:
+        kind, _, path = anchor.partition(":")
+        if kind in {"repo", "folder"}:
+            name = path.rstrip("/").rsplit("/", 1)[-1].strip().casefold()
+            if name and name not in {"~", ".", ".."}:
+                names.add(name)
+    return names
+
+
+def threads(items: list[Item], config: Matching = DEFAULT_MATCHING) -> list[list[Item]]:
+    """Most recent three plus two older semantic neighbors, with exact resource recovery."""
+    groups = []
+    body_sums = {}
+    for item in sorted(items, key=lambda x: x.start):
+        # The list is kept in most-recent-first order. Only rank older threads by
+        # centroid when needed. Resource identity alone cannot pass the semantic floor.
+        centers = [float(center @ item.vec) for _, _, center, _, _ in groups]
+        candidates = list(range(min(5, len(groups))))
+        if config.hybrid:
+            candidates = candidates[:3] + sorted(range(3, len(groups)), key=centers.__getitem__, reverse=True)[:2]
+            exact = next((i for i, (_, _, _, examples, anchors) in enumerate(groups)
+                          if item.anchors & anchors and item.text in examples and not item.weak), None)
+            if exact is not None and exact not in candidates:
+                candidates[-1] = exact
+        scores = []
+        current = projects(item.anchors)
+        for index in candidates:
+            group, total, _, examples, anchors = groups[index]
+            gap = max(0, (item.start - group[-1].end).total_seconds())
+            weight = .35 * exp(-gap / config.tau)
+            top = sorted((float(item.vec @ v) for v in examples.values()), reverse=True)[:3]
+            score = (1-weight)*centers[index] + weight*sum(top)/len(top) + config.bonus*bool(anchors & item.anchors)
+            # Only compare captured content when it exists on both sides.
+            # Keep the original centroid eligibility check and fallback score.
+            body_sum = body_sums.get(id(group))
+            if item.body_vec is not None and body_sum is not None:
+                similarity = float(item.body_vec @ unit(body_sum))
+                score += config.body_weight * (similarity - score)
+            known = projects(anchors)
+            if current and known and current.isdisjoint(known):
+                score -= config.conflict_penalty
+            scores.append((score, index))
+        scores.sort(reverse=True)
+        if scores and centers[scores[0][1]] >= config.minimum and scores[0][0] >= config.threshold and (
+                len(scores) == 1 or scores[0][0] - scores[1][0] >= config.margin):
+            group, total, _, examples, anchors = groups.pop(scores[0][1])
         else:
-            total += max(0.0, min(other.end.timestamp(), high) - max(other.start.timestamp(), low))
-    return total
-
-
-def cluster(items: list[Item]) -> list[list[Item]]:
-    texts: dict[str, list[Item]] = {}
-    for item in items:
-        texts.setdefault(item.text, []).append(item)
-    keys = list(texts)
-    vectors = np.asarray([texts[key][0].vec for key in keys], dtype=np.float32)
-    similarity = vectors @ vectors.T
-    linked = np.zeros(similarity.shape, dtype=bool)
-    for i in range(len(keys)):
-        for j in range(i + 1, len(keys)):
-            if any(a.web and b.web and a.label == b.label and min(
-                    abs(a.start.timestamp() - b.end.timestamp()), abs(b.start.timestamp() - a.end.timestamp()),
-                    abs(a.start.timestamp() - b.start.timestamp())) <= CONTINUITY_SECONDS
-                   for a in texts[keys[i]] for b in texts[keys[j]]):
-                similarity[i, j] += CONTINUITY_BONUS
-                similarity[j, i] += CONTINUITY_BONUS
-                linked[i, j] = linked[j, i] = True
-    seconds = [sum(item.seconds for item in texts[key]) for key in keys]
-    groups = average_linkage(similarity, THREAD_SIM, seconds, SHORT_SIM, linked)
-    # one project folder, repository, document, or playlist stays in one thread within a session
-    anchors = lambda group: set().union(*(item.anchors for index in group for item in texts[keys[index]]))
-    merged = True
-    while merged:
-        merged = False
-        for i in range(len(groups)):
-            for j in range(i + 1, len(groups)):
-                if anchors(groups[i]) & anchors(groups[j]):
-                    groups[i] += groups.pop(j)
-                    merged = True
-                    break
-            if merged:
-                break
-    return [[item for index in group for item in texts[keys[index]]] for group in groups]
-
-
-def threads(items: list[Item]) -> list[list[Item]]:
-    """Group a session's items by topic; interleaving (A-B-A) is allowed."""
-    groups = cluster([item for item in items if not item.weak]) if any(not item.weak for item in items) else []
-    # A shell in the home folder serves the project worked on in this session; failing that, whatever
-    # was busiest around it.
-    projects = [group for group in groups if any(a.startswith("folder:") for item in group for a in item.anchors)]
-    main = max(projects, key=lambda group: sum(item.seconds for item in group), default=None)
-    lonely: list[Item] = []
-    for item in (item for item in items if item.weak):
-        busiest = max(groups, key=lambda group: _near(group, item, WEAK_JOIN_SECONDS), default=None)
-        if main is not None:
-            main.append(item)
-        elif busiest is not None and _near(busiest, item, WEAK_JOIN_SECONDS) > 0:
-            busiest.append(item)
-        else:
-            lonely.append(item)
-    return groups + (cluster(lonely) if lonely else [])
+            group, total, examples, anchors = [], np.zeros_like(item.vec), {}, set()
+        if item.body_vec is not None:
+            body_sums[id(group)] = body_sums.get(id(group), 0) + item.body_vec
+        group.append(item)
+        examples[item.text] = item.vec
+        total += item.vec * max(item.seconds, 1)
+        groups.insert(0, (group, total, unit(total), examples, anchors | item.anchors))
+    return [entry[0] for entry in groups]
 
 
 @dataclass
@@ -238,8 +227,8 @@ def decide(centroid: np.ndarray, anchor: str | None, seconds: float, contexts: S
                          key=lambda pair: -pair[0])
         board = [{"contextId": c.id, "score": round(score, 3)} for score, c in closest[:3]]
         return Decision(closest[0][1].id, "rule", f"same {anchor}, closest of {len(ruled)} contexts", board)
-    # A different project folder, repository, or document is a different context; only the user merges them.
-    candidates = [c for c in contexts if c.centroid is not None and not (anchor and c.anchors)]
+    # Resource differences do not exclude candidates. The model can override any proposal.
+    candidates = [c for c in contexts if c.centroid is not None]
     scores = sorted(((float(centroid @ c.centroid), c) for c in candidates), key=lambda pair: -pair[0])
     board = [{"contextId": c.id, "score": round(score, 3)} for score, c in scores[:3]]
     if scores:

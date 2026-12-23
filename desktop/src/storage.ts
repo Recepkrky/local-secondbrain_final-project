@@ -5,8 +5,7 @@ export type ThemeMode = "light" | "dark";
 export type AppPage =
   | "chat"
   | "activity"
-  | "file-graph"
-  | "indexed-files"
+  | "files"
   | "for-you"
   | "notes"
   | "reminders"
@@ -77,7 +76,7 @@ export interface CoreSettings {
   language: "en" | "tr" | "de";
   sendKey: "enter" | "cmd-enter";
   reducedMotion: boolean;
-  /** Chat answers only from indexed files (true) or falls back to the model's general knowledge. */
+  /** Chat answers only from indexed files (true) or uses files when needed. */
   filesOnly: boolean;
   model: "core-fast" | "core-balanced" | "core-deep";
   creativity: "Precise" | "Balanced" | "Creative";

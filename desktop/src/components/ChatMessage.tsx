@@ -1,4 +1,7 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { Root, Element, ElementContent } from "hast";
+import { useEffect, useMemo, useState } from "react";
 import type { Answer, AnswerSource, BackendError } from "../backend";
 import { getLocationLabel } from "../utils";
 
@@ -16,9 +19,9 @@ export interface ChatTurn {
 }
 
 interface ChatMessageProps {
+  compacting?: boolean;
   turn: ChatTurn;
   onStreamStep?: () => void;
-  onAskGeneral?: () => void;
   onWebDecision: (allow: boolean) => void;
 }
 
@@ -48,90 +51,46 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** **bold**, `code` and [n] citations inside one line of the answer. */
-function renderInline(line: string, turnId: number, sources: Set<number>): ReactNode[] {
-  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[\d+\])/g);
-  return parts.map((part, index) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
+// Convert only literal citations in prose. Leave links and code examples intact.
+function citations(turnId: number, sources: Set<number>) {
+  return () => (tree: Root) => {
+    function visit(node: Element) {
+      if (["code", "pre", "a"].includes(node.tagName)) return;
+      node.children = node.children.flatMap((child): ElementContent[] => {
+        if (child.type === "element") visit(child);
+        if (child.type !== "text") return [child];
+        return child.value.split(/(\[\d+\])/g).map((part, index): ElementContent => {
+          const number = Number(part.slice(1, -1));
+          if (index % 2 && sources.has(number)) {
+            return {
+              type: "element", tagName: "a",
+              properties: { className: ["cite"], href: `#source-${turnId}-${number}`, ariaLabel: `Source ${number}` },
+              children: [{ type: "text", value: String(number) }],
+            };
+          }
+          return { type: "text", value: part };
+        });
+      });
     }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <code key={index}>{part.slice(1, -1)}</code>;
+    if (sources.size) {
+      for (const child of tree.children) if (child.type === "element") visit(child);
     }
-    const citation = /^\[(\d+)\]$/.exec(part);
-    if (citation) {
-      const number = Number(citation[1]);
-      return sources.has(number) ? (
-        <a key={index} className="cite" href={`#source-${turnId}-${number}`}>
-          {number}
-        </a>
-      ) : null;
-    }
-    return <Fragment key={index}>{part}</Fragment>;
-  });
-}
-
-const BULLET = /^\s*[*\-•]\s+(.*)$/;
-const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-
-type Block = { kind: "p"; lines: string[] } | { kind: "ul" | "ol"; items: string[] };
-
-/** Paragraphs and the model's markdown lists ("* item", "- item", "1. item"). */
-function toBlocks(text: string): Block[] {
-  const blocks: Block[] = [];
-  for (const paragraph of text.split(/\n{2,}/)) {
-    for (const line of paragraph.split("\n")) {
-      if (!line.trim()) {
-        continue;
-      }
-      const bullet = BULLET.exec(line);
-      const numbered = bullet ? null : NUMBERED.exec(line);
-      const kind = bullet ? "ul" : numbered ? "ol" : "p";
-      const content = bullet?.[1] ?? numbered?.[1] ?? line;
-      const last = blocks[blocks.length - 1];
-      if (kind === "p") {
-        if (last?.kind === "p") {
-          last.lines.push(content);
-        } else {
-          blocks.push({ kind, lines: [content] });
-        }
-      } else if (last?.kind === kind) {
-        last.items.push(content);
-      } else {
-        blocks.push({ kind, items: [content] });
-      }
-    }
-    // A blank line ends a paragraph or a list.
-    blocks.push({ kind: "p", lines: [] });
-  }
-  return blocks.filter((block) => block.kind !== "p" || block.lines.length > 0);
+  };
 }
 
 function AnswerText({ text, turnId, sources }: { text: string; turnId: number; sources: Set<number> }) {
   return (
     <div className="answer-text">
-      {toBlocks(text).map((block, index) => {
-        if (block.kind === "p") {
-          return (
-            <p key={index}>
-              {block.lines.map((line, lineIndex) => (
-                <Fragment key={lineIndex}>
-                  {lineIndex > 0 && <br />}
-                  {renderInline(line, turnId, sources)}
-                </Fragment>
-              ))}
-            </p>
-          );
-        }
-        const List = block.kind;
-        return (
-          <List key={index}>
-            {block.items.map((item, itemIndex) => (
-              <li key={itemIndex}>{renderInline(item, turnId, sources)}</li>
-            ))}
-          </List>
-        );
-      })}
+      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[citations(turnId, sources)]} skipHtml
+        components={{
+          img: ({ alt }) => <span>{alt}</span>,
+          a: ({ href, children, className, ...props }) => {
+            if (className === "cite") return <a className="cite" href={href} aria-label={props["aria-label"]}>{children}</a>;
+            return href && /^https?:\/\//i.test(href)
+              ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+              : <>{children}</>;
+          },
+        }}>{text}</Markdown>
     </div>
   );
 }
@@ -154,7 +113,7 @@ function SourceItem({ source, turnId }: { source: AnswerSource; turnId: number }
   );
 }
 
-export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }: ChatMessageProps) {
+export function ChatMessage({ turn, compacting, onStreamStep, onWebDecision }: ChatMessageProps) {
   const answer = turn.answer;
   const words = useMemo(() => (answer ? answer.answer.match(/\S+\s*|\s+/g) ?? [] : []), [answer]);
   // Only reveal answers that finish while mounted; remounting after returning from another page
@@ -162,7 +121,6 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }:
   const [shouldReveal, setShouldReveal] = useState(() => turn.state !== "done");
   const [shown, setShown] = useState(() => (shouldReveal ? 0 : words.length));
   const elapsed = useElapsed(turn.state === "loading");
-  const generalElapsed = useElapsed(turn.general?.state === "loading");
 
   // Reveal the finished answer word by word (it arrives whole; this is only presentation).
   useEffect(() => {
@@ -207,7 +165,7 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }:
         )}
         {turn.state === "loading" && (
           <p className="search-loading">
-            {turn.query.startsWith("/tools ") ? "Using tools…" : turn.filesOnly ? "Reading your files…" : "Thinking…"}{" "}
+            {compacting ? "Compacting conversation context. This may take a few minutes." : turn.query.startsWith("/tools ") ? "Using tools…" : turn.filesOnly ? "Reading your files…" : "Thinking…"}{" "}
             <span className="answer-elapsed">{elapsed} s</span>
             {elapsed >= 8 && (
               <span className="answer-hint">
@@ -230,7 +188,7 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }:
           <div className="search-empty">
             <p className="search-empty-title">Not found in your files</p>
             <p className="search-empty-hint">
-              Try other words or open Indexed files to check the list.
+              Try other words or check the indexed documents in Files.
             </p>
           </div>
         )}
@@ -238,18 +196,12 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }:
         {turn.state === "done" && answer && answer.basis !== "none" && (
           <>
             <span className={answer.basis === "files" ? "answer-basis" : "answer-basis is-general"}>
-              {answer.basis === "tools" ? "Tool-assisted answer · verify sources" : answer.basis === "files"
+              {answer.basis === "inventory" ? "Indexed files" : answer.basis === "tools" ? "Tool-assisted answer · verify sources" : answer.basis === "files"
                 ? `From your files · ${sources.length} ${sources.length === 1 ? "source" : "sources"}`
-                : "General knowledge · not from your files"}
+                : "General knowledge"}
             </span>
             <AnswerText text={words.slice(0, shown).join("")} turnId={turn.id} sources={cited} />
             {revealing && <span className="stream-cursor" aria-hidden="true" />}
-            {!revealing && answer.basis === "general" && (
-              <p className="answer-note">
-                Your files did not cover this, so the local model answered from what it knows. Check
-                important facts.
-              </p>
-            )}
             {!revealing && sources.length > 0 && (
               <ol className="answer-sources" aria-label="Sources">
                 {sources.map((source) => (
@@ -260,39 +212,11 @@ export function ChatMessage({ turn, onStreamStep, onAskGeneral, onWebDecision }:
           </>
         )}
 
-        {turn.state === "done" && answer && answer.basis !== "general" && answer.basis !== "tools" && !revealing && (
+        {/* Preserve secondary replies in historical transcripts. */}
+        {turn.general?.answer && (
           <div className="answer-general">
-            {!turn.general && onAskGeneral && (
-              <button type="button" className="answer-general-button" onClick={onAskGeneral}>
-                Also answer from general knowledge
-              </button>
-            )}
-            {turn.general?.state === "loading" && (
-              <p className="search-loading">
-                Thinking… <span className="answer-elapsed">{generalElapsed} s</span>
-              </p>
-            )}
-            {turn.general?.state === "error" && turn.general.error && (
-              <div className="error-box" role="alert">
-                <div className="error-box-header">
-                  <span className="error-code">{turn.general.error.code}</span>
-                </div>
-                <p className="error-message">{turn.general.error.message}</p>
-                <button type="button" className="answer-general-button" onClick={onAskGeneral}>
-                  Try again
-                </button>
-              </div>
-            )}
-            {turn.general?.state === "done" && turn.general.answer && (
-              <>
-                <span className="answer-basis is-general">General knowledge · not from your files</span>
-                <AnswerText text={turn.general.answer.answer} turnId={turn.id} sources={new Set()} />
-                <p className="answer-note">
-                  The local model answered from what it knows, without your files. Check important
-                  facts.
-                </p>
-              </>
-            )}
+            <span className="answer-basis is-general">General knowledge</span>
+            <AnswerText text={turn.general.answer.answer} turnId={turn.id} sources={new Set()} />
           </div>
         )}
       </div>

@@ -28,7 +28,7 @@ class AITests(unittest.TestCase):
                 constructor.assert_called_once()
                 kwargs = constructor.call_args.kwargs
                 self.assertEqual(kwargs["n_gpu_layers"], 0)
-                self.assertEqual(kwargs["n_ctx"], 4096)
+                self.assertEqual(kwargs["n_ctx"], 8192)
                 self.assertEqual(kwargs["n_threads"], 4)
                 self.assertEqual(instance.create_chat_completion.call_args.kwargs["messages"], messages)
 
@@ -36,6 +36,8 @@ class AITests(unittest.TestCase):
         with patch.dict(os.environ, {"SECOND_BRAIN_GPU_LAYERS": "-1"}), \
                 patch("llama_cpp.llama_supports_gpu_offload", return_value=True) as supports:
             self.assertEqual(llm.gpu_layers(), -1)
+            del os.environ["SECOND_BRAIN_GPU_LAYERS"]
+            self.assertEqual(llm.gpu_layers(), 24)
             os.environ["SECOND_BRAIN_GPU_LAYERS"] = "10"
             self.assertEqual(llm.gpu_layers(), 10)
             supports.return_value = False

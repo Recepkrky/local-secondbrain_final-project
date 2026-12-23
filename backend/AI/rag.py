@@ -4,12 +4,8 @@ The best-matching passages become numbered sources; the model answers from them 
 cites them as [1], [2]. The answer comes back with the sources, so the interface can show
 and open them. Nothing leaves the computer.
 
-Two modes: files only (the default) answers from the files or says nothing was found. With
-files_only=False, a question the files do not answer gets a second, general-knowledge answer
-from the same local model, marked with basis "general" so the interface can say it is not
-from the user's files. A search-score threshold cannot make that call (bge scores Turkish
-questions about an indexed file lower than unrelated English ones), so the model decides:
-it replies NOT_FOUND, or cites no source.
+The desktop uses automatic_answer for open chat. Requests about private documents
+and files-only questions use the grounded answer path.
 
 Follow-up questions ("how many goals does he have?") need the conversation: the last few
 question/answer pairs go to the model before the new question, and the previous question
@@ -22,9 +18,9 @@ from pathlib import Path
 from typing import Any
 
 # A passage is at most one chunk (about 500 tokens); five of them, the instructions and a
-# 512-token answer fit the model's 4096-token context.
+# 2048-token answer normally fit the default 8192-token context.
 MAX_PASSAGE_CHARS: int = 1600
-MAX_ANSWER_TOKENS: int = 512
+MAX_ANSWER_TOKENS: int = 2048
 
 # The files-only prompt asks for this exact reply when the sources lack the answer.
 NOT_FOUND: str = "NOT_FOUND"
@@ -153,10 +149,39 @@ def answer(question: str, search: Callable[[str, int], Sequence[Any]],
     return general_answer(question, generate, history)
 
 
+AUTO_PROMPT = """You are Core, a local assistant. Answer directly from your knowledge and
+the conversation when possible. Use the user's language. You cannot see local files yet.
+If the question requires consulting the user's documents, codebase, notes or indexed
+material, output exactly SEARCH_FILES instead of answering. For an inventory of indexed
+file names output exactly LIST_FILES. Never invent file contents. A general question
+about a topic, programming or file formats does not require a lookup."""
+
+# Route explicit requests without spending a generation on tool selection.
+INVENTORY = re.compile(
+    r"^(?:please )?(?:list|show(?: me)?|what are|which)(?: all)?(?: of)?(?: my| the)?"
+    r"(?: indexed)? files(?: do i have| are indexed| have i indexed)?[?.! ]*$", re.I)
+PERSONAL = re.compile(r"\b(?:in|from|according to|search|read|check|summarize|look through|what do)\s+(?:my|our|the indexed)\s+(?:indexed\s+)?(?:files?|documents?|notes?|codebase|pdfs?)\b", re.I)
+NO_SEARCH = re.compile(r"\b(?:do not|don't|never) (?:use|search|read|check|access) (?:my |the )?(?:files|notes|documents)\b|\bwithout (?:using |searching |reading )?my files\b", re.I)
+
+
+def automatic_answer(question, generate, history):
+    """Return a direct reply or a fixed, read-only local action."""
+    skip = NO_SEARCH.search(question)
+    if not skip and PERSONAL.search(question):
+        return "SEARCH_FILES"
+    messages = [dict(role="system", content=GENERAL_PROMPT if skip else AUTO_PROMPT),
+                *history_messages(history), dict(role="user", content=question.strip())]
+    text = clean_answer(generate(messages))
+    if not skip and text in ("SEARCH_FILES", "LIST_FILES"):
+        return text
+    if not text:
+        raise ValueError("The model returned an empty answer.")
+    return dict(answer=text, sources=[], cited=[], basis="general")
+
+
 def general_answer(question: str, generate: Callable[[list[dict[str, str]]], str],
                    history: Sequence[Turn] = ()) -> dict[str, Any]:
-    """The model's own answer, without the files: the fallback above, and the app's "also answer
-    from general knowledge" next to an answer from the files."""
+    """General answer for callers of the standalone retrieval helper."""
     text: str = clean_answer(generate([{"role": "system", "content": GENERAL_PROMPT}]
                                       + history_messages(history)
                                       + [{"role": "user", "content": question.strip()}]))

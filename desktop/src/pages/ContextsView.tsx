@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  request,
   confirmContext,
   contextSegments,
   listContexts,
@@ -24,7 +25,8 @@ type Segments = SegmentSummary[] | "loading" | BackendError;
 const REFRESH_DELAY_MS = 800;
 
 const METHOD_LABEL: Record<string, string> = {
-  rule: "Same project",
+  model: "AI goal match",
+  rule: "Same resource",
   similarity: "Similar work",
   new: "Started it",
   user: "Moved by you",
@@ -63,6 +65,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   const [segments, setSegments] = useState<Record<string, Segments>>({});
   const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null);
   const [merging, setMerging] = useState<{ id: number; into: number } | null>(null);
+  const [reviewStatus, setReviewStatus] = useState("");
   const [acting, setActing] = useState(false);
   const [hintHidden, setHintHidden] = useState(loadContextsHintHidden);
   const lastRefresh = useRef(refreshKey);
@@ -120,7 +123,16 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
     lastRefresh.current = refreshKey;
     let cancelled = false;
     onBusyChange(true);
+    setReviewStatus("");
     refreshContexts()
+      .then(result => {
+        if (cancelled || !result.review) return;
+        const { corrected, created, assigned, unassigned, failed } = result.review;
+        setReviewStatus(corrected + created + assigned + unassigned + failed === 0
+          ? "No finished segments are waiting. Manual review skips the latest segment."
+          : `Split ${corrected} · New contexts ${created} · Joined existing ${assigned} · Left unassigned ${unassigned}` +
+            (failed ? ` · ${failed} could not be reviewed and will retry.` : ""));
+      })
       .catch((reason) => !cancelled && setError(toBackendError(reason)))
       .finally(() => {
         onBusyChange(false);
@@ -132,6 +144,30 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
       cancelled = true;
     };
   }, [refreshKey, onBusyChange, reload]);
+
+  const [editing, setEditing] = useState<{id?: number; name: string; description: string; remove?: boolean} | null>(null);
+  const editor = editing && (
+    <form className="settings-card context-card" onSubmit={event => {
+      event.preventDefault();
+      const method = editing.remove ? "delete" : editing.id ? "describe" : "create";
+      void act(async () => {
+        await request("contexts." + method, { id: editing.id, name: editing.name, description: editing.description });
+        setEditing(null);
+      });
+    }}>
+      <h3>{editing.remove ? "Delete " + editing.name + "?" : editing.id ? editing.name : "Create context"}</h3>
+      {editing.remove ? <p>Activities and segments will be kept without a context.</p> : <>
+        {!editing.id && <input className="field-input" aria-label="Context name" placeholder="Context name" required
+          maxLength={120} value={editing.name} onChange={e => setEditing({...editing, name:e.target.value})} />}
+        <textarea className="field-input" aria-label="Goal description" placeholder="What are you working towards?"
+          rows={3} maxLength={500} value={editing.description} onChange={e => setEditing({...editing, description:e.target.value})} />
+      </>}
+      <div className="context-hint-actions">
+        <button className="btn-secondary btn-xs" disabled={acting}>{editing.remove ? "Delete context" : "Save"}</button>
+        <button className="btn-secondary btn-xs" type="button" disabled={acting} onClick={() => setEditing(null)}>Cancel</button>
+      </div>
+    </form>
+  );
 
   const act = async (action: () => Promise<unknown>) => {
     setActing(true);
@@ -279,6 +315,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
           {plural(context.days, "day")}
           {context.lastAt && ` · last ${dayLabel(new Date(context.lastAt)).toLowerCase()} ${clock(context.lastAt)}`}
         </p>
+        {context.description && <p>{context.description}</p>}
         {context.anchors.length > 0 && (
           <div className="context-anchors">
             {context.anchors.map((anchor) => (
@@ -329,6 +366,8 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
             >
               Rename
             </button>
+            <button type="button" className="btn-secondary btn-xs" onClick={() => setEditing(context)}>Edit description</button>
+            <button type="button" className="btn-secondary btn-xs" onClick={() => setEditing({...context, remove:true})}>Delete</button>
             {contexts.length > 1 && (
               <select
                 className="field-select context-merge"
@@ -352,6 +391,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
             </button>
           </div>
         )}
+        {editing?.id === context.id && editor}
         {isOpen && segmentList(context.id)}
       </section>
     );
@@ -370,21 +410,19 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
   return (
     <>
       <p className="activity-intro">
-        A segment groups related work, also across a break of up to 45 minutes. Core suggests contexts for
-        projects and interests you come back to, and the local model checks the uncertain ones every hour.
+        A segment groups related work, also across a break of up to 45 minutes. Every hour, the local model checks for misplaced activities and groups finished segments by long-term goal.
+        Work can stay unassigned.
         You can confirm, rename or merge suggestions; your changes are kept.
         {job?.state === "off" &&
           " The recording backend handles processing."}
         {job?.lastRun && ` Last updated ${clock(job.lastRun)}.`}
       </p>
 
+      {reviewStatus && <p className="context-meta" role="status">{reviewStatus}</p>}
       {!hintHidden && (
         <div className="context-hint" role="note">
           <p>
-            <strong>Want a context of your own?</strong> Open the segments of a context with <em>Show segments</em>, or
-            the <em>Not in a context yet</em> card at the bottom, and choose <em>Move to… → A new context</em> on a
-            segment. Then <em>Rename</em> it, and move or merge more work into it the same way. Core adds new work
-            from the same project folder, or similar work, on its own.
+            Create a context and describe its goal to help Core recognize related work. Use <em>Show segments</em> to move work between contexts.
           </p>
           <div className="context-hint-actions">
             {Boolean(waiting?.segments) && (
@@ -423,6 +461,8 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
         </div>
       )}
 
+      <button className="btn-secondary" onClick={() => setEditing({name:"", description:""})}>Create context</button>
+      {!editing?.id && editor}
       {list && contexts.length === 0 && !waiting?.segments && (
         <div className="empty-state">
           <h3>No contexts yet</h3>
@@ -438,8 +478,7 @@ export function ContextsView({ refreshKey, onBusyChange }: ContextsViewProps) {
             <h3 className="context-name">Not in a context yet</h3>
           </div>
           <p className="context-meta">
-            {formatDuration(waiting.seconds)} · {plural(waiting.segments, "segment")}. Core looks at them again
-            after every update; you can also move them yourself.
+            {formatDuration(waiting.seconds)} · {plural(waiting.segments, "segment")}. Includes unfinished work and segments without a clear goal. You can move them yourself.
           </p>
           <div className="context-actions">
             <button

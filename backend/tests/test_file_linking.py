@@ -112,3 +112,44 @@ class LinkingTests(DatabaseTest):
             background.link(current,self.sessions,self.search,1,self.digest,cancel)
         self.assertFalse(self.rows(Link))
         self.assertEqual(len(self.rows(LinkRequest)),1)
+
+    def test_user_link_block_unblock_and_version_specific_unlink(self):
+        from backend.server.main import Server, RequestError
+        server = Server(None, self.sessions, self.search)
+        self.addCleanup(server.close)
+        server.create_link({"source":2, "target":1})
+        [edge] = server.file_graph({})["links"]
+        self.assertEqual(edge["created_by"], "User")
+        self.drain(Mock(return_value=background.Validation(related=False)))
+        self.assertEqual(len(self.rows(Link)), 1)
+        server.decide_link({**edge, "decision":"rejected"})
+        self.assertEqual(server.file_graph({})["links"], [])
+        self.assertEqual(len(server.file_graph({})["blocked"]), 1)
+        with self.assertRaises(RequestError):
+            server.create_link({"source":2, "target":1})
+        with self.sessions.begin() as db:
+            file = db.get(File,2)
+            path = Path(file.path)
+            path.write_text("New version")
+            file.hash = hash_file(path)
+            self.search.embeddings.records["2"]["hash"] = file.hash
+        self.drain(Mock(side_effect=AssertionError("Blocked pair reached model")))
+        server.decide_link({**edge, "decision":"unblock"})
+        self.drain(Mock(return_value=background.Validation(related=True)))
+        [edge] = server.file_graph({})["links"]
+        self.assertEqual(edge["created_by"], "AI")
+        server.decide_link({**edge, "decision":"unlink"})
+        self.drain(Mock(side_effect=AssertionError("Unchanged pair relinked")))
+        self.assertFalse(self.rows(Link))
+
+    def test_block_during_inference_wins(self):
+        with self.sessions.begin() as db:
+            db.add(Link(source_id=2,target_id=1,created_by="AI",source_hash="old",target_hash=self.digest))
+        def block(*args, **kwargs):
+            with self.sessions.begin() as db:
+                db.get(Link,(2,1)).decision = "rejected"
+            return background.Validation(related=True)
+        self.drain(block)
+        with self.sessions() as db:
+            self.assertEqual(db.get(Link,(2,1)).decision,"rejected")
+            self.assertIsNone(db.get(Link,(1,2)))

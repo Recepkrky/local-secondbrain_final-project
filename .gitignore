@@ -49,3 +49,11 @@ Thumbs.db
 .codex
 .aws
 .agent
+
+# Keep local evaluation runs private. Track only the English synthetic fixture.
+/evaluation/*
+!/evaluation/data-en/
+/evaluation/data-en/*
+!/evaluation/data-en/events.jsonl
+!/evaluation/data-en/truth.jsonl
+!/evaluation/data-en/manifest.json

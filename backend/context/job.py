@@ -87,21 +87,21 @@ class ContextJob:
 
     def run_now(self, job: Any = None, *, manual: bool = True) -> dict[str, Any]:
         """Run on the calling thread; runs never overlap. With a `job` (Update now, or the hourly job of
-        backend/server/jobs.py) the local model then checks the least certain decisions (review.py)."""
+        backend/server/jobs.py) the local model then reviews activity grouping and decides goal membership (review.py)."""
         if job is not None:
             job.check("Building segments")
         with self._pending_lock:  # rows recorded from here on belong to the next batch
             self._pending, self._first = 0, None
-        result = pipeline.run(self.sessions, self.encode, self.model_name, ongoing=self.ongoing(),
-                              classify_contexts=job is not None, defer_latest=job is not None and manual, defer_open=job is not None)
+        result = pipeline.run(self.sessions, self.encode, self.model_name, ongoing=self.ongoing())
         if job is not None and manual:
             from sqlalchemy import select
             from backend.database.main import Segment
             with self.sessions() as db:
                 result["deferredLatest"] = db.scalar(select(Segment.id).limit(1)) is not None
         if job is not None:
-            checked = review.run(self.sessions, self.model_name, job, defer_latest=manual)
-            result = {**result, "review": checked, "changed": bool(result.get("changed") or checked.get("changed"))}
+            checked = review.run(self.sessions, self.model_name, job, defer_latest=manual, encode=self.encode)
+            result = {**result, "review": checked, "contextsOpened": checked.get("created", 0),
+                      "changed": bool(result.get("changed") or checked.get("changed"))}
         self._finished(result)
         return result
 

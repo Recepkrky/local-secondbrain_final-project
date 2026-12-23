@@ -57,32 +57,23 @@ moves are never undone by later runs.
   File events (the watcher indexing, moving, or deleting files) are noise too (`noise: file
   event`): they are not the user's activity, so they neither form segments nor keep a session
   open (migration `files_out_of_contexts_v8` took the earlier ones out, with a copy first).
-- **Sessions** (`flow.py`). 45 minutes without recorded activity close a session. Work that comes
-  back sooner, after a break away from the computer, continues the same session, so one project
-  stays one segment (on the real history: 16 → 11 segments of the main project).
-- **Segments.** Average-linkage clustering of bge-small embeddings inside a session at 0.60, with
-  +0.10 for pages of one site used back to back. A group seen for less than 60 s joins another
-  only at 0.70, unless they are pages of one site used back to back: the English model rates short
-  titles in the same language alike whatever they mean ("Vodafone: Kişiler" and
-  "kisisel-bellek: python …" score 0.66). A project folder, repository, document or playlist
-  stays in one segment; a shell in the home folder joins the session's project.
-- **Contexts.** A segment's main anchor joins that anchor's context, and a different anchor never
-  joins by similarity; otherwise a centroid similarity of 0.70 that leads the runner-up by 0.03
-  joins that context; a segment of 10 minutes opens one; shorter ones wait and are looked at again
-  on every run. A context's centroid and anchors come only from the segments that define it (the
-  anchor rule, the segment that opened it, the user's moves): a segment that joined by similarity
-  is shown in the context but does not pull it towards itself, so one wrong join does not make the
-  next ones easier.
-- **Local model check** (`review.py`; hourly through the queue below, and on `contexts.refresh`).
-  Up to six closed segments per run, each one once, largest first: those that joined a context by
-  similarity with a score under 0.85, and unassigned ones that score at least 0.50 against some
-  context. Gemma gets up to five titles of the segment and of the three closest contexts and
-  answers with one of them or none (structured JSON). It can take a segment out of its context
-  (the pipeline then leaves it unassigned) or confirm it; it can move a segment only into the
-  context the embeddings also rank first, since on the real history the small model often picked
-  a wrong one of several. Its verdicts are kept in `segments.decisions` and never shape a context.
-  On a copy of the real history it asked 36 questions (median 2.4 s each); on the labelled
-  scenarios context F rose from 0.89 to 0.92.
+- **Segments.** A 45-minute gap closes a session. BGE embeds cleaned titles and available
+  keywords. Average-link clustering uses 0.60, or 0.70 for short groups under a minute.
+  Site continuity can add 0.10. A shared folder no longer forces a merge.
+- **Review.** Up to six pending closed segments enter each run. For mixed titles with weak
+  agreement, the model can split off one unrelated task per segment. The backend validates
+  the selected items, keeps paired capture/window references together and rebuilds both
+  representations. Invalid decisions remain pending.
+- **Goals.** The model sees up to five candidate contexts and advisory rules including shared
+  anchors, 0.70 similarity with a 0.03 margin, and ten-minute creation suggestions. It can
+  choose another offered goal, open a provisional long-running goal or leave work unassigned.
+  Completed decisions persist in `segments.decisions`. Assigned history stays intact.
+  The frozen baseline in `backend/context/comparison/` is for isolated comparison databases.
+- **Desktop alerts.** Enable desktop notifications in Settings on Linux. Core uses
+  `notify-send` and respects quiet hours. Due reminders and ready For you notes trigger alerts.
+  When automatic assistance and alerts are enabled, the two-hour job reads up to 12 active
+  deadlines within 48 hours through `reminders.list_upcoming`. The model may select one ID.
+  Core rechecks the reminder, uses its stored date and title and remembers successful alerts.
 
 ## Queue and schedules
 
@@ -98,7 +89,7 @@ One worker runs generative jobs in this order, with aging to protect waiting wor
 1. User chat, explicit review and dependent tools.
 2. Segment correction followed by context assignment.
 3. Index-triggered link validation and email reminder extraction (`LINK`).
-4. Optional local recap drafts.
+4. Optional For you assistance and approaching deadline review.
 
 Cancellation is cooperative between operations. A running model call finishes
 before another starts. Aging raises effective priority one level per minute, with
@@ -115,7 +106,7 @@ Index completion stores one pending request per file version. Repeated changes r
 the request. The recorder retrieves candidates and supporting passages from existing
 FAISS vectors. Every pair at cosine similarity >= 0.60 receives an independent boolean
 LLM decision using up to 640 characters from each selected chunk. Every positive decision
-can become a suggested link after source hashes and chunk IDs are rechecked. Small queued
+becomes an active AI link after source hashes and chunk IDs are rechecked. Small queued
 groups continue until all candidates are processed; there is no total link-count cap. Explicit decisions take precedence. Unfinished
 requests are recoverable on restart. Cancellation or failure suppresses further
 automatic attempts for that file version during the current process. Links reference two file IDs. Browser relationships
@@ -149,7 +140,6 @@ Reminders (`reminders`) and pending/decided suggestions (`reminder_suggestions`)
   - *Watch later backlog:* if ≥ 2 videos were saved to Watch later in the last 30 days and not watched afterwards (`completed: true` or `watchedSeconds >= 80%` of `durationSeconds`), one weekly suggestion (`watch_later:<ISO week>`) is created ("N saved videos are waiting", titles in the note, default due coming Saturday 10:00 local).
   - *Continue watching:* a `video_watched` capture with 20%–80% progress and no later viewing of the same `videoId` within 2 days (and not completed later) creates, once those 2 days have passed, one suggestion per video (`continue:<videoId>`, `"Continue: <title> (stopped at mm:ss)"`).
 - **Privacy.** All reminder extraction and rules run locally on this computer; nothing leaves the machine.
-- **TODO (OS notifications).** `reminders.due` is currently surfaced as an in-app banner/toast in the desktop UI. Native OS notifications (via a Tauri notification plugin or macOS UserNotifications bridge) are left as a follow-up.
 
 ## Watched paths
 
@@ -188,7 +178,7 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | --- | --- | --- |
 | `status` | — | `files` (count per index status, e.g. `{"indexed": 16}`), `chunks`, `browserResources`, `watching`, `tracking`, `media`, `browser` (the extension's receiver: `state`, `port`), `contexts` (the segment builder: `state`, `lastRun`, `error`) |
 | `search` | `query` (non-empty string), `k` (1–50, default 5) | `results`: files ranked by meaning, each with its best passage; `warnings` |
-| `ask` | `query` (non-empty string), `k` (1–10, default 5), `files_only` (default `true`), `history` (earlier `{question, answer}` pairs of the conversation, default `[]`; the last 3 are used), `general` (default `false`; `true` skips the files and returns only the model's own answer, `basis: "general"`) | `answer`: written by the local LLM (Gemma 4 E2B, `backend/AI/llm.py`) from the best `k` passages, citing them as `[1]`; `sources`: the numbered passages (file, page or heading, score, text); `cited`: the numbers the answer uses; `basis`: `files`, `general` (the model's own knowledge, only with `files_only: false`, when the files do not cover the question) or `none` (not found). Takes about 1–3 s on a Mac GPU (Metal), a few seconds more on a CPU; `unavailable` if the GGUF model is not downloaded |
+| `ask` | `query`, optional `k` (1–10), `files_only` (default true), `messageId` for saved chats or `history` for unsaved turns | With files only, answers require indexed evidence. Automatic mode answers directly or selects local retrieval. Returns `answer`, `sources`, `cited` and `basis` (files, general, inventory or none). |
 | `notes.list` / `notes.count` | — | `notes` (title, `format` `md`\|`txt`, body, takeaways, category, pinned, `version`), `warnings`, `folder` / `count` |
 | `notes.save` | `title`, `format`, `body`, optional `takeaways`, `category`, `pinned`; `id` + `version` to change a note | the note; writes `<title>.note.<format>` in the notes folder (`~/Documents/Core/Notes`, or `CORE_NOTES_DIR`), refuses when the file changed on disk; the first save adds the folder to the watched locations unless a watched folder holds it |
 | `notes.delete` | `id`, `version` | `{"deleted": true}` |
@@ -211,19 +201,20 @@ files and historical events remain. Removing the exclusion queues reindexing.
 | `tracking.pause` | — | `{"tracking": {...}, "media": {...}}`; pauses window and media tracking: open spans end with `pause`, nothing is recorded until resume |
 | `tracking.resume` | — | `{"tracking": {...}, "media": {...}}`; a track still playing starts a new media span |
 | `contexts.list` | — | `contexts` (not archived, most recent first): `id`, `name`, `nameSource` (`anchor` a project folder or repository, `title`, `model`, `user`), `status` (`provisional` or `active`), `segments`, `seconds`, `days`, `firstAt`, `lastAt`, `anchors` (e.g. `folder:core`), `inProgress`; `unassigned` (`segments`, `seconds`: all segments without a context); `job` (as in `status`) |
-| `contexts.segments` | `contextId`, or `unassigned: true`; `limit` (1–500, default 50) | `segments`, newest first: `id`, `contextId`, `title`, `status` (`active` while its session goes on, then `closed`), `startedAt`, `endedAt`, `seconds`, `anchor`, `assignment` (`method`: `rule`, `similarity`, `new`, `user`; `reason`), `items` (the most used windows, pages, and files: `text`, `label`, `seconds`), `music` |
+| `contexts.segments` | `contextId`, or `unassigned: true`; `limit` (1–500, default 50) | `segments`, newest first: `id`, `contextId`, `title`, `status` (`active` while its session goes on, then `closed`), `startedAt`, `endedAt`, `seconds`, `anchor`, `assignment` (`method`: `rule`, `similarity`, `new`, `model`, `user`; `reason`), `items` (the most used windows, pages, and files: `text`, `label`, `seconds`), `music` |
 | `contexts.rename` | `id`, `name` (1–120 characters) | `{id, name}`; the name is the user's from now on |
 | `contexts.confirm` | `id` | `{id, status: "active"}` |
 | `contexts.merge` | `id`, `into` | `{id, moved}`: the segments of `id` move to `into`, and `id` is removed |
 | `segments.move` | `id`, `contextId` (a context, or `null` for a new context of its own) | `{id, contextId}` |
-| `contexts.refresh` | — | Queued as user work: builds segments now, then the local model checks up to six decisions. Returns `changed`, the run's counts (`segments`, `open`, `assigned`, `unassigned`, `reconsidered`, `contextsOpened`, `contextsRemoved`, `noise`) and `review` (`checked`, `confirmed`, `moved`, `removed`, `unclear`); `unavailable` where this backend does not record |
+| `contexts.refresh` | — | Manual review skips the newest segment. Returns `changed`, `contextsOpened` and `review` counts for corrected, assigned, created, unassigned and failed decisions. |
 | `jobs.status` | — | Active jobs, recent completions, progress, errors and estimated resources |
 | `jobs.cancel` | `id` | `cancelled` records whether cancellation was requested |
 | `links.list` | — | Up to 200 file relationships with paths, versions, chunk IDs, explanation and decision |
 | `files.browse` | optional absolute `path`, `query`, `offset` | Real folders/files within watched locations, breadcrumbs, parent and paginated entries (200/page). No path lists watched roots and individually tracked files. Includes unindexed and ignored files without changing indexing rules. |
 | `files.preview` | absolute `path` | Read-only text/Markdown (first 1 MB), raster image/PDF (up to 8 MB), or current-version indexed text for other documents. Unsupported formats return a message. Preview never invokes OCR or the LLM. |
 | `links.passages` | `source`, `target`, `versions` | Re-read both supporting passages with source hash checks |
-| `links.decide` | `source`, `target`, `versions`, `decision` | Accept or reject with `accepted` or `rejected` |
+| `links.decide` | `source`, `target`, `versions`, `decision` | Use `unlink` for current versions, `rejected` for a persistent block or `unblock` to allow automatic linking again |
+| `links.create` | `source`, `target` | Create a user-owned connection between two indexed files. AI connections are active immediately. A block survives edits and ID-preserving renames until unblocked or either file leaves the index. |
 | `reminders.list` | optional `from`, `to` (local ISO dates `YYYY-MM-DD`), `includeDone` (bool, default `false`) | `reminders` (local ISO times with UTC offset, `sourceKind`, `sourceRef`, `sourceQuote`) |
 | `reminders.overdue` | — | `reminders`: announced (`reminders.due` was sent) but not done; the app asks for them when it connects, since the startup `reminders.due` event can come before the window listens |
 | `reminders.create` | `title` (1–200 chars), optional `note` (≤ 2000), `due` (local ISO datetime or `YYYY-MM-DD`, or `null`), `allDay` (bool), `repeat` (`once` \| `daily` \| `weekly`) | `reminder`; emits `reminders.updated` |

@@ -176,7 +176,7 @@ class Server:
             files = list(database.scalars(query.order_by(File.path, File.id).offset(offset).limit(limit)))
             return {"total": total, "files": [
                 {"id": file.id, "path": file.path, "name": Path(file.path).name,
-                 "status": file.index_status, "project_id": file.project_id, "error": file.last_error}
+                 "status": file.index_status, "error": file.last_error}
                 for file in files
             ]}
 

@@ -59,3 +59,27 @@
 .browser-notice {padding:12px 0;border-block:1px solid var(--line);line-height:1.6}
 @media(min-width:1150px){.file-network{max-width:1800px}.network-layout{grid-template-columns:minmax(0,1fr) 300px}}
 @media(max-width:500px){.browser-markdown{font-size:14px}.browser-markdown h1{font-size:26px}.browser-preview-toolbar{align-items:flex-start}.browser-entry-copy strong{font-size:13px}}
+.network-detail {min-width:0;overflow-wrap:anywhere}
+.network-detail form {display:grid;gap:10px;justify-items:start}
+.network-detail select,.network-detail button {max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.network-detail article .network-controls {margin-top:12px;justify-content:flex-start;gap:6px}
+
+.files-views {display:flex;gap:24px;border-bottom:1px solid var(--line)}
+.files-views button {background:none;border:0;border-bottom:2px solid transparent;padding:12px 2px;color:var(--ink-3);font:inherit;font-weight:550;cursor:pointer}
+.files-views button[aria-pressed=true] {border-color:var(--blue);color:var(--blue)}
+.files-views + .network-layout {border-top:none}
+.file-panels {display:flex;flex-direction:column;gap:18px;margin:18px 0 24px}
+.files-add {position:relative}
+.files-add summary {list-style:none;cursor:pointer}
+.files-add summary::-webkit-details-marker {display:none}
+.files-add > div {position:absolute;right:0;top:calc(100% + 6px);z-index:4;width:172px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 8px 24px #0001}
+.files-add button,.files-add small {display:block;width:100%;text-align:left;padding:10px;background:none;color:var(--ink);font:inherit;border:none;border-radius:6px}
+.files-add button:hover {background:var(--surface-tint);cursor:pointer}
+.files-add button:disabled {opacity:.5}
+.browser-entries li {display:flex;align-items:center;gap:10px}
+.browser-entries li > button:first-child {min-width:0;flex:1}
+.browser-entries button.browser-ignore {width:auto;min-height:auto;font-size:12px;padding:6px 10px;border:1px solid var(--line);color:var(--ink-3)}
+.browser-entries li {flex-wrap:wrap}
+.folder-ignore-confirm {flex:1 0 100%;display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding-bottom:12px;font-size:13px}
+.folder-ignore-confirm span {flex:1 1 180px}
+.folder-ignore-confirm button.btn-secondary {width:auto;min-height:auto;padding:6px 10px;border:1px solid var(--line);font-size:12px}

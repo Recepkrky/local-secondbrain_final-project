@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-MIN_SPAN_SECONDS = 5      # shorter window switches are noise
 POINT_SECONDS = 30.0      # weight of a point event (capture, file event) in a segment
 
 CORE_APPS = frozenset({"desktop", "Core", "core"})
@@ -46,7 +45,7 @@ def clean(text: Any) -> str:
 
 
 def page_key(text: str) -> str:
-    return re.sub(r"\W+", " ", text.lower()).strip()[:40]
+    return re.sub(r"\W+", " ", text.lower()).strip()
 
 
 def utc(value: datetime) -> datetime:
@@ -68,6 +67,7 @@ class Item:
     vec: Any = None
     content: dict[str, Any] = field(default_factory=dict, repr=False)
     identity: str = ""
+    body_vec: Any = field(default=None, repr=False)
 
     @property
     def seconds(self) -> float:
@@ -133,6 +133,8 @@ def generic_terminal_titles(titles: Iterable[str]) -> frozenset[str]:
 def describe_window(app: str, title: str, generic: frozenset[str] = frozenset()) -> tuple[str, set[str], str] | None:
     """Text, rule anchors, and display label of a window; None when it says nothing about the work."""
     title = clean(title)
+    if title.casefold() == "select file" and app in {"xdg-desktop-portal-gnome", "Desktop"}:
+        return None
     if app in TERMINALS:
         folder, rest = terminal_parts(title)
         if rest in generic:
@@ -140,7 +142,7 @@ def describe_window(app: str, title: str, generic: frozenset[str] = frozenset())
         anchors = {f"folder:{folder}"} if folder and folder != HOME else set()
         return (f"{folder}: {rest}" if rest else folder), anchors, "Terminal"
     if app in EDITORS:
-        parts = [clean(part) for part in title.split(" — ")]
+        parts = [clean(part) for part in re.split(r" [—-] ", re.sub(r" - Visual Studio Code$", "", title))]
         files = [part for part in parts if FILE_EXT.search(part)]
         folders = [part for part in parts if part not in files and part]
         folder = folders[-1] if folders else ""
@@ -213,13 +215,13 @@ def build_items(rows: Rows, generic: frozenset[str] = frozenset()) -> Built:
             continue
         times.append((start, end))  # every active row keeps a session open, even Core's own window
         app = clean(row.get("application"))
+        app = {"firefox_firefox": "Firefox", "Google-chrome": "Google Chrome", "code_code": "Code",
+               "com.mitchellh.ghostty": "Terminal"}.get(app, app)
         point = row.get("ended_at") is None
         if app in CORE_APPS:
             noise[ref] = "Core's own window"
         elif app in NOISE_APPS:
             noise[ref] = "system or player window"
-        elif not point and (end - start).total_seconds() < MIN_SPAN_SECONDS:
-            noise[ref] = f"shorter than {MIN_SPAN_SECONDS} s"
         elif (described := describe_window(app, row.get("window_title") or "", generic)) is None:
             noise[ref] = "title says nothing about the work"
         else:
@@ -228,9 +230,8 @@ def build_items(rows: Rows, generic: frozenset[str] = frozenset()) -> Built:
             items.append(Item(start, end, "point" if point else "span", "desktop", app, text, anchors, [ref], label, weak))
             items[-1].content = row.get("data") or {}
 
-    # A capture knows more (channel, repository, subject) than the window title, so it rewrites every
-    # browser window showing the same page, and is not counted a second time.
-    rich: dict[str, Item] = {}
+    # Repeated page titles can belong to distinct messages or documents.
+    rich: dict[str, list[Item]] = {}
     batch: list[tuple[Item, str]] = []
     for row, in_batch in [*((row, False) for row in rows.enrich), *((row, True) for row in rows.captures)]:
         data = capture_payload(row.get("data"))
@@ -240,22 +241,31 @@ def build_items(rows: Rows, generic: frozenset[str] = frozenset()) -> Built:
                        [("browser_captures", row["id"])], label)
         capture.content = data
         if page:
-            rich.setdefault(page_key(page), capture)
+            rich.setdefault(page_key(page), []).append(capture)
         if in_batch:
             batch.append((capture, page_key(page) if page else ""))
     windows = [item for item in items if item.app in BROWSERS]
+    original = {id(w): page_key(w.text) for w in windows}
     for window in windows:
-        found = rich.get(page_key(window.text))
-        if found is not None:
+        matches = [c for c in rich.get(original[id(window)], []) if window.start <= c.start <= window.end]
+        if matches:
+            found = min(matches, key=lambda c: c.start)
             window.text, window.label = found.text, found.label
             window.anchors |= found.anchors
             window.content = found.content
     for capture, key in batch:
         times.append((capture.start, capture.end))
-        shown = [w for w in windows if key and page_key(w.text) == page_key(capture.text)
-                 and abs((w.start - capture.start).total_seconds()) < 3600]
+        shown = [w for w in windows if key and original[id(w)] == key
+                 and w.start <= capture.start <= w.end]
         if shown:
-            nearest = min(shown, key=lambda w: abs((w.start - capture.start).total_seconds()))
+            nearest = min(shown, key=lambda w: capture.start - w.start)
+            if len(nearest.refs) > 1 and nearest.content != capture.content:
+                # Preserve distinct same-title captures inside a single focus span.
+                items.append(capture)
+                continue
+            nearest.text, nearest.content = capture.text, capture.content
+            nearest.label = capture.label
+            nearest.anchors |= capture.anchors
             nearest.refs.extend(capture.refs)
         else:
             items.append(capture)

@@ -17,8 +17,7 @@ interface MenuEntry {
 
 const MENU_ENTRIES: MenuEntry[] = [
   { page: "activity", label: "Activity", icon: "activity" },
-  { page: "file-graph", label: "Files", icon: "folders" },
-  { page: "indexed-files", label: "Indexed files", icon: "folders" },
+  { page: "files", label: "Files", icon: "folders" },
   { page: "for-you", label: "For you", icon: "for-you" },
   { page: "notes", label: "Notes", icon: "notes" },
   { page: "reminders", label: "Reminders", icon: "reminders" },
@@ -28,6 +27,7 @@ const MENU_ENTRIES: MenuEntry[] = [
 ];
 
 interface WorkspaceMenuProps {
+  chats: React.ReactNode;
   open: boolean;
   activePage: AppPage;
   theme: ThemeMode;
@@ -44,7 +44,7 @@ export function WorkspaceMenu({
   backendStatus,
   onClose,
   onSelectPage,
-  onChangeTheme,
+  onChangeTheme, chats,
 }: WorkspaceMenuProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -157,6 +157,7 @@ export function WorkspaceMenu({
           </div>
         </div>
 
+        {chats}
         <div className="panel-footer">
           <span className="panel-mark">Core</span>
           <p>

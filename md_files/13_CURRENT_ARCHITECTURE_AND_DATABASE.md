@@ -1,3 +1,5 @@
+> Historical snapshot at 1ccd7bf. For the current goal review, notifications and link controls see the [server guide](../backend/server/README.md). The projects table has since been removed.
+
 **Core’s database and processing flow, inspected 21 December 2026**
 
 This document describes the implementation currently in the working tree on hakan, including the integration of Recep’s branch at 43e3d31 and the local changes that preserve content keyword extraction, Linux collection, and boolean file-link validation. The working tree contains uncommitted changes. This is an implementation inspection, not a statement that every screen has been tested in the running desktop application.

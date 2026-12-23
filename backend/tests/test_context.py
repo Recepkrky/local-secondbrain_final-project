@@ -11,8 +11,9 @@ import numpy as np
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from backend.context import pipeline, queries
-from backend.context.flow import ContextView, Draft, decide, groups_to_open, threads
+from backend.context import queries
+from backend.context.comparison import pipeline
+from backend.context.comparison.flow import ContextView, Draft, decide, groups_to_open, threads
 from backend.context.items import HOME, Item, Rows, build_items, describe_window, generic_terminal_titles
 from backend.database.main import (
     BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, MediaSpanRecord, Segment, initialize_database,
@@ -87,8 +88,9 @@ class ItemTests(unittest.TestCase):
         )
         built = build_items(rows)
         self.assertEqual(built.noise, {("desktop_activities", 1): "Core's own window",
-                                       ("desktop_activities", 2): "shorter than 5 s", ("desktop_activities", 4): "idle"})
-        [window] = built.items
+                                       ("desktop_activities", 4): "idle"})
+        brief, window = built.items
+        self.assertEqual(brief.seconds, 3)
         self.assertEqual((window.text, window.label), ("Gear Compared — Statewide", "YouTube"))
         self.assertEqual(window.refs, [("desktop_activities", 3), ("browser_captures", "c1")])  # counted once
 
@@ -306,7 +308,7 @@ class ReviewTests(PipelineTests):
             return segment.id
 
     def test_the_model_removes_moves_confirms_and_is_asked_once(self) -> None:
-        from backend.context import review
+        from backend.context.comparison import review
         from backend.server.jobs import Job
         with self.sessions.begin() as db:
             db.add(Context(name="core", name_source="anchor", status="provisional"))
@@ -339,7 +341,7 @@ class ReviewTests(PipelineTests):
             self.assertIsNone(db.get(Segment, pasta).context_id)
 
     def test_an_unusable_answer_is_recorded_once(self) -> None:
-        from backend.context import review
+        from backend.context.comparison import review
         from backend.server.jobs import Job
         with self.sessions.begin() as db:
             db.add(Context(name="core", name_source="anchor", status="provisional"))

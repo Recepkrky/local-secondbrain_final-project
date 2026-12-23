@@ -26,12 +26,12 @@ export function ModelSelector() {
     finally { setBusy(false); }
   }
   return <div className="settings-section">
-    <div className="section-intro"><h2>Generation model</h2><p>Gemma is the default. Pull a local model with Ollama, then refresh this list. Changes apply to subsequent generation requests.</p></div>
+    <div className="section-intro"><h2>Generation model</h2><p>Qwen3.5 is the default. Pull a local model with Ollama, then refresh this list. Changes apply to subsequent generation requests.</p></div>
     <div className="section-body">
       <select aria-label="Generation model" className="field-select" disabled={busy || !data}
         value={data?.selection.provider === "ollama" ? data.selection.model : ""}
         onChange={e => void select(e.target.value)}>
-        <option value="">Gemma 4 E2B · Built in</option>
+        <option value="">Qwen3.5 9B · Built in</option>
         {data?.selection.provider === "ollama" && !data.models.some(m => m.name === data.selection.model) &&
           <option value={data.selection.model}>{data.selection.model} · Unavailable</option>}
         {data?.models.map(m => <option key={m.name} value={m.name} disabled={!m.usable}>{m.name}{m.usable ? "" : " · " + m.reason}</option>)}

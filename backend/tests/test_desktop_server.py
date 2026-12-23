@@ -53,7 +53,7 @@ class DesktopServerTests(unittest.TestCase):
         self.assertEqual(state['result']['browserResources'], 1)
         files = self.request('files.list')['result']
         self.assertEqual(files['files'][0]['name'], 'café.md')
-        self.assertIsNone(files['files'][0]['project_id'])
+        self.assertNotIn('project_id', files['files'][0])
         self.assertEqual(self.request('activity.recent')['result'][0]['data'], {'text': 'Example'})
         browser = self.request('browser.recent')['result'][0]
         self.assertEqual(browser['occurredAt'], '2026-11-02T10:00:00.000Z')

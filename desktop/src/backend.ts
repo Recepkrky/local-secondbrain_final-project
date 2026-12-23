@@ -87,7 +87,6 @@ export interface IndexedFile {
   path: string;
   name: string;
   status: string; // indexed, pending or failed
-  project_id: number | null;
   chunks: number;
   error: string | null;
   size: number | null; // null if the file is gone
@@ -218,7 +217,7 @@ export interface Answer {
   answer: string;
   sources: AnswerSource[];
   cited: number[];
-  basis: "files" | "general" | "none" | "tools";
+  basis: "files" | "general" | "none" | "tools" | "inventory";
 }
 
 /** A page or item captured by the browser extension (browser.recent). Times are UTC with "Z". */
@@ -269,7 +268,7 @@ export interface SegmentSummary {
   endedAt: string | null;
   seconds: number;
   anchor: string | null;
-  assignment: { method: "rule" | "similarity" | "new" | "user" | null; reason: string | null };
+  assignment: { method: "rule" | "similarity" | "new" | "model" | "user" | null; reason: string | null };
   items: SegmentItem[];
   music: string[];
 }
@@ -405,6 +404,7 @@ export interface InsightStats {
 }
 
 export type BackendEvent =
+  | { event: "chat.compacting"; data: {messageId: number; active: boolean} }
   | { event: "ready"; data: { protocol: number; pid: number } & Omit<Status, "files" | "chunks"> }
   | { event: "file.event"; data: FileEvent & { name: string; chunks?: number } }
   /** Files found and waiting to be indexed (already listed as pending); one per batch. */
@@ -436,17 +436,12 @@ export function onBackendEvent(handler: (message: BackendEvent) => void): Promis
 export const status = () => request<Status>("status");
 export const search = (query: string, k = 5) =>
   request<{ results: SearchResult[]; warnings: string[] }>("search", { query, k });
-// Can take 10-30 seconds on the CPU (the first call also loads the model); a general-knowledge
-// fallback (filesOnly false) asks the model twice. history: the earlier turns, for follow-ups.
 export interface AskTurn {
   question: string;
   answer: string;
 }
-export const ask = (query: string, k = 5, filesOnly = true, history: AskTurn[] = []) =>
-  request<Answer>("ask", { query, k, files_only: filesOnly, history });
-// Only the model's own knowledge, no search: offered under an answer from the files.
-export const askGeneral = (query: string, history: AskTurn[] = []) =>
-  request<Answer>("ask", { query, general: true, history });
+export const ask = (query: string, k = 5, filesOnly = true, history: AskTurn[] = [], reasoning = false, messageId?: number) =>
+  request<Answer>("ask", { query, k, files_only: filesOnly, history, reasoning, messageId });
 export async function pickPaths(kind: "folder" | "file"): Promise<string[]> {
   if (!("__TAURI_INTERNALS__" in window)) {
     throw { code: "unavailable", message: "Native file picker requires the desktop app." };
@@ -501,7 +496,9 @@ export const mergeContexts = (id: number, into: number) =>
 // contextId null: a new context of its own.
 export const moveSegment = (id: number, contextId: number | null) =>
   request<{ id: number; contextId: number }>("segments.move", { id, contextId });
-export const refreshContexts = () => request<Record<string, unknown>>("contexts.refresh");
+export const refreshContexts = () => request<{
+  review?: { corrected: number; created: number; assigned: number; unassigned: number; failed: number };
+}>("contexts.refresh");
 
 export const listReminders = (
   options: { from?: string; to?: string; includeDone?: boolean } = {},
@@ -595,8 +592,8 @@ export interface ToolResult {
     content?: string;
   }>;
 }
-export const runTools = (query: string, approvedWebQuery?: string) =>
-  request<ToolResult | {approvalRequired: {query: string; provider: string}}>("tools.run", {query, approvedWebQuery});
+export const runTools = (query: string, approvedWebQuery?: string, messageId?: number) =>
+  request<ToolResult | {approvalRequired: {query: string; provider: string}}>("tools.run", {query, approvedWebQuery, messageId});
   
   
   

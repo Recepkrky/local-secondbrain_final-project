@@ -25,12 +25,29 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class Project(Base):
-    __tablename__: str = "projects"
-
+class Conversation(Base):
+    __tablename__ = "conversations"
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(alchemy.String)
-    root_path: Mapped[str] = mapped_column(alchemy.String, unique=True)
+    title: Mapped[str]
+    summary: Mapped[str] = mapped_column(default="")
+    summarized_until_message_id: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (alchemy.Index("messages_chat_order", "conversation_id", "id"),
+                      alchemy.UniqueConstraint("reply_to", "variant"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(alchemy.ForeignKey("conversations.id"))
+    role: Mapped[str]
+    content: Mapped[str]
+    token_count: Mapped[int]
+    reply_to: Mapped[int | None] = mapped_column(alchemy.ForeignKey("messages.id"))
+    variant: Mapped[str] = mapped_column(default="primary")
+    details: Mapped[dict] = mapped_column(alchemy.JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class File(Base):
@@ -40,7 +57,6 @@ class File(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     path: Mapped[str] = mapped_column(alchemy.String, unique=True)
     hash: Mapped[str] = mapped_column(alchemy.String)
-    project_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("projects.id"), nullable=True)
 
     index_status: Mapped[str] = mapped_column(alchemy.String, default="pending")
     last_error: Mapped[str | None] = mapped_column(alchemy.String, nullable=True)
@@ -74,7 +90,10 @@ class Link(Base):
     )
 
 
-    # Pre-existing edges count as explicit decisions.
+    # Rejected pairs are persistent user blocks, never visible graph edges.
+    created_by: Mapped[str] = mapped_column(alchemy.CheckConstraint("created_by IN ('AI','User')"),
+        default=lambda ctx: "AI" if ctx.get_current_parameters().get("decision") == "suggested" else "User",
+        server_default="User")
     decision: Mapped[str] = mapped_column(default="accepted", server_default="accepted")
     explanation: Mapped[str | None]
     source_hash: Mapped[str | None]
@@ -132,7 +151,6 @@ class Context(Base):
     description: Mapped[str] = mapped_column(default="")
     working_summary: Mapped[str | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(default="active", server_default="active")
-    project_id: Mapped[int | None] = mapped_column(alchemy.ForeignKey("projects.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow)
 
@@ -146,7 +164,7 @@ class Segment(Base):
         alchemy.CheckConstraint("status IN ('active','suspended','closed')"),
         alchemy.CheckConstraint("ended_at IS NULL OR ended_at >= started_at"),
         alchemy.CheckConstraint("active_seconds >= 0"),
-        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('rule','similarity','new','user')"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('rule','similarity','new','model','user')"),
         alchemy.CheckConstraint("assignment_method IS NULL OR context_id IS NOT NULL"),
     )
 
@@ -163,7 +181,7 @@ class Segment(Base):
     # Unit-length float32 embedding centroid of the segment's items, and the model that produced it.
     centroid: Mapped[bytes | None] = mapped_column(alchemy.LargeBinary, nullable=True)
     embedding_model: Mapped[str | None] = mapped_column(nullable=True)
-    # 'rule' (shared anchor), 'similarity' (centroid), 'new' (opened its context), or 'user'.
+    # 'rule' (shared anchor), 'similarity' (centroid), 'new' (opened its context), 'model' (goal review), or 'user'.
     assignment_method: Mapped[str | None] = mapped_column(nullable=True)
     assignment_reason: Mapped[str | None] = mapped_column(nullable=True)
     assignment_scores: Mapped[list[Any]] = mapped_column(alchemy.JSON, default=list, server_default="[]")
@@ -191,7 +209,7 @@ def assignment_constraints() -> tuple[Any, ...]:
     # context changes, the context pipeline updates the segment's rows in the same transaction.
     return (
         alchemy.CheckConstraint("assignment_status IN ('pending','processing','assigned','unassigned','error')"),
-        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('classifier','rule','similarity','new','user')"),
+        alchemy.CheckConstraint("assignment_method IS NULL OR assignment_method IN ('classifier','rule','similarity','new','model','user')"),
         alchemy.CheckConstraint("assignment_status != 'assigned' OR context_id IS NOT NULL"),
         alchemy.CheckConstraint("assignment_status != 'unassigned' OR context_id IS NULL"),
         alchemy.CheckConstraint("assignment_revision >= 0"),

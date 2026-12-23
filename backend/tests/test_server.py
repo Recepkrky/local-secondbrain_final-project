@@ -188,7 +188,11 @@ class ServerTests(unittest.TestCase):
             db.add(DesktopActivity(platform="darwin", application="Mail", type="active",
                                    window_title="Passport renewal", started_at=started.replace(minute=45),
                                    ended_at=started.replace(minute=46)))
-        built = self.call({"id": 4, "method": "contexts.refresh"})["result"]
+        from backend.context.review import Choice
+        choice = Choice.model_validate(dict(action="new", name="core", reason="Building Core",
+                                            continuation="Implement and test the server across releases"))
+        with patch("backend.context.review.tools.structured", return_value=choice):
+            built = self.call({"id": 4, "method": "contexts.refresh"})["result"]
         self.assertEqual(built["contextsOpened"], 1)
         self.assertEqual(self.messages()[-2]["event"], "contexts.updated")
         [context] = self.call({"id": 5, "method": "contexts.list"})["result"]["contexts"]
@@ -369,26 +373,35 @@ class ServerTests(unittest.TestCase):
                          {"number": 1, "name": "offside.txt", "heading": "Rules", "file_id": 7})
         self.assertIn("[1] offside.txt, Rules", generate.call_args.args[0][1]["content"])
         self.assertEqual(result["basis"], "files")
-        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "Canberra."]):
+        with patch("backend.AI.llm.generate_response", return_value="Canberra.") as generate:
             general = self.call({"id": 2, "method": "ask", "params": {"query": "Capital of Australia?", "files_only": False}})
         self.assertEqual((general["result"]["answer"], general["result"]["basis"]), ("Canberra.", "general"))
+        self.assertEqual(generate.call_count, 1)
+        self.assertEqual(len(self.search.calls), 1)
         history = [{"question": "Capital of Australia?", "answer": "Canberra."}]
-        # the passage matches strongly (0.81), so the files are asked a second time without the conversation
-        with patch("backend.AI.llm.generate_response", side_effect=["NOT_FOUND", "NOT_FOUND", "About 400,000."]) as generate:
+        with patch("backend.AI.llm.generate_response", return_value="About 400,000.") as generate:
             follow = self.call({"id": 3, "method": "ask", "params": {
                 "query": "How many people live there?", "files_only": False, "history": history}})
         self.assertEqual(follow["result"]["answer"], "About 400,000.")
-        self.assertEqual([len(call.args[0]) for call in generate.call_args_list], [4, 2, 4])
-        self.assertEqual(generate.call_args_list[0].kwargs["temperature"], 0.0)  # answers from the files
-        self.assertEqual(self.search.calls[-1][0], "Capital of Australia?\nHow many people live there?")
         self.assertEqual(generate.call_args.args[0][1:3], [{"role": "user", "content": "Capital of Australia?"},
                                                             {"role": "assistant", "content": "Canberra."}])
-        searches = len(self.search.calls)
-        with patch("backend.AI.llm.generate_response", return_value="Offside means ahead of the ball.") as generate:
-            also = self.call({"id": 4, "method": "ask", "params": {"query": "When is a player offside?", "general": True}})
-        self.assertEqual((also["result"]["basis"], also["result"]["sources"]), ("general", []))
-        self.assertEqual((len(self.search.calls), generate.call_count), (searches, 1))
+        self.assertEqual(len(self.search.calls), 1)
 
+    def test_automatic_file_selection(self):
+        def ask(query, **params):
+            return self.call(dict(id=5, method="ask", params=dict(query=query, files_only=False, **params)))["result"]
+        with patch("backend.AI.llm.generate_response", side_effect=["SEARCH_FILES", "Offside [1]"]):
+            self.assertEqual(ask("What does rules.pdf say?")["basis"], "files")
+        with patch("backend.AI.llm.generate_response", return_value="NOT_FOUND") as generate:
+            self.assertEqual(ask("What are in my files?")["basis"], "none")
+            self.assertEqual(generate.call_count, 1)
+        with patch("backend.AI.llm.generate_response", return_value="Direct answer"):
+            self.assertEqual(ask("Without using my files, explain offside")["basis"], "general")
+        self.assertEqual(len(self.search.calls), 2)
+        self.assertEqual(ask("List my files")["basis"], "inventory")
+        with patch("backend.AI.llm.generate_response", return_value="NOT_FOUND"):
+            strict = self.call(dict(id=6, method="ask", params=dict(query="Anything?", general=True, files_only=True)))
+        self.assertEqual(strict["error"]["code"], "invalid_params")
 
     def test_ask_reports_a_missing_model_and_bad_questions(self) -> None:
         with patch("backend.AI.llm.generate_response", side_effect=FileNotFoundError("Download the GGUF first")):

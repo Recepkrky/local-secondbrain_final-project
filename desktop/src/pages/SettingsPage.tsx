@@ -1,3 +1,5 @@
+import { useFileIndex } from "./useFileIndex";
+import "./FilesPage.css";
 import { RuntimeSettings } from "../components/RuntimeSettings";
 import { ModelSelector } from "../components/ModelSelector";
 import { useNoteCount } from "../notes";
@@ -36,6 +38,7 @@ const PROMPTS_CONNECTED = false;
 
 type SettingsTab =
   | "workspace"
+  | "indexing"
   | "model"
   | "system-prompt"
   | "notifications"
@@ -63,6 +66,8 @@ function toMinutes(time: string): number {
 }
 
 interface SettingsPageProps {
+  fileEventVersion: number;
+  onOpenFile: (file: {id: number; path: string}) => void;
   topbar: TopbarSharedProps;
   settings: CoreSettings;
   onUpdateSettings: (next: CoreSettings, toastMessage?: string) => void;
@@ -70,7 +75,40 @@ interface SettingsPageProps {
   onNotify: (message: string) => void;
 }
 
+function IndexingSettings({ topbar, fileEventVersion, onNotify, onOpenFile }:
+  Pick<SettingsPageProps, "topbar" | "fileEventVersion" | "onNotify" | "onOpenFile">) {
+  const index = useFileIndex({
+    topbar, fileEventVersion, onNotify, indexing: true, onOpen: onOpenFile,
+    onChange: () => void topbar.onRefreshStatus(),
+  });
+  useEffect(() => {
+    const find = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        document.getElementById("files-search")?.focus();
+      }
+    };
+    window.addEventListener("keydown", find);
+    return () => window.removeEventListener("keydown", find);
+  }, []);
+  return <section role="tabpanel" aria-label="Indexing" className="settings-sections">
+    <div>
+      <div className="network-header">
+        <div className="section-intro">
+          <h2>Indexing</h2>
+          <p>Check the queue, investigate failures and restore ignored files. Manage watched folders in Files.</p>
+        </div>
+        <button className="btn-secondary" disabled={topbar.statusLoading}
+          onClick={() => { index.refreshIndex(); void topbar.onRefreshStatus(); }}>Refresh</button>
+      </div>
+      {index.panel}
+    </div>
+  </section>;
+}
+
 export function SettingsPage({
+  fileEventVersion,
+  onOpenFile,
   topbar,
   settings,
   onUpdateSettings,
@@ -431,6 +469,7 @@ export function SettingsPage({
               [
                 ["workspace", "Workspace", <WorkspaceIcon key="w" name="settings" />],
                 ["model", "Model & memory", <ContextIcon key="m" />],
+                ["indexing", "Indexing", <WorkspaceIcon key="i" name="folders" />],
                 ["system-prompt", "System prompt", <WorkspaceIcon key="p" name="prompt" />],
                 ["notifications", "Notifications", <WorkspaceIcon key="n" name="reminders" />],
                 ["privacy", "Data & privacy", <ShieldIcon key="d" />],
@@ -452,6 +491,9 @@ export function SettingsPage({
             ))}
           </div>
         </nav>
+
+        {activeTab === "indexing" && <IndexingSettings topbar={topbar} fileEventVersion={fileEventVersion}
+          onNotify={onNotify} onOpenFile={onOpenFile} />}
 
         {/* 1. WORKSPACE */}
         {activeTab === "workspace" && (
@@ -492,7 +534,7 @@ export function SettingsPage({
                 <h2>Watched folder</h2>
                 <p>
                   The local directory monitored by the Core backend for semantic
-                  search indexing. Edit .coreignore under Indexed files.
+                  search indexing. Edit .coreignore in Files → Manage.
                 </p>
               </div>
               <div className="section-body">
@@ -845,9 +887,9 @@ export function SettingsPage({
                       ],
                       [
                         false,
-                        "Files, then general knowledge",
-                        "Your files come first. If they do not cover a question, the local model answers from its own knowledge, and the answer is marked.",
-                        "Can be less accurate",
+                        "Automatic",
+                        "Core answers directly and searches your indexed files when the question needs them.",
+                        "Uses files when needed",
                       ],
                     ] as [boolean, string, string, string][]
                   ).map(([val, title, desc, meta]) => {
@@ -1386,20 +1428,15 @@ export function SettingsPage({
           >
             <div className="settings-section">
               <div className="section-intro">
-                <h2>
-                  Daily rhythm <span className="soon-badge">Not connected yet</span>
-                </h2>
-                <p>
-                  Set when Core delivers your morning digest and holds quiet
-                  hours overnight.
-                </p>
+                <h2>Quiet hours</h2>
+                <p>Pause Linux desktop alerts during this time. Reminders still appear in Core.</p>
               </div>
-              <div className="section-body" inert>
-                <div className="settings-card">
+              <div className="section-body">
+                <div className="settings-card" inert>
                   <div className="setting-rows">
                     <div className="setting-row">
                       <div className="setting-copy">
-                        <strong>Morning brief</strong>
+                        <strong>Morning brief <span className="soon-badge">Not connected yet</span></strong>
                         <span>
                           Calm overview of today&apos;s reminders and fresh
                           notes
@@ -1524,19 +1561,17 @@ export function SettingsPage({
 
             <div className="settings-section">
               <div className="section-intro">
-                <h2>
-                  Alerts <span className="soon-badge">Not connected yet</span>
-                </h2>
-                <p>Choose how due reminders surface while you work.</p>
+                <h2>Alerts</h2>
+                <p>Linux notifications use your desktop’s sound and Do Not Disturb settings.</p>
               </div>
-              <div className="section-body" inert>
+              <div className="section-body">
                 <div className="settings-card">
                   <div className="setting-rows">
                     <div className="setting-row">
                       <div className="setting-copy">
                         <strong>Desktop notifications</strong>
                         <span>
-                          Show a quiet banner when a reminder is due
+                          Show due reminders, upcoming deadline alerts and new For you notes
                         </span>
                       </div>
                       <div className="setting-control">
@@ -1563,7 +1598,7 @@ export function SettingsPage({
                     <div className="setting-row">
                       <div className="setting-copy">
                         <strong>Subtle sound cue</strong>
-                        <span>Soft chime accompanying due reminders</span>
+                        <span>Allow the desktop to play its notification sound</span>
                       </div>
                       <div className="setting-control">
                         <label className="switch">

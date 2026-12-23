@@ -29,8 +29,9 @@ from backend.activity.desktop.media import MediaSpan, MediaTracker, parse_player
 from backend.activity.desktop.spans import FocusSpan
 from backend.context import queries as context_queries
 from backend.context.job import ContextJob
+from backend.server import chats
 from backend.server.jobs import Queue, Schedule, USER, LINK, ASSIST
-from backend.server import reminders as reminder_store
+from backend.server import notifications, reminders as reminder_store
 from backend.insights import plan as insights_plan, signals as insights_signals, store as insights_store
 from backend.database.main import Link, LinkRequest, RuntimeState
 from backend.AI import background, tools
@@ -132,7 +133,7 @@ def indexed_file(file: File, chunks: int) -> dict[str, Any]:
         stat = None
     return {
         "id": file.id, "path": file.path, "name": Path(file.path).name, "status": file.index_status,
-        "project_id": file.project_id, "chunks": chunks, "error": file.last_error,
+        "chunks": chunks, "error": file.last_error,
         "size": stat.st_size if stat else None,
         "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
         if stat else None,
@@ -553,6 +554,10 @@ class Server:
         self.handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
             "status": self.status,
             "search": self.search,
+            "chats.list": lambda _: chats.listing(self.sessions),
+            "chats.begin": lambda p: chats.begin(self.sessions, p),
+            "chats.rename": lambda p: chats.rename(self.sessions, p),
+            "chats.page": lambda p: chats.page(self.sessions, p),
             "ask": self.ask,
             "tools.run": self.tool_request,
             "jobs.status": lambda _: self.jobs.status(),
@@ -562,6 +567,7 @@ class Server:
             "files.preview": lambda p: self.browse_files(p, preview=True),
             "links.list": self.links,
             "links.decide": self.decide_link,
+            "links.create": self.create_link,
             "links.passages": self.link_passages,
             "activity.recent": self.recent_activity,
             "media.recent": self.recent_media,
@@ -587,6 +593,9 @@ class Server:
             "tracking.resume": self.resume_tracking,
             "contexts.list": self.list_contexts,
             "contexts.segments": self.context_segments,
+            "contexts.create": lambda p: self._edit(context_queries.save_goal, None, p.get("name"), p.get("description", "")),
+            "contexts.describe": lambda p: self._edit(context_queries.save_goal, self._id_param(p, "id"), None, p.get("description")),
+            "contexts.delete": lambda p: self._edit(context_queries.delete_goal, self._id_param(p, "id")),
             "contexts.rename": self.rename_context,
             "contexts.confirm": self.confirm_context,
             "contexts.merge": self.merge_contexts,
@@ -733,14 +742,19 @@ class Server:
         from pathlib import Path
         with self.sessions() as db:
             files = list(db.scalars(select(File).order_by(File.path)))
-            ids = {f.id for f in files}
-            edges = list(db.scalars(select(Link)))
+            ids = {f.id: f for f in files}
+            edges = [e for e in db.scalars(select(Link)) if e.source_id in ids and e.target_id in ids]
+            def wire(e):
+                return dict(source=e.source_id, target=e.target_id, created_by=e.created_by,
+                            explanation=e.explanation, decision=e.decision,
+                            passages=e.source_chunk is not None and e.target_chunk is not None,
+                            versions=[e.source_hash, e.target_hash])
             return dict(files=[dict(id=f.id, name=Path(f.path).name, path=f.path,
                                     status=f.index_status) for f in files],
-                        links=[dict(source=e.source_id, target=e.target_id,
-                                    explanation=e.explanation, decision=e.decision,
-                                    versions=[e.source_hash, e.target_hash])
-                               for e in edges if e.source_id in ids and e.target_id in ids])
+                        blocked=[wire(e) for e in edges if e.decision == "rejected"],
+                        links=[wire(e) for e in edges if e.decision != "rejected" and
+                               (e.created_by == "User" or (ids[e.source_id].hash == e.source_hash and
+                                                           ids[e.target_id].hash == e.target_hash))])
 
     def links(self, params):
         source, target = aliased(File), aliased(File)
@@ -748,10 +762,10 @@ class Server:
                    & (source.index_status == "indexed") & (target.index_status == "indexed"))
         query = (select(Link, source.path, target.path, current.label("current"))
                  .join(source, source.id == Link.source_id).join(target, target.id == Link.target_id)
-                 .where((Link.decision != "suggested") | current)
+                 .where((Link.created_by == "User") | (Link.decision == "rejected") | current)
                  .order_by((Link.decision == "suggested").desc(), Link.source_id, Link.target_id).limit(200))
         with self.sessions() as db:
-            return {"links": [dict(source=row.source_id, target=row.target_id, decision=row.decision,
+            return {"links": [dict(source=row.source_id, target=row.target_id, decision=row.decision, created_by=row.created_by,
                                    paths=[a, b], current=bool(fresh), explanation=row.explanation,
                                    versions=[row.source_hash, row.target_hash],
                                    chunks=[row.source_chunk, row.target_chunk])
@@ -784,19 +798,51 @@ class Server:
                 passages.append(text[:640])
             return {"passages": passages}
 
+    def create_link(self, params):
+        a, b = sorted(self._id_param(params, key) for key in ("source", "target"))
+        with self.sessions.begin() as db:
+            db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            files = [db.get(File, key) for key in (a, b)]
+            if a == b or any(not f or f.index_status != "indexed" for f in files):
+                raise RequestError("invalid_params", "Choose two different indexed files.")
+            if background.edge(db, a, b):
+                raise RequestError("invalid_params", "Already linked or blocked. Refresh your files.")
+            db.add(Link(source_id=a, target_id=b, created_by="User", decision="accepted",
+                        source_hash=files[0].hash, target_hash=files[1].hash, explanation="Linked by you."))
+        return {"created_by": "User"}
+
     def decide_link(self, params):
         choice = params.get("decision")
-        if choice not in ("accepted", "rejected"):
-            raise RequestError("invalid_params", "Choose accepted or rejected")
+        if choice not in ("unlink", "unblock", "rejected"):
+            raise RequestError("invalid_params", "Choose unlink, unblock or rejected")
         with self.sessions.begin() as db:
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
             edge = self._requested_link(db, params)
-            if edge.decision == "suggested":
+            if (edge.decision == "rejected") != (choice == "unblock"):
+                raise RequestError("invalid_params", "Relationship changed. Refresh your files.")
+            if edge.created_by == "AI" and choice != "unblock":
                 for key, version in ((edge.source_id, edge.source_hash), (edge.target_id, edge.target_hash)):
                     file = db.get(File, key)
                     if not file or file.index_status != "indexed" or file.hash != version:
                         raise RequestError("invalid_params", "File changed. Refresh the file list.")
-            edge.decision = choice
+            a, b = edge.source_id, edge.target_id
+            key = background.validation_key(a, b)
+            if choice == "rejected":
+                edge.decision = choice
+            else:
+                db.delete(edge)
+                if choice == "unlink":
+                    # Suppress queued work for this version only. Either file changing reopens it.
+                    db.merge(RuntimeState(key=key, value={
+                        "versions": {str(i): db.get(File, i).hash for i in (a, b)}, "related": False}))
+                else:
+                    cached = db.get(RuntimeState, key)
+                    if cached:
+                        db.delete(cached)
+                    db.merge(LinkRequest(file_id=a, digest=db.get(File, a).hash))
+        if choice == "unblock":
+            self._attempted.pop(a, None)
+            self._links_pending.set()
         return {"decision": choice}
 
     def notes(self, operation: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -878,7 +924,10 @@ class Server:
         def retrieve(query, count):
             with self._search_lock:
                 return self.search_engine.search(query, count, "chunks")
-        return tools.run(job, question, retrieve, self.status, self.recent_files, approved)
+        def upcoming():
+            with self.sessions() as db:
+                return notifications.list_upcoming(db, self._now())
+        return tools.run(job, question, retrieve, self.status, self.recent_files, approved, reminders=upcoming)
 
     def serve(self, stdin: TextIO) -> None:
         """Answer requests until "shutdown" or the end of stdin (the app closed it).
@@ -963,13 +1012,16 @@ class Server:
             return None
         if method in ("ask", "tools.run", "contexts.refresh", "insights.refresh", "insights.approve_web"):
             if method == "contexts.refresh":
-                key = "review"
+                key = "review-manual"
             elif method == "insights.refresh":
                 key = "insights-refresh"
             else:
                 key = f"{method}-{request_id}"
             def work(job):
-                return handler(params, job)
+                result = handler(params, job)
+                if method in ("ask", "tools.run") and params.get("messageId"):
+                    return chats.save(self.sessions, params["messageId"], result)
+                return result
             queued = self.jobs.submit(key, USER, work)
             # Don't occupy both RPC workers waiting for the serial inference worker.
             sent = Future()
@@ -1044,11 +1096,8 @@ class Server:
 
 
     def ask(self, params: dict[str, Any], job=None) -> dict[str, Any]:
-        # An answer from the indexed files by the local LLM, with its numbered sources (RAG).
-        # files_only=false lets the model answer from general knowledge when the files do not.
-        # history (earlier {question, answer} pairs) lets a follow-up refer back to them.
-        # general=true skips the files: the model's own answer, shown next to one from the files.
-        # The first question loads the model (a few seconds); an answer takes several more.
+        if "general" in params:
+            raise RequestError("invalid_params", "Use files_only to choose the answer mode.")
         query: Any = params.get("query")
         if not isinstance(query, str) or not query.strip():
             raise RequestError("invalid_params", "query must be a non-empty string")
@@ -1061,28 +1110,47 @@ class Server:
                 isinstance(turn, dict) and isinstance(turn.get("question"), str)
                 and isinstance(turn.get("answer"), str) for turn in history):
             raise RequestError("invalid_params", "history must be a list of {question, answer} strings")
-        general: Any = params.get("general", False)
-        if not isinstance(general, bool):
-            raise RequestError("invalid_params", "general must be true or false")
         turns: list[dict[str, str]] = [{"question": turn["question"], "answer": turn["answer"]} for turn in history]
         from backend.AI import llm, rag
+
+        memory = None
+        if params.get("messageId"):
+            def notify(active):
+                self.output.event("chat.compacting", {"messageId": params["messageId"], "active": active})
+            memory = chats.Memory(self.sessions, params["messageId"], notify)
+            if memory.question != query:
+                raise RequestError("invalid_params", "Saved question differs from request")
+            # Retrieval uses the last question. Generation gets the full budgeted memory.
+            turns = [{"question": t, "answer": ""} for _, r, t in memory.rows if r == "user"][-1:]
+
+        thinking = {"reasoning": 2048} if params.get("reasoning") is True else {}
 
         def generate(messages: list[dict[str, str]]) -> str:
             if job:
                 job.check("Generating answer")
-            return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS)
+            return llm.generate_response(memory.prompt(messages) if memory else messages, max_tokens=rag.MAX_ANSWER_TOKENS, **thinking)
 
         def generate_from_files(messages: list[dict[str, str]]) -> str:
             if job:
                 job.check("Generating answer")
-            return llm.generate_response(messages, max_tokens=rag.MAX_ANSWER_TOKENS,
-                                         temperature=rag.ANSWER_TEMPERATURE)
+            # RAG deliberately retries a strong match without conversation history.
+            retry = turns and len(messages) == 2 and messages[0]["content"] == rag.SYSTEM_PROMPT
+            prompt = memory.prompt(messages) if memory and not retry else messages
+            return llm.generate_response(prompt, max_tokens=rag.MAX_ANSWER_TOKENS,
+                                         temperature=rag.ANSWER_TEMPERATURE, **thinking)
 
-        if general:  # only the model's own knowledge, no search
-            try:
-                return rag.general_answer(query, generate, turns)
-            except FileNotFoundError as error:
-                raise RequestError("unavailable", str(error)) from error
+        route = "LIST_FILES" if rag.INVENTORY.fullmatch(query.strip()) else "SEARCH_FILES"
+        if not files_only and route != "LIST_FILES":
+            route = rag.automatic_answer(query, generate, turns)
+            if isinstance(route, dict):
+                return route
+        if route == "LIST_FILES":
+            listing = self.list_files({"status": "indexed", "limit": 50})
+            names = [f"- `{f['name'].replace(chr(96), chr(39))}`" for f in listing["files"]]
+            text = f"Indexed files: {listing['total']}"
+            if listing["total"] > len(names):
+                text += " (first 50 shown, open Files for the full list)"
+            return dict(answer="\n".join([text, *names]), basis="inventory", sources=[], cited=[])
         if self.search_engine is None:
             raise RequestError("unavailable", "search is not available")
 
@@ -1091,7 +1159,7 @@ class Server:
                 return self.search_engine.search(question, count, "chunks")
 
         try:
-            return rag.answer(query, search, generate_from_files, k, files_only, self._embedder(), turns)
+            return rag.answer(query, search, generate_from_files, k, True, self._embedder(), turns)
         except FileNotFoundError as error:  # the GGUF model is not downloaded
             raise RequestError("unavailable", str(error)) from error
 
@@ -1184,7 +1252,12 @@ class Server:
 
     def scheduled_assistance(self, job):
         job.check("Checking scheduled assistance")
-        return {"queued": self.queue_insights_auto() is not None}
+        queued = self.queue_insights_auto() is not None
+        warned = False
+        if queued and self._insights_allow_optional():
+            warned = notifications.review_upcoming(self.sessions, job, self._now(),
+                                                   self._insights_generate or tools.structured, self._now)
+        return {"queued": queued, "warned": warned}
 
     # --- proactive 'For you' insights (backend/insights) ---
 
@@ -1267,6 +1340,7 @@ class Server:
             job=job,
         )
         if result.get("insight"):
+            notifications.assistance(self._now(), result["insight"])
             self.output.event("insights.updated", {"action": "refresh", "id": result["insight"]["id"]})
         return result
 
@@ -1283,6 +1357,7 @@ class Server:
             generate=generate,
             job=job,
         )
+        notifications.assistance(self._now(), result["insight"])
         self.output.event("insights.updated", {"action": "approve_web", "id": result["insight"]["id"]})
         return result
 
@@ -1309,6 +1384,7 @@ class Server:
                 job=job,
             )
             for item in result.get("insights", []):
+                notifications.assistance(self._now(), item)
                 self.output.event("insights.updated", {"action": "auto", "id": item["id"]})
             return result
 
@@ -1392,6 +1468,8 @@ class Server:
         due = reminder_store.check_due_reminders(self.sessions, now=self._now())
         if due:
             self.output.event("reminders.due", {"reminders": due, "missed": missed})
+            title = "Core · Reminder due" if len(due) == 1 else f"Core · {len(due)} reminders due"
+            notifications.alert(self._now(), title, " · ".join(r["title"] for r in due[:3]))
         return due
 
     def run_video_suggestions(self) -> int:

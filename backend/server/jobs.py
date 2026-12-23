@@ -47,23 +47,31 @@ def budget():
         size = path.stat().st_size // MIB if path.is_file() else 0
     except OSError:
         size = 0
-    tokens = _setting("SECOND_BRAIN_N_CTX", 4096, 1)
-    kv = tokens * _setting("CORE_KV_KIB_PER_TOKEN", 128, 1) // 1024
+    tokens = llm.context_tokens()
+    # Qwen3.5-9B has 8 full attention layers, 4 KV heads, 256-wide K/V and fp16 cache.
+    kv_rate = 32 if path == llm.DEFAULT_MODEL_PATH else 128
+    kv = tokens * _setting("CORE_KV_KIB_PER_TOKEN", kv_rate, 1) // 1024
     reserve = _setting("CORE_RESERVE_MIB", 768)
     rss = psutil.Process().memory_info().rss // MIB
     available = psutil.virtual_memory().available // MIB
     limit = _setting("CORE_MAX_RSS_MIB", 0)
-    # Include projected remaining context allocation even after a partial warmup.
-    extra = 256 + kv + (size if llm._model is None else 0)
+    # Loaded weights and the active KV cache are already reflected in free memory.
     device = llm.inference_device()
-    # Offloaded layers sit in a discrete GPU's own memory: optional work needs room there too.
-    # A Mac GPU shares RAM (no nvidia-smi), so the RAM check above covers it.
-    gpu_total, gpu_free, gpu_use = (_nvidia_stats() if device == "gpu-offload" else None) or (None, None, None)
-    gpu_room = gpu_free is None or gpu_free >= 256 + kv
+    cold = llm._model is None
+    layers = llm.gpu_layers() if cold else 0
+    extra = 256 + (kv + size if cold else 0)
+    gpu_total, gpu_free, gpu_use = (_nvidia_stats() if device == "gpu-offload" or layers else None) or (None, None, None)
+    # Estimate offloaded weights only for the known 32-block GGUF. Keep the
+    # whole cache in the RAM estimate and allow scratch space on both devices.
+    ram_extra = extra
+    if cold and layers and gpu_free is not None and path == llm.DEFAULT_MODEL_PATH:
+        share = 32 if layers < 0 else min(32, layers)
+        ram_extra -= min(size * share // 32, max(0, gpu_free - kv - 512))
+    gpu_room = gpu_free is None or gpu_free >= _setting("CORE_GPU_RESERVE_MIB", 256)
     return dict(availableMiB=available, rssMiB=rss, reserveMiB=reserve, ggufMiB=size,
                 loaded=llm._model is not None, contextTokens=tokens, estimatedKVMiB=kv,
-                estimatedExtraMiB=extra, maxRssMiB=limit, device=device, gpuMemoryMiB=gpu_total,
-                gpuFreeMiB=gpu_free, gpuUtilization=gpu_use, optionalAllowed=available >= reserve + extra
+                estimatedExtraMiB=ram_extra, maxRssMiB=limit, device=device, gpuMemoryMiB=gpu_total,
+                gpuFreeMiB=gpu_free, gpuUtilization=gpu_use, optionalAllowed=available >= reserve + ram_extra
                 and (not limit or rss + extra <= limit) and gpu_room)
 
 
@@ -77,6 +85,7 @@ class Job:
     id: str = field(default_factory=lambda: uuid4().hex)
     future: Future = field(default_factory=Future)
     cancelled: Event = field(default_factory=Event)
+    retry_at: float = 0
     state: str = "queued"
     progress: str = ""
     error: str | None = None
@@ -141,6 +150,9 @@ class Queue:
                     "resources": self.resources()}
 
     def _finish(self, job, state, value=None, error=None):
+        from backend import debug
+        if debug.DEBUG:
+            debug.trace("job_finished", key=job.key, state=state, error=error, elapsed=self.clock() - job.created)
         job.state = state
         if error:
             job.error = str(error)[:300]
@@ -166,12 +178,23 @@ class Queue:
                 self._finish(job, "failed", error=RuntimeError("Dependency failed"))
                 continue
             if job.priority != USER:
+                if job.retry_at > now:
+                    continue
                 if allowed is None:
                     try:
                         allowed = self.resources()["optionalAllowed"]
                     except (ValueError, OSError, psutil.Error):
                         allowed = False
                 if not allowed:
+                    if job.key in PERIODS or job.key == "insights-auto":
+                        job.progress = "Insufficient memory. Waiting for next scheduled period"
+                        self._finish(job, "skipped", {"skipped": "memory"})
+                        continue
+                    if job.key.startswith("link-"):
+                        job.retry_at = now + 900
+                        job.state = "deferred"
+                        job.progress = "Insufficient memory. Retrying in 15 minutes"
+                        continue
                     job.state = "deferred"
                     job.progress = "Waiting for available memory"
                     continue
@@ -198,6 +221,9 @@ class Queue:
                     self.condition.wait(timeout=2 if self.active else None)
                     continue
                 job.state = "running"
+                from backend import debug
+                if debug.DEBUG:
+                    debug.trace("job_started", key=job.key, priority=job.priority, wait=self.clock() - job.created)
             try:
                 job.check()
                 result = job.work(job)

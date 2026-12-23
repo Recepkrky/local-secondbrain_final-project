@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { request } from "../backend";
@@ -45,7 +45,8 @@ function Contents({preview, open}: {preview: Preview; open: (entry: BrowserEntry
     <pre className="browser-text">{preview.text || "This file is empty."}</pre></>;
 }
 
-export function FileBrowserView({files, revision, searchRef, onSelect, requestedPath, findRequest}: {
+export function FileBrowserView({files, revision, searchRef, onSelect, requestedPath, findRequest, ignoreControl}: {
+  ignoreControl: (entry: BrowserEntry) => ReactNode;
   files: IndexedFile[]; revision: number; findRequest: number; searchRef: RefObject<HTMLInputElement | null>;
   onSelect: (entry: BrowserEntry | null) => void; requestedPath?: string;
 }) {
@@ -136,8 +137,8 @@ export function FileBrowserView({files, revision, searchRef, onSelect, requested
         <button disabled={!entry.available || busy} onClick={() => entry.kind === "directory" ? navigate(entry.path) : open(entry)}>
           <EntryIcon directory={entry.kind === "directory"} /><span className="browser-entry-copy"><strong>{entry.name}</strong>
             <span>{!path && entry.path}{!entry.available ? " · Unavailable or outside watched locations" : entry.kind === "directory" ? (path ? "Folder" : " · Folder") : indexedPaths.has(entry.path) ? `${path ? "" : " · "}${indexedPaths.get(entry.path)}` : (path ? "Not indexed" : " · Not indexed")}{entry.symlink ? " · Shortcut" : ""}</span></span>
-        </button></li>)}</ul>
-      {!busy && listing?.total === 0 && <p className="network-help">{query ? "No matching items in this folder." : path ? "This folder is empty." : "No watched locations. Add a folder in Settings → Tracked files."}</p>}
+        </button>{path && ignoreControl(entry)}</li>)}</ul>
+      {!busy && listing?.total === 0 && <p className="network-help">{query ? "No matching items in this folder." : path ? "This folder is empty." : "No watched locations. Use Add to choose a folder or file."}</p>}
       {listing?.nextOffset != null && <button className="btn-secondary" disabled={busy} onClick={() => setOffset(listing.nextOffset!)}>Show more items</button>}
       {query.trim() && <section className="browser-search-results" aria-label="Search across indexed files"><h3>Indexed files across all locations · {matches.length}</h3>
         <ul className="network-file-list">{matches.map(file => <li key={file.id}><button onClick={() => open({...file, kind: "file", available: true})}><strong>{file.name}</strong><span>{file.path}</span></button></li>)}</ul>

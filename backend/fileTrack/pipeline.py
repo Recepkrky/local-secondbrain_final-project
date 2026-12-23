@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.main import Chunk, File, LinkRequest, Link, initialize_database, session
 from backend.activity.intake import link_document
-from backend.database.projects import find_project_id
 from backend.embedding import fulltext
 from backend.embedding.main import EmbeddingStore, LocatedChunk, chunk_document
 from backend.fileTrack.ignore import COREIGNORE_NAME, GITIGNORE_NAME, IGNORE_FILES, IgnoreMatcher
@@ -473,7 +472,6 @@ class FilePipeline:
                 if file is None:
                     file = File(path=str(path), hash=digest)
                     database.add(file)
-                file.project_id = find_project_id(database, path)
                 file.hash = digest
                 file.index_status = "processing"
                 file.last_error = None
@@ -513,6 +511,10 @@ class FilePipeline:
             # Mark indexed after both indexes are saved.
             with self.sessions.begin() as database:
                 database.get(File, file_id).index_status = "indexed"
+                # Changed files may fall below the candidate threshold entirely.
+                database.execute(delete(Link).where(Link.created_by == "AI", Link.decision != "rejected",
+                    or_((Link.source_id == file_id) & (Link.source_hash != digest),
+                        (Link.target_id == file_id) & (Link.target_hash != digest))))
                 database.merge(LinkRequest(file_id=file_id, digest=digest))
             return {**info, "file_id": file_id, "chunks": len(chunks), "status": "indexed",
                     "warnings": document.warnings}
@@ -568,7 +570,6 @@ class FilePipeline:
                 database.flush()
             file: File = database.get(File, file_id)
             file.path = str(destination)
-            file.project_id = find_project_id(database, destination)
         try:
             if hash_file(destination) != digest:
                 raise FileChanged("File changed after moving")

@@ -14,7 +14,7 @@ first call, once per Python process. Calls share the instance under an inference
 lock. Pass conversation history explicitly; conversations are not stored here.
 
 The default is `backend/models/gemma-4-e2b/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf`, every layer on
-the GPU (Metal on a Mac; a llama.cpp build without a GPU runs on the CPU), 4096 context tokens
+the GPU (Metal on a Mac; a llama.cpp build without a GPU runs on the CPU), 8192 context tokens
 and 4 threads. The context window includes input, chat-template
 tokens and generated tokens; overly long prompts must be shortened by the caller.
 The model's embedded chat template is used. Response content may include reasoning
@@ -25,7 +25,7 @@ Set these environment variables **before the first call**:
 | Variable | Default |
 | --- | --- |
 | `SECOND_BRAIN_MODEL_PATH` | GGUF path above |
-| `SECOND_BRAIN_N_CTX` | `4096` |
+| `SECOND_BRAIN_N_CTX` | `8192` |
 | `SECOND_BRAIN_N_THREADS` | `4` |
 | `SECOND_BRAIN_GPU_LAYERS` | `-1` (all; `0` = CPU only; a failed GPU load falls back to the CPU) |
 

@@ -16,6 +16,12 @@ MAX_VOCABULARY = 12000
 MAX_TERMS_PER_DOCUMENT = 256
 
 
+def content_text(data):
+    return "\n".join(data[k][:24000] for k in
+                         ("content", "body", "abstract", "description", "transcript", "text", "accessible_text")
+                         if isinstance(data.get(k), str))[:24000]
+
+
 def enrich(db, items, rows, *, persist=True):
     payloads = {}
     for table, group in (("desktop_activities", rows.desktop), ("file_events", rows.files)):
@@ -42,9 +48,8 @@ def enrich(db, items, rows, *, persist=True):
         corpus["df"] = {word: max(1, count // 2) for word, count in corpus["df"].items()}
     for item in items:
         data = getattr(item, "content", None) or payloads.get(item.refs[0], {})
-        text = "\n".join(data[k][:24000] for k in
-                         ("content", "body", "abstract", "description", "transcript", "text", "accessible_text")
-                         if isinstance(data.get(k), str))[:24000]
+        text = content_text(data)
+        item.content = data
         if not text.strip():
             continue
         key = "keywords:v1:" + sha256(text.encode()).hexdigest()

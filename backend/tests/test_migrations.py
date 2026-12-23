@@ -97,7 +97,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
             self.assertEqual(
                 revisions,
                 {REVISION, CONTEXT_FLOW_REVISION, RUNTIME_REVISION, REMINDERS_REVISION, INSIGHTS_REVISION,
-                 FULLTEXT_REVISION, FILES_OUT_REVISION, CHUNK_TEXTS_REVISION, REMINDERS_SOURCES_REVISION},
+                 FULLTEXT_REVISION, FILES_OUT_REVISION, CHUNK_TEXTS_REVISION, REMINDERS_SOURCES_REVISION, "link_ownership_v11", "goal_review_v12"},
             )
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
@@ -132,7 +132,7 @@ class ContextFlowMigrationTest(unittest.TestCase):
 
 class RuntimeMigrationTest(unittest.TestCase):
     def test_populated_v3_preserves_non_folder_rows(self):
-        from backend.database.main import (Project, File, Chunk, Link, BrowserResource,
+        from backend.database.main import (File, Chunk, Link, BrowserResource,
                                            BrowserCaptureRecord, FileEvent, MediaSpanRecord)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.db"
@@ -142,13 +142,12 @@ class RuntimeMigrationTest(unittest.TestCase):
             original = path.with_suffix(".txt")
             original.write_text("keep")
             with sessionmaker(engine).begin() as db:
-                db.add(Project(id=1, name="Core", root_path=directory))
                 db.add(Context(id=1, name="Core"))
                 db.add(BrowserResource(id=1, identity_key="x", event_id="x", main_type="event",
                                        adapter="gmail", type="sent", occurred_at=now, url="x", title="x", data={}))
                 db.flush()
                 db.add(Segment(id=1, started_at=now, context_id=1, assignment_method="user"))
-                db.add(File(id=1, project_id=1, path=str(original), hash="abc"))
+                db.add(File(id=1, path=str(original), hash="abc"))
                 db.flush()
                 db.add_all([Chunk(file_id=1, chunk_index=0), Link(source_id=1, target_id=1),
                             BrowserCaptureRecord(id="x", resource_id=1, occurred_at=now, payload_hash="x", segment_id=1),
@@ -171,7 +170,7 @@ class RuntimeMigrationTest(unittest.TestCase):
             initialize_database(engine)
             initialize_database(engine)
             with engine.connect() as db:
-                for model in (Project, File, Chunk, Link, BrowserResource, BrowserCaptureRecord, Context,
+                for model in (File, Chunk, Link, BrowserResource, BrowserCaptureRecord, Context,
                               Segment, DesktopActivity, FileEvent, MediaSpanRecord):
                     self.assertEqual(len(db.execute(select(model)).all()), 1)
                 self.assertFalse(db.exec_driver_sql("SELECT name FROM sqlite_master WHERE name LIKE '%folder%'").all())

@@ -12,10 +12,9 @@ from sqlalchemy.orm import sessionmaker
 from backend.activity.browser.schema import BrowserCapture
 from backend.activity.browser.storage import save_capture
 from backend.database.main import (
-    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, File, Project, Segment,
+    BrowserCaptureRecord, BrowserResource, Context, DesktopActivity, File, Segment,
     initialize_database,
 )
-from backend.database.projects import find_project_id, register_project
 from backend.server.http import create_app
 
 
@@ -112,22 +111,9 @@ class BrowserTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(lambda _: initialize_database(fresh), range(8)))
             self.assertIn("browser_resources", inspect(fresh).get_table_names())
-            self.assertIn("projects", inspect(fresh).get_table_names())
+            self.assertNotIn("projects", inspect(fresh).get_table_names())
         finally:
             fresh.dispose()
-
-    def test_projects_use_most_specific_root_and_backfill_existing_files(self) -> None:
-        nested = self.root / "project" / "nested"
-        nested.mkdir(parents=True)
-        with self.sessions.begin() as database:
-            file = File(path=str(nested / "notes.md"), hash="test")
-            database.add(file)
-        parent_id = register_project(nested.parent, sessions=self.sessions)
-        nested_id = register_project(nested, sessions=self.sessions)
-        with self.sessions() as database:
-            self.assertEqual(database.scalar(select(File)).project_id, nested_id)
-            self.assertEqual(find_project_id(database, nested.parent / "other.txt"), parent_id)
-            self.assertIsNone(find_project_id(database, self.root / "outside.txt"))
 
     def test_legacy_folder_metadata_removed_after_backup(self) -> None:
         legacy = create_engine(f"sqlite:///{self.root / 'legacy.db'}")
@@ -143,7 +129,7 @@ class BrowserTests(unittest.TestCase):
             initialize_database(legacy)
             initialize_database(legacy)
             with sessionmaker(bind=legacy)() as database:
-                self.assertIsNone(database.get(File, 7).project_id)
+                self.assertEqual(database.get(File, 7).path, "/notes.txt")
             self.assertFalse({"folders", "folder_files", "virtualfolders", "virtualfolderfiles"}
                              .intersection(inspect(legacy).get_table_names()))
             [backup] = self.root.glob("legacy.db.before-v4-*.db")

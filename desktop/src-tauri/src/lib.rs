@@ -1,3 +1,4 @@
+mod resident;
 pub mod backend;
 
 use std::sync::Arc;
@@ -144,7 +145,12 @@ async fn backend_request(
     params: Option<Value>,
 ) -> Result<Value, BackendError> {
     let backend = state.0.clone().map_err(|message| BackendError::new("backend_unavailable", message))?;
-    tauri::async_runtime::spawn_blocking(move || backend.request(&method, params.unwrap_or(json!({})), REQUEST_TIMEOUT))
+    // Reasoning and manual review can span multiple generations on CPU.
+    let timeout = match method.as_str() {
+        "contexts.refresh" | "insights.refresh" | "ask" | "tools.run" => Duration::from_secs(1800),
+        _ => REQUEST_TIMEOUT,
+    };
+    tauri::async_runtime::spawn_blocking(move || backend.request(&method, params.unwrap_or(json!({})), timeout))
         .await
         .map_err(|error| BackendError::new("internal_error", error.to_string()))?
 }
@@ -153,7 +159,13 @@ async fn backend_request(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.hide().is_ok() { api.prevent_close(); }
+            }
+        })
         .setup(|app| {
+            resident::setup(app.handle())?;
             // Backend events reach the UI as one Tauri event, "backend-event", carrying the
             // whole message ({event, data}); Tauri event names cannot contain dots.
             let handle = app.handle().clone();

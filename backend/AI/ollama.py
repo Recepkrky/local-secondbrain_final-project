@@ -1,6 +1,8 @@
 """Local Ollama API adapter. No Ollama Python package is required."""
 import httpx
 
+from .llm import context_tokens
+
 URL = "http://127.0.0.1:11434"
 
 
@@ -54,14 +56,15 @@ def unload(model):
         pass
 
 
-def generate(model, messages, max_tokens, temperature, schema=None):
+def generate(model, messages, max_tokens, temperature, schema=None, reasoning=0):
     payload = dict(model=model, messages=list(messages), stream=False,
-                   options=dict(num_ctx=4096, num_predict=max_tokens, temperature=temperature),
+                   options=dict(num_ctx=context_tokens(), num_predict=max_tokens, temperature=temperature),
                    keep_alive="5m")
     # Thinking models (e.g. qwen3) otherwise spend the whole token budget on hidden reasoning and
     # return an empty answer; Core's callers expect the answer directly, as from the built-in model.
     if "thinking" in capabilities(model):
-        payload["think"] = False
+        payload["think"] = bool(reasoning)
+        payload["options"]["num_predict"] += reasoning
     if schema is not None:
         payload["format"] = schema
     result = call("/api/chat", payload)

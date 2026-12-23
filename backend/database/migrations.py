@@ -92,6 +92,33 @@ def migrate(engine: Engine) -> None:
     _migrate_files_out_of_contexts(engine)
     _migrate_chunk_texts(engine)
     _migrate_reminders_sources(engine)
+    _migrate_ownership(engine)
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables[t] for t in ("conversations", "messages")])
+    revision = "goal_review_v12"
+    with engine.connect() as conn:
+        if conn.exec_driver_sql("SELECT 1 FROM core_schema_version WHERE revision=?", (revision,)).first():
+            return
+        tables = [name for name in CONTEXT_FLOW_TABLES[1:] if "'model'" not in conn.exec_driver_sql(
+            "SELECT sql FROM sqlite_master WHERE name=?", (name,)).scalar_one()]
+    if tables:
+        _copy_database(engine, "before-goal-review")
+    _rebuild_schema(engine, revision, tables)
+
+
+def _migrate_ownership(engine: Engine) -> None:
+    revision = "link_ownership_v11"
+    with engine.connect() as conn:
+        schema = inspect(conn)
+        rebuild = [name for name in ("files", "contexts")
+                   if any(col["name"] == "project_id" for col in schema.get_columns(name))]
+        legacy = schema.has_table("projects") or rebuild or not any(
+            col["name"] == "created_by" for col in schema.get_columns("links"))
+        if not legacy and conn.exec_driver_sql(
+                "SELECT 1 FROM core_schema_version WHERE revision=?", (revision,)).first():
+            return
+    if legacy:
+        _copy_database(engine, "before-link-ownership")
+    _rebuild_schema(engine, revision, rebuild, ownership=True)
 
 
 def _remove_retired_tables(engine: Engine) -> None:
@@ -315,7 +342,7 @@ def _migrate_source_history(engine: Engine) -> None:
 
         Base.metadata.create_all(conn)
         for table, additions in {
-            "files": {"project_id": "INTEGER REFERENCES projects(id)", "index_status": "VARCHAR NOT NULL DEFAULT 'pending'", "last_error": "VARCHAR"},
+            "files": {"index_status": "VARCHAR NOT NULL DEFAULT 'pending'", "last_error": "VARCHAR"},
             "chunks": {"page": "INTEGER", "heading": "VARCHAR", "section_index": "INTEGER", "start_char": "INTEGER", "end_char": "INTEGER"},
         }.items():
             columns = {c["name"] for c in inspect(conn).get_columns(table)}
@@ -445,6 +472,10 @@ def _migrate_source_history(engine: Engine) -> None:
 
 
 def _migrate_context_flow(engine: Engine) -> None:
+    _rebuild_schema(engine, CONTEXT_FLOW_REVISION, CONTEXT_FLOW_TABLES)
+
+
+def _rebuild_schema(engine, revision, tables, *, ownership=False):
     from .main import Base
 
     raw = engine.raw_connection()
@@ -460,14 +491,23 @@ def _migrate_context_flow(engine: Engine) -> None:
         try:
             connection.execute("CREATE TABLE IF NOT EXISTS core_schema_version (revision TEXT PRIMARY KEY)")
             applied = connection.execute("SELECT 1 FROM core_schema_version WHERE revision=?",
-                                         (CONTEXT_FLOW_REVISION,)).fetchone()
-            if not applied:
-                for name in CONTEXT_FLOW_TABLES:
-                    _rebuild(connection, Base.metadata.tables[name])
+                                         (revision,)).fetchone()
+            if not applied or ownership:
+                for name in tables:
+                    seq = connection.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (name,)).fetchone()
+                    _rebuild(connection, Base.metadata.tables[name], revision)
+                    if seq:
+                        connection.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?", (seq[0], name))
+                if ownership:
+                    connection.execute("DROP TABLE IF EXISTS projects")
+                    if "created_by" not in {r[1] for r in connection.execute("PRAGMA table_info(links)")}:
+                        connection.execute("ALTER TABLE links ADD COLUMN created_by TEXT NOT NULL DEFAULT 'User' "
+                                           "CHECK(created_by IN ('AI','User'))")
+                        connection.execute("UPDATE links SET created_by='AI' WHERE decision='suggested'")
                 broken = connection.execute("PRAGMA foreign_key_check").fetchall()
                 if broken:
-                    raise RuntimeError(f"context_flow_v3 would leave broken references: {broken[:5]}")
-                connection.execute("INSERT INTO core_schema_version(revision) VALUES (?)", (CONTEXT_FLOW_REVISION,))
+                    raise RuntimeError(f"{revision} would leave broken references: {broken[:5]}")
+                connection.execute("INSERT OR IGNORE INTO core_schema_version(revision) VALUES (?)", (revision,))
             connection.execute("COMMIT")
         except BaseException:
             connection.execute("ROLLBACK")

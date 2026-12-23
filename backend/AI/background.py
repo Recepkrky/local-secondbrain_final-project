@@ -26,6 +26,15 @@ def edge(db, a, b):
     return db.get(Link, (a, b)) or db.get(Link, (b, a))
 
 
+def protected(db, a, b):
+    prior = edge(db, a, b)
+    if prior and (prior.created_by == "User" or prior.decision == "rejected"):
+        return True
+    cached = db.get(RuntimeState, validation_key(a, b))
+    return bool(cached and cached.value == {"versions": {str(i): db.get(File, i).hash for i in (a, b)},
+                                             "related": False})
+
+
 def passages(searcher, db, file_id, digest):
     """Reconstruct saved file vectors, then pick opposing files' closest supporting chunks."""
     store = searcher.embeddings
@@ -49,13 +58,9 @@ def passages(searcher, db, file_id, digest):
         if not target or target.index_status != "indexed" or not store.contains(other, target.hash):
             continue
         prior = edge(db, file_id, other)
-        if prior and (prior.decision != "suggested" or
+        if protected(db, file_id, other) or (prior and
                       {prior.source_id: prior.source_hash, prior.target_id: prior.target_hash}
                       == {file_id: digest, other: target.hash}):
-            continue
-        cached = db.get(RuntimeState, validation_key(file_id, other))
-        versions = {str(file_id): digest, str(other): target.hash}
-        if cached and cached.value == {"versions": versions, "related": False}:
             continue
         pair = []
         for file, against in [(source, store.file_index.reconstruct(other)), (target, vector)]:
@@ -84,6 +89,13 @@ def link(job, sessions, searcher, file_id, digest, generate=structured):
     stale = False
     for pair in pairs[:PAIRS_PER_JOB]:
         job.check(f"Validating file pair {processed + 1}")
+        with sessions() as db:
+            if any(db.get(File, side["id"]) is None for side in pair):
+                stale = True
+                break
+            if protected(db, pair[0]["id"], pair[1]["id"]):
+                processed += 1
+                continue
         response = generate(
             "Decide whether these two file passages have a specific, useful topical or functional "
             "relationship. Shared generic words alone are insufficient. "
@@ -113,11 +125,11 @@ def link(job, sessions, searcher, file_id, digest, generate=structured):
             a, b = pair
             prior = edge(db, a["id"], b["id"])
             # A user decision made during inference always wins.
-            if not prior or prior.decision == "suggested":
+            if not protected(db, a["id"], b["id"]):
                 if response.related:
                     if prior and prior.source_id != a["id"]:
                         a, b = b, a
-                    db.merge(Link(source_id=a["id"], target_id=b["id"], decision="suggested",
+                    db.merge(Link(source_id=a["id"], target_id=b["id"], decision="accepted", created_by="AI",
                         explanation="Related content confirmed by the model.",
                         source_hash=a["digest"], target_hash=b["digest"],
                         source_chunk=a["chunk"], target_chunk=b["chunk"]))
