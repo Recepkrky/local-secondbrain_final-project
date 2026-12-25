@@ -1,0 +1,495 @@
+{
+  "segments": [
+    {
+      "id": 1,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:00",
+      "ended_at": "2026-10-01 07:37:19",
+      "context_id": 1,
+      "assignment_method": "new",
+      "assignment_reason": "long enough to open a context",
+      "assignment_scores": [],
+      "decisions": []
+    },
+    {
+      "id": 2,
+      "title": "Search latency\nKeywords: first, laptop, profile, query, quick, search, second, seconds, takes, twelve",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:07",
+      "ended_at": "2026-10-01 07:35:41",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "No context fits, says the local model: The titles suggest a focus on search performance, indexing (FAISS), and profiling cold starts, which doesn't clearly map to the provided contexts.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.728
+        }
+      ],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "none",
+          "context": null,
+          "reason": "The titles suggest a focus on search performance, indexing (FAISS), and profiling cold starts, which doesn't clearly map to the provided contexts.",
+          "at": "2026-10-01T09:00:00+00:00",
+          "offered": [
+            {
+              "context": 1,
+              "score": 0.728
+            },
+            {
+              "context": 2,
+              "score": 0.783
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Eczane nöbet listesi\nKeywords: akşam, alabilir, misin, reçeteyi, sekizden, önce",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:14:18",
+      "ended_at": "2026-10-01 06:40:32",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Awaiting scheduled context review",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "unclear",
+          "context": 1,
+          "reason": "not the closest context by meaning; The titles suggest a focus on a specific system or location ('Eczane nöbet listesi' - Pharmacy duty list, 'Kargo teslim kodu",
+          "at": "2026-10-01T09:00:00+00:00",
+          "offered": [
+            {
+              "context": 2,
+              "score": 0.662
+            },
+            {
+              "context": 1,
+              "score": 0.62
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Untitled-1",
+      "status": "closed",
+      "anchor": "folder:Untitled-1",
+      "started_at": "2026-10-01 06:23:01",
+      "ended_at": "2026-10-01 06:23:07",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Awaiting scheduled context review",
+      "assignment_scores": [],
+      "decisions": []
+    },
+    {
+      "id": 9,
+      "title": "Metro line map - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:15:57",
+      "ended_at": "2026-10-01 07:31:47",
+      "context_id": 2,
+      "assignment_method": "new",
+      "assignment_reason": "long enough to open a context",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.699
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 10,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 06:51:47",
+      "ended_at": "2026-10-01 06:51:55",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Awaiting scheduled context review",
+      "assignment_scores": [],
+      "decisions": []
+    },
+    {
+      "id": 11,
+      "title": "Lab rubric - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:52:52",
+      "ended_at": "2026-10-01 06:53:20",
+      "context_id": 2,
+      "assignment_method": "similarity",
+      "assignment_reason": "0.78 similar to it",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.781
+        },
+        {
+          "contextId": 1,
+          "score": 0.701
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 13,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:01:00",
+      "ended_at": "2026-10-01 12:19:20",
+      "context_id": 1,
+      "assignment_method": "similarity",
+      "assignment_reason": "0.86 similar to it",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.86
+        },
+        {
+          "contextId": 2,
+          "score": 0.766
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 14,
+      "title": "Reliable delivery from a service worker — Open Seminar\nKeywords: browser, delivery, events, extension, fetch, identifier, may, outbox, pending, persist, receipt, restart, retry, survive, suspended",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:03:58",
+      "ended_at": "2026-10-01 12:20:25",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "No context fits, says the local model: The provided titles relate to various technical issues and reports concerning different web browsers (Open Seminar, Firefox, Google Chrome) and programming task",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.81
+        },
+        {
+          "contextId": 1,
+          "score": 0.729
+        }
+      ],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "none",
+          "context": null,
+          "reason": "The provided titles relate to various technical issues and reports concerning different web browsers (Open Seminar, Firefox, Google Chrome) and programming task",
+          "at": "2026-10-01T14:00:00+00:00",
+          "offered": [
+            {
+              "context": 2,
+              "score": 0.81
+            },
+            {
+              "context": 1,
+              "score": 0.729
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Anahtar\nKeywords: anahtarı, bıraktım, eve, gelince, haber, komşuya, ver, yedek",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:07:37",
+      "ended_at": "2026-10-01 12:12:49",
+      "context_id": 2,
+      "assignment_method": "similarity",
+      "assignment_reason": "Confirmed by the local model: The titles suggest activities related to travel, appointments, and package delivery, which aligns with the 'Metro line map - Firefox' context, particularly the",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.73
+        },
+        {
+          "contextId": 1,
+          "score": 0.694
+        }
+      ],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "belongs",
+          "context": 2,
+          "reason": "The titles suggest activities related to travel, appointments, and package delivery, which aligns with the 'Metro line map - Firefox' context, particularly the",
+          "at": "2026-10-01T14:00:00+00:00",
+          "offered": [
+            {
+              "context": 2,
+              "score": 0.73
+            },
+            {
+              "context": 1,
+              "score": 0.694
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Untitled-1",
+      "status": "closed",
+      "anchor": "folder:Untitled-1",
+      "started_at": "2026-10-01 11:11:40",
+      "ended_at": "2026-10-01 11:12:10",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "No context fits, says the local model: The provided segment is too short and lacks specific, recurring activity to definitively assign it to either of the two suggested contexts.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "none",
+          "context": null,
+          "reason": "The provided segment is too short and lacks specific, recurring activity to definitively assign it to either of the two suggested contexts.",
+          "at": "2026-10-01T14:00:00+00:00",
+          "offered": [
+            {
+              "context": 1,
+              "score": 0.607
+            },
+            {
+              "context": 2,
+              "score": 0.6
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 11:22:19",
+      "ended_at": "2026-10-01 11:56:41",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Awaiting scheduled context review",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "unclear",
+          "context": 1,
+          "reason": "not the closest context by meaning; The segment shows a file path and a command execution, which strongly suggests activity related to a specific project or cod",
+          "at": "2026-10-01T14:00:00+00:00",
+          "offered": [
+            {
+              "context": 2,
+              "score": 0.624
+            },
+            {
+              "context": 1,
+              "score": 0.591
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "test_browser.py - core - Visual Studio Code",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:01:59",
+      "ended_at": "2026-10-01 12:18:57",
+      "context_id": 1,
+      "assignment_method": "similarity",
+      "assignment_reason": "0.89 similar to it",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.891
+        },
+        {
+          "contextId": 2,
+          "score": 0.631
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 23,
+      "title": "Basketbol maç sonucu - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:04:27",
+      "ended_at": "2026-10-01 12:20:13",
+      "context_id": 2,
+      "assignment_method": "similarity",
+      "assignment_reason": "0.97 similar to it",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.971
+        },
+        {
+          "contextId": 1,
+          "score": 0.697
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 24,
+      "title": "Transcript.pdf - Evince",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:00",
+      "ended_at": "2026-10-01 17:30:49",
+      "context_id": 1,
+      "assignment_method": "similarity",
+      "assignment_reason": "Confirmed by the local model: The file names like 'Transcript.pdf', 'Ders eşleştirme.xlsx', 'Learning Agreement.docx', and 'Cover letter.docx' suggest academic or personal document managemen",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.788
+        },
+        {
+          "contextId": 2,
+          "score": 0.747
+        }
+      ],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "belongs",
+          "context": 1,
+          "reason": "The file names like 'Transcript.pdf', 'Ders eşleştirme.xlsx', 'Learning Agreement.docx', and 'Cover letter.docx' suggest academic or personal document managemen",
+          "at": "2026-10-01T19:00:00+00:00",
+          "offered": [
+            {
+              "context": 1,
+              "score": 0.788
+            },
+            {
+              "context": 2,
+              "score": 0.747
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Credit transfer guide — Open Seminar\nKeywords: coordinator, course, credits, department, ects, host, hours, laboratory, lectures, obtain, publishes, selection, separately, signature, submitting",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:09:37",
+      "ended_at": "2026-10-01 17:30:20",
+      "context_id": 1,
+      "assignment_method": "similarity",
+      "assignment_reason": "Confirmed by the local model: The segment heavily features 'Credit transfer guide' and 'Technical interview practice', which aligns with the file path and examples associated with context 1.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.714
+        },
+        {
+          "contextId": 2,
+          "score": 0.68
+        }
+      ],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "belongs",
+          "context": 1,
+          "reason": "The segment heavily features 'Credit transfer guide' and 'Technical interview practice', which aligns with the file path and examples associated with context 1.",
+          "at": "2026-10-01T19:00:00+00:00",
+          "offered": [
+            {
+              "context": 1,
+              "score": 0.714
+            },
+            {
+              "context": 2,
+              "score": 0.68
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Weather tomorrow - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:43",
+      "ended_at": "2026-10-01 17:30:37",
+      "context_id": 2,
+      "assignment_method": "similarity",
+      "assignment_reason": "0.94 similar to it",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.94
+        },
+        {
+          "contextId": 1,
+          "score": 0.725
+        }
+      ],
+      "decisions": []
+    },
+    {
+      "id": 33,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 16:24:01",
+      "ended_at": "2026-10-01 17:28:30",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Awaiting scheduled context review",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "local model",
+          "verdict": "unclear",
+          "context": 1,
+          "reason": "not the closest context by meaning; The segment points to a file path within a user's documents directory, suggesting work related to a specific project or set ",
+          "at": "2026-10-01T19:00:00+00:00",
+          "offered": [
+            {
+              "context": 2,
+              "score": 0.664
+            },
+            {
+              "context": 1,
+              "score": 0.65
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "contexts": {
+    "1": "deniz@laptop: /home/deniz/Documents/core",
+    "2": "Metro line map - Firefox"
+  }
+}

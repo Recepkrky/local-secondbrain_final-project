@@ -1,0 +1,760 @@
+{
+  "segments": [
+    {
+      "id": 1,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:00",
+      "ended_at": "2026-10-01 07:37:19",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Search latency\nKeywords: first, laptop, profile, query, quick, search, second, seconds, takes, twelve",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:07",
+      "ended_at": "2026-10-01 07:35:41",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Weather tomorrow",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:15:57",
+      "ended_at": "2026-10-01 06:17:21",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single weather check",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single weather check",
+          "verdict": "none",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 06:23:01",
+      "ended_at": "2026-10-01 06:51:55",
+      "context_id": 1,
+      "assignment_method": "new",
+      "assignment_reason": "No existing context matches this unstructured activity",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "No existing context matches this unstructured activity",
+          "verdict": "belongs",
+          "at": "2026-10-01T11:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Metro line map",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:23:07",
+      "ended_at": "2026-10-01 07:29:57",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single navigation task",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 7
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single navigation task",
+          "verdict": "none",
+          "at": "2026-10-01T10:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Parcel pickup code\nKeywords: branch, bring, package, waiting, please",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:39:19",
+      "ended_at": "2026-10-01 06:40:34",
+      "context_id": 2,
+      "assignment_method": "new",
+      "assignment_reason": "Distinct logistical tasks not matching existing context",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.658
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 8
+        },
+        {
+          "by": "goal-review-v1",
+          "context": 2,
+          "reason": "Distinct logistical tasks not matching existing context",
+          "verdict": "belongs",
+          "at": "2026-10-01T11:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Coffee shops nearby",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:20:26",
+      "ended_at": "2026-10-01 07:12:50",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single personal errand",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 4
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single personal errand",
+          "verdict": "none",
+          "at": "2026-10-01T10:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Basketball score",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:51:55",
+      "ended_at": "2026-10-01 07:31:47",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Unrelated single activity",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 10
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Unrelated single activity",
+          "verdict": "none",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": "folder:deniz@laptop: /home/deniz/Documents/core",
+      "started_at": "2026-10-01 11:01:00",
+      "ended_at": "2026-10-01 12:19:20",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Reliable delivery from a service worker — Open Seminar\nKeywords: browser, delivery, events, extension, fetch, identifier, may, outbox, pending, persist, receipt, restart, retry, survive, suspended",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:03:58",
+      "ended_at": "2026-10-01 12:20:25",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Basketball score",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:04:27",
+      "ended_at": "2026-10-01 11:07:37",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single unrelated activity",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.599
+        },
+        {
+          "contextId": 2,
+          "score": 0.569
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single unrelated activity",
+          "verdict": "none",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 11:11:40",
+      "ended_at": "2026-10-01 11:56:41",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Coffee shops nearby",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:14:55",
+      "ended_at": "2026-10-01 11:15:17",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single unrelated query",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.559
+        },
+        {
+          "contextId": 1,
+          "score": 0.546
+        },
+        {
+          "contextId": 3,
+          "score": 0.518
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single unrelated query",
+          "verdict": "none",
+          "at": "2026-10-01T15:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Metro line map",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:25:29",
+      "ended_at": "2026-10-01 11:31:16",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Outline.docx - LibreOffice",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:30:01",
+      "ended_at": "2026-10-01 11:49:26",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Weather tomorrow",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:56:19",
+      "ended_at": "2026-10-01 12:20:13",
+      "context_id": 3,
+      "assignment_method": "new",
+      "assignment_reason": "Single unrelated query",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.632
+        },
+        {
+          "contextId": 2,
+          "score": 0.61
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 21
+        },
+        {
+          "by": "goal-review-v1",
+          "context": 3,
+          "reason": "Single unrelated query",
+          "verdict": "belongs",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "Course equivalencies.xlsx - LibreOffice",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:00",
+      "ended_at": "2026-10-01 17:30:49",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Metro line map",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:07:32",
+      "ended_at": "2026-10-01 16:09:21",
+      "context_id": 5,
+      "assignment_method": "new",
+      "assignment_reason": "Unrelated single query",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.672
+        },
+        {
+          "contextId": 1,
+          "score": 0.625
+        },
+        {
+          "contextId": 4,
+          "score": 0.599
+        },
+        {
+          "contextId": 3,
+          "score": 0.552
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 5,
+          "reason": "Unrelated single query",
+          "verdict": "belongs",
+          "at": "2026-10-01T20:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "Transcript.pdf - Evince",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:09:21",
+      "ended_at": "2026-10-01 17:24:36",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 16:24:01",
+      "ended_at": "2026-10-01 17:28:30",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "Weather tomorrow",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:43",
+      "ended_at": "2026-10-01 17:30:37",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single unrelated query",
+      "assignment_scores": [
+        {
+          "contextId": 3,
+          "score": 0.989
+        },
+        {
+          "contextId": 1,
+          "score": 0.623
+        },
+        {
+          "contextId": 2,
+          "score": 0.603
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 22
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single unrelated query",
+          "verdict": "none",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Coffee shops nearby",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:23:48",
+      "ended_at": "2026-10-01 16:28:14",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single unrelated query",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.599
+        },
+        {
+          "contextId": 5,
+          "score": 0.59
+        },
+        {
+          "contextId": 1,
+          "score": 0.578
+        },
+        {
+          "contextId": 3,
+          "score": 0.539
+        },
+        {
+          "contextId": 6,
+          "score": 0.5
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 26
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single unrelated query",
+          "verdict": "none",
+          "at": "2026-10-01T21:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "title": "Interview availability\nKeywords: applying, call, engineering, next, position, short, slot, summer, thank, week, pick",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:29:48",
+      "ended_at": "2026-10-01 16:50:43",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review failed twice. Left unassigned.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "failed-review",
+          "verdict": "invalid"
+        },
+        {
+          "by": "goal-review-v1",
+          "verdict": "invalid"
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "title": "Pasta recipe",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:16:07",
+      "ended_at": "2026-10-01 16:48:15",
+      "context_id": 6,
+      "assignment_method": "new",
+      "assignment_reason": "Distinct cooking activity not matching existing contexts",
+      "assignment_scores": [
+        {
+          "contextId": 3,
+          "score": 0.634
+        },
+        {
+          "contextId": 1,
+          "score": 0.629
+        },
+        {
+          "contextId": 2,
+          "score": 0.608
+        },
+        {
+          "contextId": 4,
+          "score": 0.564
+        },
+        {
+          "contextId": 5,
+          "score": 0.544
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 25
+        },
+        {
+          "by": "goal-review-v1",
+          "context": 6,
+          "reason": "Distinct cooking activity not matching existing contexts",
+          "verdict": "belongs",
+          "at": "2026-10-01T21:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "title": "Appointment confirmed\nKeywords: appointment, confirmed, dentist, friday, morning",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:57:33",
+      "ended_at": "2026-10-01 17:17:57",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single personal errand",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.897
+        },
+        {
+          "contextId": 4,
+          "score": 0.768
+        },
+        {
+          "contextId": 1,
+          "score": 0.693
+        },
+        {
+          "contextId": 5,
+          "score": 0.667
+        },
+        {
+          "contextId": 3,
+          "score": 0.64
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single personal errand",
+          "verdict": "none",
+          "at": "2026-10-01T20:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "title": "Coordinator meeting\nKeywords: course, add, agreement, application, complete, database, distributed, faculty, fall, learning, need, send, signed, syllabus, systems, unavailable",
+      "status": "closed",
+      "anchor": "doc:Coordinator meeting",
+      "started_at": "2026-10-01 17:13:33",
+      "ended_at": "2026-10-01 17:30:20",
+      "context_id": 4,
+      "assignment_method": "new",
+      "assignment_reason": "Multi-step project involving meetings, approvals, and database management for courses",
+      "assignment_scores": [
+        {
+          "contextId": 2,
+          "score": 0.763
+        },
+        {
+          "contextId": 1,
+          "score": 0.647
+        },
+        {
+          "contextId": 3,
+          "score": 0.511
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "operation": "merge",
+          "source": 33
+        },
+        {
+          "by": "goal-review-v1",
+          "context": 4,
+          "reason": "Multi-step project involving meetings, approvals, and database management for courses",
+          "verdict": "belongs",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    }
+  ],
+  "contexts": {
+    "1": "Untitled-1",
+    "2": "Parcel pickup and pharmacy visit",
+    "3": "Weather check",
+    "4": "Course coordination and approval",
+    "5": "Metro line map lookup",
+    "6": "Pasta recipe preparation"
+  }
+}

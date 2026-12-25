@@ -1,0 +1,513 @@
+{
+  "segments": [
+    {
+      "id": 1,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:00",
+      "ended_at": "2026-10-01 07:37:19",
+      "context_id": 1,
+      "assignment_method": "new",
+      "assignment_reason": "Developing core components and related scripts for a project.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Developing core components and related scripts for a project.",
+          "verdict": "belongs",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Search latency\nKeywords: first, laptop, profile, query, quick, search, second, seconds, takes, twelve",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:04:07",
+      "ended_at": "2026-10-01 07:35:41",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Investigating search latency and profiling cold starts related to core project components.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.728
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Investigating search latency and profiling cold starts related to core project components.",
+          "verdict": "belongs",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Eczane nöbet listesi\nKeywords: akşam, alabilir, misin, reçeteyi, sekizden, önce",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:14:18",
+      "ended_at": "2026-10-01 06:40:32",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review incomplete. Waiting for another attempt.",
+      "assignment_scores": [],
+      "decisions": []
+    },
+    {
+      "id": 7,
+      "title": "Untitled-1",
+      "status": "closed",
+      "anchor": "folder:Untitled-1",
+      "started_at": "2026-10-01 06:23:01",
+      "ended_at": "2026-10-01 06:23:07",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Activity is part of the core project development.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.607
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Activity is part of the core project development.",
+          "verdict": "belongs",
+          "at": "2026-10-01T10:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Metro line map - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:15:57",
+      "ended_at": "2026-10-01 07:31:47",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Unrelated single task",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.699
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Unrelated single task",
+          "verdict": "none",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 06:51:47",
+      "ended_at": "2026-10-01 06:51:55",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Activity is related to core project development.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.591
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Activity is related to core project development.",
+          "verdict": "belongs",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Lab rubric - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 06:52:52",
+      "ended_at": "2026-10-01 06:53:20",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Lab rubric for core project development",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.701
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Lab rubric for core project development",
+          "verdict": "belongs",
+          "at": "2026-10-01T09:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "deniz@laptop: /home/deniz/Documents/core",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:01:00",
+      "ended_at": "2026-10-01 12:19:20",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Working on core project files and documents.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.86
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Working on core project files and documents.",
+          "verdict": "belongs",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Reliable delivery from a service worker — Open Seminar\nKeywords: browser, delivery, events, extension, fetch, identifier, may, outbox, pending, persist, receipt, restart, retry, survive, suspended",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:03:58",
+      "ended_at": "2026-10-01 12:20:25",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Developing core components and related scripts for a project.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.729
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Developing core components and related scripts for a project.",
+          "verdict": "belongs",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Anahtar\nKeywords: anahtarı, bıraktım, eve, gelince, haber, komşuya, ver, yedek",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:07:37",
+      "ended_at": "2026-10-01 12:12:49",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single personal errand",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.694
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single personal errand",
+          "verdict": "none",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "title": "Untitled-1",
+      "status": "closed",
+      "anchor": "folder:Untitled-1",
+      "started_at": "2026-10-01 11:11:40",
+      "ended_at": "2026-10-01 11:12:10",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Activity is related to developing core components and scripts.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.607
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Activity is related to developing core components and scripts.",
+          "verdict": "belongs",
+          "at": "2026-10-01T15:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 11:22:19",
+      "ended_at": "2026-10-01 11:56:41",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Activity is related to core project development.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.591
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Activity is related to core project development.",
+          "verdict": "belongs",
+          "at": "2026-10-01T15:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "test_browser.py - core - Visual Studio Code",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:01:59",
+      "ended_at": "2026-10-01 12:18:57",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Developing core components and related scripts for a project.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.891
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Developing core components and related scripts for a project.",
+          "verdict": "belongs",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Basketbol maç sonucu - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 11:04:27",
+      "ended_at": "2026-10-01 12:20:13",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single personal browsing/information gathering",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.697
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single personal browsing/information gathering",
+          "verdict": "none",
+          "at": "2026-10-01T14:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "Transcript.pdf - Evince",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:00",
+      "ended_at": "2026-10-01 17:30:49",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Single file viewing/processing",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.788
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Single file viewing/processing",
+          "verdict": "none",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Credit transfer guide\nKeywords: coordinator, course, credits, department, ects, host, hours, laboratory, lectures, obtain, publishes, selection, separately, signature, submitting",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:12:31",
+      "ended_at": "2026-10-01 17:30:20",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Review incomplete. Waiting for another attempt.",
+      "assignment_scores": [],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "split_from": 27
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "title": "Weather tomorrow - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:05:43",
+      "ended_at": "2026-10-01 17:14:31",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Short-term, unrelated tasks",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.716
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "split_from": 29
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Short-term, unrelated tasks",
+          "verdict": "none",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "title": "~",
+      "status": "closed",
+      "anchor": "folder:~",
+      "started_at": "2026-10-01 16:24:01",
+      "ended_at": "2026-10-01 17:28:30",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Activity is related to core project development.",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.65
+        }
+      ],
+      "decisions": [
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Activity is related to core project development.",
+          "verdict": "belongs",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "title": "Credit transfer guide — Open Seminar\nKeywords: coordinator, course, credits, department, ects, host, hours, laboratory, lectures, obtain, publishes, selection, separately, signature, submitting",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:09:37",
+      "ended_at": "2026-10-01 17:27:00",
+      "context_id": null,
+      "assignment_method": null,
+      "assignment_reason": "Mixed unrelated tasks",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.663
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "split_from": 27
+        },
+        {
+          "by": "goal-review-v1",
+          "context": null,
+          "reason": "Mixed unrelated tasks",
+          "verdict": "none",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "title": "Interview availability - Firefox",
+      "status": "closed",
+      "anchor": null,
+      "started_at": "2026-10-01 16:27:08",
+      "ended_at": "2026-10-01 17:30:37",
+      "context_id": 1,
+      "assignment_method": "model",
+      "assignment_reason": "Related to core project development",
+      "assignment_scores": [
+        {
+          "contextId": 1,
+          "score": 0.708
+        }
+      ],
+      "decisions": [
+        {
+          "by": "activity-review",
+          "split_from": 29
+        },
+        {
+          "by": "goal-review-v1",
+          "context": 1,
+          "reason": "Related to core project development",
+          "verdict": "belongs",
+          "at": "2026-10-01T19:00:00+00:00"
+        }
+      ]
+    }
+  ],
+  "contexts": {
+    "1": "Core project development"
+  }
+}

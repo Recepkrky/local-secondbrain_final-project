@@ -1,0 +1,200 @@
+{
+  "variant": "hakan",
+  "days": 1,
+  "hashes": {
+    "events.jsonl": "333bd8de0fd4140d50c8223c201482e9053c09b86cc01752394f30a9e57089e8",
+    "truth.jsonl": "1b7e7c5f133e21e1ee12c28e2706d44aa111a88e56f3d8b81119fa46e25f3e76"
+  },
+  "reasoning": true,
+  "requestedLayers": 24,
+  "total": 390,
+  "matching": {
+    "minimum": 0.6,
+    "threshold": 0.65,
+    "margin": 0.03,
+    "tau": 600,
+    "bonus": 0.0,
+    "hybrid": true
+  },
+  "status": "incomplete",
+  "error": "KeyboardInterrupt()",
+  "processed": 129,
+  "before": {
+    "actions": 90,
+    "assigned": 90,
+    "truePairs": 920,
+    "incorrectMergePairs": 639,
+    "incorrectSplitPairs": 736,
+    "precision": 0.5901218729955099,
+    "recall": 0.5555555555555556,
+    "f1": 0.5723172628304821,
+    "assignedPurity": 0.7111111111111111,
+    "fragments": {
+      "0/0": 2,
+      "17": 1,
+      "21": 1,
+      "27": 1,
+      "30": 1,
+      "39": 1,
+      "44": 1,
+      "0/7": 2,
+      "51": 1,
+      "54": 1,
+      "56": 1,
+      "65": 1,
+      "70": 1,
+      "95": 1,
+      "101": 1,
+      "117": 1,
+      "118": 1,
+      "120": 1
+    }
+  },
+  "segments": {
+    "actions": 90,
+    "assigned": 90,
+    "truePairs": 920,
+    "incorrectMergePairs": 639,
+    "incorrectSplitPairs": 736,
+    "precision": 0.5901218729955099,
+    "recall": 0.5555555555555556,
+    "f1": 0.5723172628304821,
+    "assignedPurity": 0.7111111111111111,
+    "fragments": {
+      "0/0": 2,
+      "17": 1,
+      "21": 1,
+      "27": 1,
+      "30": 1,
+      "39": 1,
+      "44": 1,
+      "0/7": 2,
+      "51": 1,
+      "54": 1,
+      "56": 1,
+      "65": 1,
+      "70": 1,
+      "95": 1,
+      "101": 1,
+      "117": 1,
+      "118": 1,
+      "120": 1
+    }
+  },
+  "contexts": {
+    "actions": 90,
+    "assigned": 51,
+    "truePairs": 757,
+    "incorrectMergePairs": 518,
+    "incorrectSplitPairs": 899,
+    "precision": 0.5937254901960785,
+    "recall": 0.4571256038647343,
+    "f1": 0.5165472534971,
+    "assignedPurity": 0.7254901960784313,
+    "fragments": {
+      "Core": 1,
+      "ML course": 1
+    }
+  },
+  "scenarios": {
+    "work": {
+      "total": 30,
+      "segmented": 30,
+      "inContext": 30
+    },
+    "reading": {
+      "total": 18,
+      "segmented": 18,
+      "inContext": 0
+    },
+    "ambiguous": {
+      "total": 5,
+      "segmented": 2,
+      "inContext": 2
+    },
+    "tutorial": {
+      "total": 5,
+      "segmented": 5,
+      "inContext": 0,
+      "withReference": 5,
+      "sameAsMainWork": 0
+    },
+    "brief_email": {
+      "total": 6,
+      "segmented": 6,
+      "inContext": 0
+    },
+    "one_off": {
+      "total": 10,
+      "segmented": 10,
+      "inContext": 0
+    },
+    "resume": {
+      "total": 21,
+      "segmented": 21,
+      "inContext": 21,
+      "withReference": 21,
+      "sameAsMainWork": 21
+    },
+    "noise": {
+      "total": 2,
+      "segmented": 0,
+      "inContext": 0
+    }
+  },
+  "retries": 3,
+  "paired": 29,
+  "bothSegmented": 29,
+  "pairedDifferentSegments": 0,
+  "events": {
+    "start": 1,
+    "receipt": 129,
+    "duplicateDeliveries": 3,
+    "flush": 99,
+    "flush_timer": 69,
+    "item": 114,
+    "withKeywords": 51,
+    "combinedItems": 45,
+    "embed": 23,
+    "batch": 99,
+    "flush_hourly": 4,
+    "job_started": 5,
+    "review": 3,
+    "job_finished": 4,
+    "resources": 3,
+    "flush_idle": 26,
+    "request": 20,
+    "Correction": 5,
+    "reasoning": 19,
+    "truncated": 0,
+    "completion": 19,
+    "validated": 17,
+    "membership": 12,
+    "SingleCorrection": 4,
+    "Choice": 11,
+    "goal": 8,
+    "model_error": 2,
+    "review_error": 2,
+    "interrupted": 1
+  },
+  "tokens": {
+    "prompt_tokens": 29785,
+    "completion_tokens": 15341,
+    "total_tokens": 45126
+  },
+  "secondsByStage": {
+    "embed": 0.19052966399249271,
+    "batch": 2.405848103004246,
+    "review": 639.2127914580014,
+    "validated": 969.2341550359997,
+    "model_error": 159.1454489639982
+  },
+  "reviewOutcomes": {
+    "correctionFailures": 0,
+    "corrected": 0,
+    "assigned": 0,
+    "created": 1,
+    "unassigned": 4,
+    "failed": 1
+  }
+}

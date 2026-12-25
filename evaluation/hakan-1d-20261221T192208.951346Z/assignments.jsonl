@@ -1,0 +1,390 @@
+{"key": "0", "ref": ["desktop_activities", 1], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "1", "ref": ["browser_captures", "8dbd8de6-788a-460b-9f07-39be198595aa"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "2", "ref": ["desktop_activities", 2], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "3", "ref": ["desktop_activities", 3], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "4", "ref": ["desktop_activities", 4], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "5", "ref": ["browser_captures", "2a091e6c-670f-4e56-98d9-f853356ef7d3"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "6", "ref": ["desktop_activities", 5], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "7", "ref": ["browser_captures", "1a5e5470-d629-4f2e-bb69-f3fe2ab127a1"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "8", "ref": ["browser_captures", "1a5e5470-d629-4f2e-bb69-f3fe2ab127a1"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "9", "ref": ["desktop_activities", 6], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "10", "ref": ["desktop_activities", 7], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "11", "ref": ["desktop_activities", 8], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "12", "ref": ["desktop_activities", 9], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "13", "ref": ["browser_captures", "895e1f61-e77a-4f82-995a-c99169bed4d4"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "14", "ref": ["desktop_activities", 10], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "15", "ref": ["desktop_activities", 11], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "16", "ref": ["desktop_activities", 12], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "17", "ref": ["browser_captures", "43d6fbc1-18fe-4ec0-bb86-0a88fa76c6ec"], "before": 4, "segment": 4, "goal": null, "reason": "Awaiting scheduled context review"}
+{"key": "18", "ref": ["desktop_activities", 13], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "19", "ref": ["desktop_activities", 14], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "20", "ref": ["desktop_activities", 15], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "21", "ref": ["desktop_activities", 16], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "22", "ref": ["desktop_activities", 17], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "23", "ref": ["browser_captures", "6a1ff0bd-48c4-4397-bc69-4f4e708a74a5"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "24", "ref": ["desktop_activities", 18], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "25", "ref": ["desktop_activities", 19], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "26", "ref": ["desktop_activities", 20], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "27", "ref": ["desktop_activities", 21], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "28", "ref": ["desktop_activities", 22], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "29", "ref": ["desktop_activities", 23], "before": 7, "segment": 7, "goal": 1, "reason": "Activity is part of the core project development."}
+{"key": "30", "ref": ["desktop_activities", 24], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "31", "ref": ["desktop_activities", 25], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "32", "ref": ["browser_captures", "9e078dbe-602d-4794-8d7e-c97acdf46b25"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "33", "ref": ["desktop_activities", 26], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "34", "ref": ["browser_captures", "aa4a3c38-fcfa-44c8-834d-8806bcce329b"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "35", "ref": ["browser_captures", "aa4a3c38-fcfa-44c8-834d-8806bcce329b"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "36", "ref": ["desktop_activities", 27], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "37", "ref": ["browser_captures", "f5575fdc-d9b9-43a3-90f3-27c37dcc8630"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "38", "ref": ["desktop_activities", 28], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "39", "ref": ["desktop_activities", 29], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "40", "ref": ["browser_captures", "6e3c9dbb-08a5-4566-abb5-be918a97edce"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "41", "ref": ["desktop_activities", 30], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "42", "ref": ["desktop_activities", 31], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "43", "ref": ["desktop_activities", 32], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "45", "ref": ["desktop_activities", 33], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "46", "ref": ["browser_captures", "10c75126-f180-4255-90c8-ba26a21b206c"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "44", "ref": ["browser_captures", "16c4bd0a-f7ec-4c28-a965-7e9e9ff9f114"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "47", "ref": ["desktop_activities", 34], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "48", "ref": ["desktop_activities", 35], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "49", "ref": ["desktop_activities", 36], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "50", "ref": ["desktop_activities", 37], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "51", "ref": ["browser_captures", "31ebf009-bb18-4bce-8913-5dc55565df5c"], "before": 4, "segment": 4, "goal": null, "reason": "Awaiting scheduled context review"}
+{"key": "52", "ref": ["desktop_activities", 38], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "53", "ref": ["desktop_activities", 39], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "55", "ref": ["desktop_activities", 40], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "54", "ref": ["browser_captures", "43672a71-8297-4c7f-a6b9-4b6721643df4"], "before": 4, "segment": 4, "goal": null, "reason": "Awaiting scheduled context review"}
+{"key": "56", "ref": ["desktop_activities", 41], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "57", "ref": ["desktop_activities", 42], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "58", "ref": ["desktop_activities", 43], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "59", "ref": ["browser_captures", "bd0a0204-3406-4bcf-8aab-ed1e07b16151"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "60", "ref": ["desktop_activities", 44], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "61", "ref": ["desktop_activities", 45], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "62", "ref": ["browser_captures", "bd3a2261-32f3-4751-a4be-b3895cb8aae6"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "63", "ref": ["desktop_activities", 46], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "64", "ref": ["desktop_activities", 47], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "65", "ref": ["desktop_activities", 48], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "66", "ref": ["desktop_activities", 49], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "67", "ref": ["desktop_activities", 50], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "68", "ref": ["desktop_activities", 51], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "69", "ref": ["desktop_activities", 52], "before": 10, "segment": 10, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "70", "ref": ["desktop_activities", 53], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "71", "ref": ["browser_captures", "bab026a3-5737-47c9-98c1-0cfc0a15ddbd"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "72", "ref": ["desktop_activities", 54], "before": 11, "segment": 11, "goal": 1, "reason": "Lab rubric for core project development"}
+{"key": "73", "ref": ["desktop_activities", 55], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "74", "ref": ["desktop_activities", 56], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "75", "ref": ["browser_captures", "eb1fb479-fdc7-41f1-9f28-9fd7adff318a"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "76", "ref": ["desktop_activities", 57], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "77", "ref": ["browser_captures", "04c12655-5410-4050-836b-951ef2d22a8f"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "78", "ref": ["desktop_activities", 58], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "79", "ref": ["desktop_activities", 59], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "80", "ref": ["desktop_activities", 60], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "81", "ref": ["desktop_activities", 61], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "82", "ref": ["browser_captures", "571dd7ab-cb06-4c8c-a170-d937e7315abf"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "83", "ref": ["desktop_activities", 62], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "84", "ref": ["desktop_activities", 63], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "85", "ref": ["browser_captures", "c97b2478-1408-4828-bf49-541780273aa2"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "86", "ref": ["desktop_activities", 64], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "87", "ref": ["browser_captures", "6320ce68-2496-4076-84c8-9683708118a3"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "88", "ref": ["desktop_activities", 65], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "89", "ref": ["desktop_activities", 66], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "90", "ref": ["desktop_activities", 67], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "91", "ref": ["desktop_activities", 68], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "92", "ref": ["desktop_activities", 69], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "93", "ref": ["browser_captures", "d2c410fd-0fa2-4803-8284-62a3344c4565"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "94", "ref": ["desktop_activities", 70], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "95", "ref": ["browser_captures", "496dac4d-665f-4dc5-b544-ea0d3364c8ca"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "96", "ref": ["desktop_activities", 71], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "97", "ref": ["desktop_activities", 72], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "98", "ref": ["desktop_activities", 73], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "99", "ref": ["desktop_activities", 74], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "100", "ref": ["desktop_activities", 75], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "101", "ref": ["browser_captures", "62c6dbd6-852f-4fe9-8996-21d744644b8b"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "103", "ref": ["desktop_activities", 76], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "102", "ref": ["browser_captures", "62c6dbd6-852f-4fe9-8996-21d744644b8b"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "104", "ref": ["desktop_activities", 77], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "105", "ref": ["desktop_activities", 78], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "106", "ref": ["browser_captures", "ae070ca8-eaac-446d-9914-cf7e818453f3"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "107", "ref": ["desktop_activities", 79], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "108", "ref": ["desktop_activities", 80], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "109", "ref": ["browser_captures", "cb52a144-843a-4b13-944b-f205b43471f1"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "110", "ref": ["desktop_activities", 81], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "111", "ref": ["desktop_activities", 82], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "112", "ref": ["desktop_activities", 83], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "113", "ref": ["desktop_activities", 84], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "114", "ref": ["desktop_activities", 85], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "115", "ref": ["desktop_activities", 86], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "116", "ref": ["desktop_activities", 87], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "117", "ref": ["desktop_activities", 88], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "118", "ref": ["desktop_activities", 89], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "119", "ref": ["desktop_activities", 90], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "120", "ref": ["desktop_activities", 91], "before": 9, "segment": 9, "goal": null, "reason": "Unrelated single task"}
+{"key": "121", "ref": ["browser_captures", "437b891c-c89a-4872-9c6f-f95dcb5eaeb3"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "122", "ref": ["desktop_activities", 92], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "123", "ref": ["desktop_activities", 93], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "124", "ref": ["desktop_activities", 94], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "125", "ref": ["browser_captures", "09f1a5a8-74d4-43f4-a99b-361fcd62effc"], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "126", "ref": ["desktop_activities", 95], "before": 2, "segment": 2, "goal": 1, "reason": "Investigating search latency and profiling cold starts related to core project components."}
+{"key": "127", "ref": ["desktop_activities", 96], "before": null, "segment": null, "goal": null, "reason": "noise: idle"}
+{"key": "128", "ref": ["desktop_activities", 97], "before": 1, "segment": 1, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "129", "ref": ["desktop_activities", 98], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "130", "ref": ["desktop_activities", 99], "before": null, "segment": null, "goal": null, "reason": "noise: idle"}
+{"key": "131", "ref": ["desktop_activities", 100], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "132", "ref": ["desktop_activities", 101], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "133", "ref": ["desktop_activities", 102], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "134", "ref": ["browser_captures", "01f87931-e39c-470b-bb2b-93168e44d06f"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "135", "ref": ["desktop_activities", 103], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "136", "ref": ["desktop_activities", 104], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "137", "ref": ["desktop_activities", 105], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "139", "ref": ["desktop_activities", 106], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "140", "ref": ["browser_captures", "34b52366-6824-44da-a3d5-b36a052e66ec"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "138", "ref": ["browser_captures", "51c0699f-ba57-449b-873f-2d22bf0ca749"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "141", "ref": ["desktop_activities", 107], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "142", "ref": ["desktop_activities", 108], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "143", "ref": ["desktop_activities", 109], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "144", "ref": ["browser_captures", "ff0769ca-86c9-46d2-9142-6c6480bf62ea"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "145", "ref": ["desktop_activities", 110], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "146", "ref": ["desktop_activities", 111], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "147", "ref": ["desktop_activities", 112], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "148", "ref": ["desktop_activities", 113], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "149", "ref": ["desktop_activities", 114], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "150", "ref": ["desktop_activities", 115], "before": 19, "segment": 19, "goal": 1, "reason": "Activity is related to developing core components and scripts."}
+{"key": "151", "ref": ["desktop_activities", 116], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "152", "ref": ["browser_captures", "99e2315d-701d-40d3-99fb-7a2ab5780f83"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "153", "ref": ["desktop_activities", 117], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "154", "ref": ["browser_captures", "23d310a7-f09d-4552-abf4-88e6bf5b3d18"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "155", "ref": ["desktop_activities", 118], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "156", "ref": ["desktop_activities", 119], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "157", "ref": ["desktop_activities", 120], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "158", "ref": ["desktop_activities", 121], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "159", "ref": ["desktop_activities", 122], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "160", "ref": ["desktop_activities", 123], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "161", "ref": ["desktop_activities", 124], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "162", "ref": ["browser_captures", "8fa9df8d-19d5-4233-b699-50051758efda"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "163", "ref": ["desktop_activities", 125], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "164", "ref": ["desktop_activities", 126], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "165", "ref": ["desktop_activities", 127], "before": 21, "segment": 21, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "166", "ref": ["desktop_activities", 128], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "167", "ref": ["desktop_activities", 129], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "168", "ref": ["desktop_activities", 130], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "169", "ref": ["desktop_activities", 131], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "170", "ref": ["desktop_activities", 132], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "171", "ref": ["desktop_activities", 133], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "172", "ref": ["desktop_activities", 134], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "173", "ref": ["desktop_activities", 135], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "174", "ref": ["desktop_activities", 136], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "175", "ref": ["desktop_activities", 137], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "176", "ref": ["browser_captures", "0fa79064-9eb6-412c-9adb-399c8f72b8e4"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "177", "ref": ["desktop_activities", 138], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "179", "ref": ["desktop_activities", 139], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "178", "ref": ["browser_captures", "bad8f94a-40fa-4635-94fa-ee24ed15b33e"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "180", "ref": ["desktop_activities", 140], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "181", "ref": ["desktop_activities", 141], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "182", "ref": ["desktop_activities", 142], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "183", "ref": ["desktop_activities", 143], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "184", "ref": ["desktop_activities", 144], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "185", "ref": ["desktop_activities", 145], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "186", "ref": ["desktop_activities", 146], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "187", "ref": ["browser_captures", "8dda8975-e2d5-48f4-807a-92e0ff854f21"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "188", "ref": ["desktop_activities", 147], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "189", "ref": ["desktop_activities", 148], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "190", "ref": ["desktop_activities", 149], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "191", "ref": ["desktop_activities", 150], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "192", "ref": ["browser_captures", "de0a7915-0a5f-4d80-93d9-c1161700c3bb"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "193", "ref": ["desktop_activities", 151], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "194", "ref": ["desktop_activities", 152], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "195", "ref": ["desktop_activities", 153], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "196", "ref": ["desktop_activities", 154], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "197", "ref": ["desktop_activities", 155], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "198", "ref": ["desktop_activities", 156], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "199", "ref": ["desktop_activities", 157], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "200", "ref": ["desktop_activities", 158], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "201", "ref": ["desktop_activities", 159], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "202", "ref": ["desktop_activities", 160], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "203", "ref": ["desktop_activities", 161], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "204", "ref": ["desktop_activities", 162], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "205", "ref": ["desktop_activities", 163], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "206", "ref": ["desktop_activities", 164], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "207", "ref": ["desktop_activities", 165], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "208", "ref": ["browser_captures", "2db30dc2-1431-42a0-9445-2635dd49e08b"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "209", "ref": ["desktop_activities", 166], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "210", "ref": ["desktop_activities", 167], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "211", "ref": ["desktop_activities", 168], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "212", "ref": ["desktop_activities", 169], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "213", "ref": ["desktop_activities", 170], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "214", "ref": ["desktop_activities", 171], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "215", "ref": ["desktop_activities", 172], "before": 21, "segment": 21, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "216", "ref": ["browser_captures", "f5da1e33-2f30-48b8-b917-c225862772ab"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "217", "ref": ["desktop_activities", 173], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "218", "ref": ["desktop_activities", 174], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "219", "ref": ["desktop_activities", 175], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "220", "ref": ["desktop_activities", 176], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "221", "ref": ["browser_captures", "1655dbb1-e84f-4bf2-a03e-380c5128b659"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "222", "ref": ["desktop_activities", 177], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "223", "ref": ["desktop_activities", 178], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "224", "ref": ["desktop_activities", 179], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "225", "ref": ["browser_captures", "8cd8d912-cd95-48d4-a677-a39673a6701c"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "226", "ref": ["desktop_activities", 180], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "227", "ref": ["desktop_activities", 181], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "228", "ref": ["desktop_activities", 182], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "229", "ref": ["desktop_activities", 183], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "230", "ref": ["desktop_activities", 184], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "231", "ref": ["browser_captures", "2055446c-f380-436b-9eaa-bc744b72ed2f"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "232", "ref": ["desktop_activities", 185], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "233", "ref": ["browser_captures", "2137de53-1d78-4f52-bf19-95ec1ee92f6e"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "234", "ref": ["desktop_activities", 186], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "235", "ref": ["desktop_activities", 187], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "236", "ref": ["desktop_activities", 188], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "237", "ref": ["desktop_activities", 189], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "238", "ref": ["desktop_activities", 190], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "239", "ref": ["desktop_activities", 191], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "240", "ref": ["browser_captures", "a705d0a8-c4e8-43f6-88cc-0c46b8d45543"], "before": 16, "segment": 16, "goal": null, "reason": "Single personal errand"}
+{"key": "241", "ref": ["desktop_activities", 192], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "242", "ref": ["desktop_activities", 193], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "243", "ref": ["browser_captures", "0158fa67-24b7-44c3-b4ba-c0400641635f"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "244", "ref": ["desktop_activities", 194], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "245", "ref": ["desktop_activities", 195], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "246", "ref": ["browser_captures", "261b07c4-bc74-474c-90bf-189a85a80902"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "247", "ref": ["desktop_activities", 196], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "248", "ref": ["desktop_activities", 197], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "249", "ref": ["desktop_activities", 198], "before": 22, "segment": 22, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "250", "ref": ["desktop_activities", 199], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "251", "ref": ["desktop_activities", 200], "before": 13, "segment": 13, "goal": 1, "reason": "Working on core project files and documents."}
+{"key": "252", "ref": ["desktop_activities", 201], "before": 23, "segment": 23, "goal": null, "reason": "Single personal browsing/information gathering"}
+{"key": "253", "ref": ["browser_captures", "0086f3cd-b6e4-4432-9721-797074999fcd"], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "254", "ref": ["desktop_activities", 202], "before": 14, "segment": 14, "goal": 1, "reason": "Developing core components and related scripts for a project."}
+{"key": "255", "ref": ["desktop_activities", 203], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "256", "ref": ["desktop_activities", 204], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "257", "ref": ["desktop_activities", 205], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "258", "ref": ["desktop_activities", 206], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "259", "ref": ["desktop_activities", 207], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "260", "ref": ["browser_captures", "0fc1cebd-b83e-4e79-b8b2-68bc2c3a1547"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "261", "ref": ["desktop_activities", 208], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "262", "ref": ["desktop_activities", 209], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "263", "ref": ["desktop_activities", 210], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "264", "ref": ["desktop_activities", 211], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "265", "ref": ["desktop_activities", 212], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "266", "ref": ["desktop_activities", 213], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "267", "ref": ["browser_captures", "6f8cb010-c73b-4723-b035-9a7e97a85c28"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "268", "ref": ["desktop_activities", 214], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "269", "ref": ["browser_captures", "985792ab-281f-42fc-a38b-389a2abbd2bb"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "270", "ref": ["desktop_activities", 215], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "271", "ref": ["desktop_activities", 216], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "272", "ref": ["desktop_activities", 217], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "273", "ref": ["desktop_activities", 218], "before": null, "segment": null, "goal": null, "reason": "noise: idle"}
+{"key": "274", "ref": ["desktop_activities", 219], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "275", "ref": ["desktop_activities", 220], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "276", "ref": ["desktop_activities", 221], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "277", "ref": ["browser_captures", "fdc68f11-14c0-4d96-b1fe-f2c3485e3a58"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "278", "ref": ["desktop_activities", 222], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "279", "ref": ["desktop_activities", 223], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "280", "ref": ["desktop_activities", 224], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "281", "ref": ["browser_captures", "74850ee1-ef82-4d0a-a5c5-dac9ff802f8a"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "282", "ref": ["desktop_activities", 225], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "283", "ref": ["desktop_activities", 226], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "284", "ref": ["browser_captures", "6cbc05f4-7d61-4c6d-bb84-4ae7d953876c"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "285", "ref": ["desktop_activities", 227], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "286", "ref": ["desktop_activities", 228], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "287", "ref": ["browser_captures", "4e47c86e-46c0-4b31-922d-23188874b738"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "288", "ref": ["desktop_activities", 229], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "289", "ref": ["desktop_activities", 230], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "290", "ref": ["desktop_activities", 231], "before": 33, "segment": 33, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "291", "ref": ["desktop_activities", 232], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "292", "ref": ["desktop_activities", 233], "before": 29, "segment": 35, "goal": 1, "reason": "Related to core project development"}
+{"key": "293", "ref": ["desktop_activities", 234], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "294", "ref": ["desktop_activities", 235], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "295", "ref": ["desktop_activities", 236], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "296", "ref": ["desktop_activities", 237], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "297", "ref": ["desktop_activities", 238], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "298", "ref": ["desktop_activities", 239], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "299", "ref": ["browser_captures", "d4b3175c-055c-46da-9f2d-af0dbb6dd15f"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "300", "ref": ["desktop_activities", 240], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "301", "ref": ["desktop_activities", 241], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "302", "ref": ["desktop_activities", 242], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "303", "ref": ["desktop_activities", 243], "before": 29, "segment": 35, "goal": 1, "reason": "Related to core project development"}
+{"key": "304", "ref": ["browser_captures", "4e5e8f01-8a0d-4ddc-83ef-8d732e0e44ee"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "305", "ref": ["desktop_activities", 244], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "306", "ref": ["desktop_activities", 245], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "307", "ref": ["desktop_activities", 246], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "308", "ref": ["desktop_activities", 247], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "309", "ref": ["browser_captures", "02a942a1-0b52-4a4a-8456-7608ba6d1087"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "310", "ref": ["desktop_activities", 248], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "311", "ref": ["desktop_activities", 249], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "312", "ref": ["desktop_activities", 250], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "313", "ref": ["desktop_activities", 251], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "314", "ref": ["desktop_activities", 252], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "315", "ref": ["browser_captures", "f677f43f-ed89-459c-abd4-0a3fc5d7c09c"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "316", "ref": ["desktop_activities", 253], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "317", "ref": ["desktop_activities", 254], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "318", "ref": ["desktop_activities", 255], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "319", "ref": ["desktop_activities", 256], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "320", "ref": ["browser_captures", "4b3e68d5-7489-4242-ad73-73e95f212137"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "321", "ref": ["desktop_activities", 257], "before": 29, "segment": 35, "goal": 1, "reason": "Related to core project development"}
+{"key": "322", "ref": ["browser_captures", "28092c51-f654-4564-b371-7ab20216aa2b"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "323", "ref": ["desktop_activities", 258], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "324", "ref": ["desktop_activities", 259], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "325", "ref": ["browser_captures", "57aee763-2bbf-4288-a9e3-f7c9f0cdc170"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "326", "ref": ["desktop_activities", 260], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "327", "ref": ["desktop_activities", 261], "before": 29, "segment": 35, "goal": 1, "reason": "Related to core project development"}
+{"key": "328", "ref": ["browser_captures", "aa0a570f-2c33-4a5e-834e-eb7d4ab1637c"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "329", "ref": ["desktop_activities", 262], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "330", "ref": ["browser_captures", "449df874-e568-42d1-8102-b7691b646e8e"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "331", "ref": ["desktop_activities", 263], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "332", "ref": ["desktop_activities", 264], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "333", "ref": ["desktop_activities", 265], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "334", "ref": ["desktop_activities", 266], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "335", "ref": ["desktop_activities", 267], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "336", "ref": ["desktop_activities", 268], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "337", "ref": ["browser_captures", "9cdceb70-a528-4c24-8007-175f8327e4ce"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "338", "ref": ["desktop_activities", 269], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "339", "ref": ["desktop_activities", 270], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "340", "ref": ["desktop_activities", 271], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "341", "ref": ["desktop_activities", 272], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "342", "ref": ["desktop_activities", 273], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "343", "ref": ["browser_captures", "d759d9e5-9c13-4fd1-91ba-54b141a5dcde"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "344", "ref": ["desktop_activities", 274], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "345", "ref": ["desktop_activities", 275], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "346", "ref": ["desktop_activities", 276], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "347", "ref": ["desktop_activities", 277], "before": 33, "segment": 33, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "348", "ref": ["browser_captures", "e28eafc3-cbee-4b4d-b586-c55c02b1f1f5"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "349", "ref": ["desktop_activities", 278], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "350", "ref": ["desktop_activities", 279], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "351", "ref": ["desktop_activities", 280], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "352", "ref": ["desktop_activities", 281], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "353", "ref": ["desktop_activities", 282], "before": 33, "segment": 33, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "354", "ref": ["browser_captures", "f8aa3558-427a-4311-94de-e7240c18e1d9"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "355", "ref": ["desktop_activities", 283], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "356", "ref": ["desktop_activities", 284], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "357", "ref": ["desktop_activities", 285], "before": null, "segment": null, "goal": null, "reason": "noise: Core's own window"}
+{"key": "358", "ref": ["desktop_activities", 286], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "359", "ref": ["browser_captures", "7730cb4b-73ea-4150-ae59-cd4cfbea282e"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "360", "ref": ["desktop_activities", 287], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "361", "ref": ["browser_captures", "41c76d53-f11c-4461-99d1-7112057ec066"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "362", "ref": ["browser_captures", "41c76d53-f11c-4461-99d1-7112057ec066"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "363", "ref": ["desktop_activities", 288], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "364", "ref": ["desktop_activities", 289], "before": 29, "segment": 29, "goal": null, "reason": "Short-term, unrelated tasks"}
+{"key": "365", "ref": ["browser_captures", "c0bbec9d-dbf1-480e-b963-5c266ad5b668"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "366", "ref": ["desktop_activities", 290], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "367", "ref": ["browser_captures", "69ed663f-7d64-420d-b0a1-82f61704099d"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "368", "ref": ["desktop_activities", 291], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "369", "ref": ["desktop_activities", 292], "before": null, "segment": null, "goal": null, "reason": "noise: idle"}
+{"key": "370", "ref": ["desktop_activities", 293], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "371", "ref": ["desktop_activities", 294], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "372", "ref": ["browser_captures", "2c7310af-32eb-43ca-a010-b6e3e3cffcaf"], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "373", "ref": ["desktop_activities", 295], "before": null, "segment": null, "goal": null, "reason": "noise: shorter than 5 s"}
+{"key": "374", "ref": ["desktop_activities", 296], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "375", "ref": ["desktop_activities", 297], "before": null, "segment": null, "goal": null, "reason": "noise: title says nothing about the work"}
+{"key": "376", "ref": ["desktop_activities", 298], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "377", "ref": ["desktop_activities", 299], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "378", "ref": ["desktop_activities", 300], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "379", "ref": ["browser_captures", "d6abc845-660d-4c13-b68e-aa0c3b052c57"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "380", "ref": ["desktop_activities", 301], "before": 27, "segment": 34, "goal": null, "reason": "Mixed unrelated tasks"}
+{"key": "381", "ref": ["desktop_activities", 302], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "382", "ref": ["desktop_activities", 303], "before": 33, "segment": 33, "goal": 1, "reason": "Activity is related to core project development."}
+{"key": "383", "ref": ["browser_captures", "ae428291-01e3-461c-a3b1-c800de6b71dc"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "384", "ref": ["desktop_activities", 304], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "385", "ref": ["desktop_activities", 305], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}
+{"key": "386", "ref": ["browser_captures", "96035e3f-cd10-4d82-aef8-6411d74311e6"], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "387", "ref": ["desktop_activities", 306], "before": 27, "segment": 27, "goal": null, "reason": "Separated interruption, awaiting goal review"}
+{"key": "388", "ref": ["desktop_activities", 307], "before": 29, "segment": 35, "goal": 1, "reason": "Related to core project development"}
+{"key": "389", "ref": ["desktop_activities", 308], "before": 24, "segment": 24, "goal": null, "reason": "Single file viewing/processing"}

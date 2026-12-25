@@ -1,0 +1,22 @@
+{
+  "seed": 526,
+  "days": 30,
+  "counts": {
+    "desktop": 9228,
+    "browser": 2396
+  },
+  "goals": [
+    "Budget",
+    "Core",
+    "Erasmus",
+    "Family history",
+    "Internship",
+    "ML course",
+    "Novel",
+    "Robot"
+  ],
+  "hashes": {
+    "events.jsonl": "a79e5148bde25d336704cd8c6977fbd3fd60b95d21a35f1d7f5b6e36c2696cdc",
+    "truth.jsonl": "1b7e7c5f133e21e1ee12c28e2706d44aa111a88e56f3d8b81119fa46e25f3e76"
+  }
+}

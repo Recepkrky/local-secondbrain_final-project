@@ -1,0 +1,349 @@
+{
+  "segments": {
+    "hakan": {
+      "actions": 273,
+      "assigned": 264,
+      "truePairs": 2324,
+      "incorrectMergePairs": 1709,
+      "incorrectSplitPairs": 2944,
+      "precision": 0.5762459707413836,
+      "recall": 0.4411541381928626,
+      "f1": 0.49973121169766693,
+      "assignedPurity": 0.6363636363636364,
+      "fragments": {
+        "0/0": 2,
+        "17": 1,
+        "21": 1,
+        "27": 1,
+        "30": 1,
+        "39": 1,
+        "44": 1,
+        "0/7": 2,
+        "51": 1,
+        "54": 1,
+        "56": 1,
+        "65": 1,
+        "70": 1,
+        "95": 1,
+        "101": 1,
+        "117": 1,
+        "118": 1,
+        "120": 1,
+        "1/1": 3,
+        "137": 1,
+        "138": 1,
+        "144": 1,
+        "152": 1,
+        "157": 1,
+        "166": 1,
+        "167": 1,
+        "1/8": 2,
+        "173": 1,
+        "178": 1,
+        "187": 1,
+        "214": 1,
+        "220": 1,
+        "240": 1,
+        "252": 1,
+        "2/2": 3,
+        "256": 1,
+        "258": 1,
+        "269": 1,
+        "277": 1,
+        "287": 1,
+        "292": 1,
+        "294": 1,
+        "2/9": 2,
+        "303": 1,
+        "315": 1,
+        "319": 1,
+        "327": 1,
+        "337": 1,
+        "364": 1,
+        "372": 1,
+        "388": 1
+      }
+    },
+    "recep": {
+      "actions": 273,
+      "assigned": 264,
+      "truePairs": 2374,
+      "incorrectMergePairs": 1850,
+      "incorrectSplitPairs": 2894,
+      "precision": 0.5620265151515151,
+      "recall": 0.4506454062262718,
+      "f1": 0.5002107037505268,
+      "assignedPurity": 0.6325757575757576,
+      "fragments": {
+        "0/0": 2,
+        "17": 1,
+        "21": 1,
+        "27": 1,
+        "30": 1,
+        "39": 1,
+        "44": 1,
+        "0/7": 2,
+        "51": 1,
+        "54": 1,
+        "56": 1,
+        "65": 1,
+        "70": 1,
+        "95": 1,
+        "101": 1,
+        "117": 1,
+        "118": 1,
+        "120": 1,
+        "1/1": 3,
+        "137": 1,
+        "138": 1,
+        "144": 1,
+        "152": 1,
+        "157": 1,
+        "166": 1,
+        "167": 1,
+        "1/8": 2,
+        "173": 1,
+        "178": 1,
+        "187": 1,
+        "214": 1,
+        "220": 1,
+        "240": 1,
+        "252": 1,
+        "2/2": 2,
+        "256": 1,
+        "258": 1,
+        "269": 1,
+        "277": 1,
+        "287": 1,
+        "292": 1,
+        "294": 1,
+        "2/9": 2,
+        "303": 1,
+        "315": 1,
+        "319": 1,
+        "327": 1,
+        "337": 1,
+        "364": 1,
+        "372": 1,
+        "388": 1
+      }
+    }
+  },
+  "contexts": {
+    "hakan": {
+      "actions": 273,
+      "assigned": 157,
+      "truePairs": 6448,
+      "incorrectMergePairs": 5798,
+      "incorrectSplitPairs": 2065,
+      "precision": 0.5265392781316348,
+      "recall": 0.7574298132268296,
+      "f1": 0.6212245291198998,
+      "assignedPurity": 0.7070063694267515,
+      "fragments": {
+        "Core": 1,
+        "ML course": 1,
+        "Novel": 1,
+        "Erasmus": 0,
+        "Internship": 1
+      }
+    },
+    "recep": {
+      "actions": 273,
+      "assigned": 222,
+      "truePairs": 4838,
+      "incorrectMergePairs": 13148,
+      "incorrectSplitPairs": 3675,
+      "precision": 0.26898698988101855,
+      "recall": 0.5683072947257136,
+      "f1": 0.36514585456054943,
+      "assignedPurity": 0.36936936936936937,
+      "fragments": {
+        "Core": 1,
+        "ML course": 2,
+        "Novel": 1,
+        "Erasmus": 1,
+        "Internship": 1
+      }
+    }
+  },
+  "scenarios": {
+    "hakan": {
+      "work": {
+        "total": 95,
+        "segmented": 89,
+        "inContext": 61
+      },
+      "reading": {
+        "total": 42,
+        "segmented": 42,
+        "inContext": 26
+      },
+      "ambiguous": {
+        "total": 14,
+        "segmented": 9,
+        "inContext": 9
+      },
+      "tutorial": {
+        "total": 18,
+        "segmented": 18,
+        "inContext": 13,
+        "withReference": 18,
+        "sameAsMainWork": 0
+      },
+      "brief_email": {
+        "total": 18,
+        "segmented": 18,
+        "inContext": 3
+      },
+      "one_off": {
+        "total": 27,
+        "segmented": 27,
+        "inContext": 4
+      },
+      "resume": {
+        "total": 73,
+        "segmented": 70,
+        "inContext": 50,
+        "withReference": 73,
+        "sameAsMainWork": 54
+      },
+      "noise": {
+        "total": 21,
+        "segmented": 6,
+        "inContext": 4
+      }
+    },
+    "recep": {
+      "work": {
+        "total": 95,
+        "segmented": 89,
+        "inContext": 89
+      },
+      "reading": {
+        "total": 42,
+        "segmented": 42,
+        "inContext": 19
+      },
+      "ambiguous": {
+        "total": 14,
+        "segmented": 9,
+        "inContext": 0
+      },
+      "tutorial": {
+        "total": 18,
+        "segmented": 18,
+        "inContext": 5,
+        "withReference": 18,
+        "sameAsMainWork": 0
+      },
+      "brief_email": {
+        "total": 18,
+        "segmented": 18,
+        "inContext": 12
+      },
+      "one_off": {
+        "total": 27,
+        "segmented": 27,
+        "inContext": 27
+      },
+      "resume": {
+        "total": 73,
+        "segmented": 70,
+        "inContext": 70,
+        "withReference": 73,
+        "sameAsMainWork": 54
+      },
+      "noise": {
+        "total": 21,
+        "segmented": 6,
+        "inContext": 6
+      }
+    }
+  },
+  "wallSeconds": {
+    "hakan": 89.03660400399895,
+    "recep": 54.03633819599963
+  },
+  "cpuSeconds": {
+    "hakan": 143.558138417,
+    "recep": 116.960481281
+  },
+  "peakRssMiB": {
+    "hakan": 3288.71875,
+    "recep": 3289.92578125
+  },
+  "tokens": {
+    "hakan": {
+      "prompt_tokens": 20329,
+      "completion_tokens": 1125,
+      "total_tokens": 21454
+    },
+    "recep": {
+      "prompt_tokens": 2889,
+      "completion_tokens": 438,
+      "total_tokens": 3327
+    }
+  },
+  "pairedDifferentSegments": {
+    "hakan": 15,
+    "recep": 8
+  },
+  "remainingReviewCandidates": {
+    "hakan": 2,
+    "recep": 0
+  },
+  "events": {
+    "hakan": {
+      "start": 1,
+      "receipt": 390,
+      "duplicateDeliveries": 4,
+      "flush": 447,
+      "flush_timer": 214,
+      "item": 364,
+      "withKeywords": 139,
+      "combinedItems": 73,
+      "embed": 62,
+      "batch": 447,
+      "flush_hourly": 23,
+      "job_started": 34,
+      "review": 23,
+      "job_finished": 34,
+      "resources": 23,
+      "flush_idle": 210,
+      "request": 62,
+      "Correction": 43,
+      "completion": 62,
+      "truncated": 0,
+      "validated": 61,
+      "review_error": 32,
+      "membership": 17,
+      "Choice": 19,
+      "goal": 18,
+      "model_error": 1
+    },
+    "recep": {
+      "start": 1,
+      "receipt": 390,
+      "duplicateDeliveries": 4,
+      "flush": 447,
+      "flush_timer": 214,
+      "item": 364,
+      "withKeywords": 139,
+      "combinedItems": 73,
+      "embed": 62,
+      "batch": 447,
+      "flush_hourly": 23,
+      "job_started": 34,
+      "review": 23,
+      "job_finished": 34,
+      "resources": 23,
+      "flush_idle": 210,
+      "request": 9,
+      "Choice": 9,
+      "completion": 9,
+      "truncated": 0,
+      "validated": 9
+    }
+  }
+}
