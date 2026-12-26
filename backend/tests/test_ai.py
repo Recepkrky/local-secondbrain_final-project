@@ -32,12 +32,20 @@ class AITests(unittest.TestCase):
                 self.assertEqual(kwargs["n_threads"], 4)
                 self.assertEqual(instance.create_chat_completion.call_args.kwargs["messages"], messages)
 
+    def test_unload_frees_the_model_once(self) -> None:
+        model = MagicMock()
+        with patch.object(llm, "_model", model), patch.object(llm, "_device", "gpu-offload"):
+            llm.unload()
+            llm.unload()
+            self.assertEqual(llm.inference_device(), "unloaded")
+        model.close.assert_called_once_with()
+
     def test_automatic_gpu_offload_and_cpu_only_build(self):
         with patch.dict(os.environ, {"SECOND_BRAIN_GPU_LAYERS": "-1"}), \
                 patch("llama_cpp.llama_supports_gpu_offload", return_value=True) as supports:
             self.assertEqual(llm.gpu_layers(), -1)
             del os.environ["SECOND_BRAIN_GPU_LAYERS"]
-            self.assertEqual(llm.gpu_layers(), 24)
+            self.assertEqual(llm.gpu_layers(), -1)
             os.environ["SECOND_BRAIN_GPU_LAYERS"] = "10"
             self.assertEqual(llm.gpu_layers(), 10)
             supports.return_value = False

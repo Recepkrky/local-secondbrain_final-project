@@ -7,7 +7,7 @@ import numpy as np
 from backend.AI import rag
 from backend.embedding.search import SearchResult
 
-MODEL = Path(__file__).resolve().parents[1] / "models/qwen3.5-9b/Qwen3.5-9B-Q4_K_M.gguf"
+MODEL = Path(__file__).resolve().parents[1] / "models/gemma-4-e2b/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
 
 
 def hit(text: str, path: str = "/notes/offside.txt", page: int | None = None, heading: str | None = "Rules",
@@ -31,6 +31,26 @@ class RagTests(unittest.TestCase):
         item = rag.source(1, hit("word " * 1000))
         self.assertLessEqual(len(item["text"]), rag.MAX_PASSAGE_CHARS + 2)
         self.assertTrue(item["text"].endswith("word …"))
+
+    def test_a_linked_passage_is_the_last_shorter_source_when_there_is_room(self) -> None:
+        prompts: list[str] = []
+        def generate(messages: list[dict[str, str]]) -> str:
+            prompts.append(messages[-1]["content"])
+            return "Vectors are stored in FAISS [6]."
+        full = [hit("word " * 1000) for _ in range(5)]
+        linked = lambda question, hits: hit("vector " * 1000, "/notes/faiss.md")
+        result = rag.answer("Where are vectors stored?", lambda question, k: full, generate, linked=linked)
+        self.assertEqual((len(result["sources"]), result["cited"]), (6, [6]))
+        self.assertEqual(result["sources"][5]["name"], "faiss.md")
+        self.assertLessEqual(len(result["sources"][5]["text"]), rag.MAX_LINKED_CHARS + 2)
+        self.assertIn("[6] faiss.md", prompts[0])
+        # A conversation that needs the room, no neighbour or no results: the search results only.
+        turn = {"question": "Earlier?", "answer": "Yes."}
+        self.assertEqual(len(rag.answer("And?", lambda question, k: full, lambda messages: "It is so [1].",
+                                        history=[turn], linked=linked)["sources"]), 5)
+        self.assertEqual(len(rag.answer("Where?", lambda question, k: full[:2], lambda messages: "Here [1].",
+                                        linked=lambda question, hits: None)["sources"]), 2)
+        self.assertEqual(rag.answer("Where?", lambda question, k: [], generate, linked=linked)["sources"], [])
 
     def test_no_passages_means_no_model_call(self) -> None:
         calls: list[object] = []

@@ -45,7 +45,7 @@ Thumbs.db
 
 .agents
 .gemini
-.gitignore
+.claude/
 .codex
 .aws
 .agent

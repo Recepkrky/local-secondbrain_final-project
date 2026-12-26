@@ -27,7 +27,7 @@ PENDING_WEB_PREFIX = "insights.pending_web:"
 LAST_CONTEXT_KEY = "insights.last_context_id"
 LAST_DAILY_KEY = "insights.last_daily_date"
 
-DEFAULT_MODEL_LABEL = "qwen3.5-9b"
+DEFAULT_MODEL_LABEL = "gemma-4-e2b"
 
 VALID_STATUSES: tuple[str, ...] = ("new", "needs_approval", "seen", "saved", "dismissed")
 VALID_FEEDBACK: tuple[str, ...] = ("useful", "not_useful", "not_now", "mute")

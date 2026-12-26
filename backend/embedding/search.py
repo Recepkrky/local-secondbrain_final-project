@@ -1,13 +1,13 @@
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 import numpy as np
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.database.main import DATABASE_PATH, Chunk, File, session
+from backend.database.main import DATABASE_PATH, Chunk, File, Link, session
 from backend.embedding import fulltext
 from backend.embedding.main import INDEX_DIR, EmbeddingStore, VectorArray
 from backend.fileTrack.pipeline import FileChanged, hash_file, read_document
@@ -106,6 +106,46 @@ class SearchEngine:
                 if len(results) >= k:
                     break
         return results
+
+    def linked(self, query: str, hits: Sequence[SearchResult]) -> SearchResult | None:
+        """The passage closest to the query from a file linked to one of the hits' files (one step
+        in the graph of file links), or None. Files among the hits are not returned again; links
+        the user dismissed, and unconfirmed ones made for older file versions, are not followed."""
+        found: set[int] = {hit.file_id for hit in hits}
+        if not found or not query.strip():
+            return None
+        with self.sessions() as database:
+            neighbours: dict[int, File] = {}
+            for edge in database.scalars(select(Link).where(
+                    or_(Link.source_id.in_(found), Link.target_id.in_(found)), Link.decision != "rejected")):
+                ends: list[File | None] = [database.get(File, edge.source_id), database.get(File, edge.target_id)]
+                if any(file is None or file.index_status != "indexed" for file in ends):
+                    continue
+                if edge.decision == "suggested" and [file.hash for file in ends] != [edge.source_hash, edge.target_hash]:
+                    continue
+                neighbours.update((file.id, file) for file in ends if file.id not in found)
+            if not neighbours:
+                return None
+            vector: VectorArray = self.embeddings.embed_query(query)[0]
+            ranked: list[tuple[float, int]] = []
+            for file in neighbours.values():
+                record: dict[str, Any] = self.embeddings.records.get(str(file.id), {})
+                if record.get("hash") == file.hash:
+                    ranked += [(float(np.dot(vector, self.embeddings.chunk_index.reconstruct(int(identifier)))),
+                                int(identifier)) for identifier in record.get("chunk_ids", [])]
+            documents: dict[int, Document | None] = {}
+            for score, identifier in sorted(ranked, reverse=True):
+                chunk: Chunk | None = database.get(Chunk, identifier)
+                if chunk is None or chunk.file_id not in neighbours:
+                    continue
+                file = neighbours[chunk.file_id]
+                text: str | None = self._read_chunk(file, chunk, documents)
+                if text is None:  # the file changed since it was indexed
+                    del neighbours[file.id]
+                    continue
+                return SearchResult(score, file.id, chunk.id, chunk.chunk_index, file.path, text,
+                                    chunk.page, chunk.heading)
+        return None
 
     def _unchanged(self, file: File, cache: dict[int, bool]) -> bool:
         """The file still matches what was indexed (hashing is fast; parsing and OCR were the slow part)."""

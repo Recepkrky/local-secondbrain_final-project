@@ -414,6 +414,33 @@ class IndexingTests(unittest.TestCase):
         with self.sessions() as db:
             self.assertFalse(chunk_ids & fulltext.indexed_ids(db))
 
+    def test_linked_returns_a_passage_from_a_neighbour_of_the_hits(self) -> None:
+        found = self.pipeline.process(self.document("rag.txt", "Retrieval augmented generation design notes."))["file_id"]
+        near = self.document("faiss.txt", "FAISS stores the vectors of every chunk.")
+        near_id = self.pipeline.process(near)["file_id"]
+        self.pipeline.process(self.document("soup.txt", "Recipes for soup and bread."))
+        engine = SearchEngine(self.store, self.sessions)
+        hits = engine.search("Retrieval augmented generation design", 1)
+        self.assertEqual([hit.file_id for hit in hits], [found])
+        self.assertIsNone(engine.linked("Where are vectors stored?", hits))  # no links yet
+        with self.sessions.begin() as db:
+            # The hit can be on either side of the link.
+            db.add(Link(source_id=near_id, target_id=found, decision="suggested",
+                        source_hash=db.get(File, near_id).hash, target_hash=db.get(File, found).hash))
+        extra = engine.linked("Where are vectors stored?", hits)
+        self.assertEqual((extra.file_id, extra.text), (near_id, near.read_text()))
+        self.assertIsNone(engine.linked("Where are vectors stored?", [*hits, extra]))  # already a result
+        for change in ({"decision": "rejected"}, {"decision": "suggested", "source_hash": "old"}):
+            with self.sessions.begin() as db:
+                for name, value in change.items():
+                    setattr(db.scalar(select(Link)), name, value)
+            self.assertIsNone(engine.linked("Where are vectors stored?", hits))
+        with self.sessions.begin() as db:
+            db.scalar(select(Link)).decision = "accepted"  # the user's link holds for later versions
+        self.assertEqual(engine.linked("Where are vectors stored?", hits).file_id, near_id)
+        near.write_text("Changed on disk.", encoding="utf-8")
+        self.assertIsNone(engine.linked("Where are vectors stored?", hits))
+
     def test_read_chunk_uses_the_stored_text_without_reading_the_file(self) -> None:
         path = self.document("scan.txt", "Scanned book page about photosynthesis.")
         file_id = self.pipeline.process(path)["file_id"]

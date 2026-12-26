@@ -22,7 +22,7 @@ def rename(sessions, params):
 
 
 def message(chat, role, text, **kwargs):
-    # Lightweight estimate for storage. Generation checks the actual Qwen tokenizer.
+    # Lightweight estimate for storage. Generation checks the model's own tokenizer.
     return Message(conversation_id=chat, role=role, content=text,
                    token_count=(len(text.encode()) + 3)//4, **kwargs)
 

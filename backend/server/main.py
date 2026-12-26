@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time as time_mod
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1139,12 +1139,9 @@ class Server:
             return llm.generate_response(prompt, max_tokens=rag.MAX_ANSWER_TOKENS,
                                          temperature=rag.ANSWER_TEMPERATURE, **thinking)
 
-        route = "LIST_FILES" if rag.INVENTORY.fullmatch(query.strip()) else "SEARCH_FILES"
-        if not files_only and route != "LIST_FILES":
-            route = rag.automatic_answer(query, generate, turns)
-            if isinstance(route, dict):
-                return route
-        if route == "LIST_FILES":
+        if not files_only and rag.NO_SEARCH.search(query):
+            return rag.general_answer(query, generate, turns)
+        if rag.INVENTORY.fullmatch(query.strip()):
             listing = self.list_files({"status": "indexed", "limit": 50})
             names = [f"- `{f['name'].replace(chr(96), chr(39))}`" for f in listing["files"]]
             text = f"Indexed files: {listing['total']}"
@@ -1158,8 +1155,12 @@ class Server:
             with self._search_lock:
                 return self.search_engine.search(question, count, "chunks")
 
+        def linked(question: str, hits: Sequence[Any]) -> Any | None:
+            with self._search_lock:
+                return self.search_engine.linked(question, hits)
+
         try:
-            return rag.answer(query, search, generate_from_files, k, True, self._embedder(), turns)
+            return rag.answer(query, search, generate_from_files, k, files_only, self._embedder(), turns, linked)
         except FileNotFoundError as error:  # the GGUF model is not downloaded
             raise RequestError("unavailable", str(error)) from error
 
@@ -2143,6 +2144,9 @@ def main() -> None:
         raise SystemExit(1)
 
     server.serve(sys.stdin)
+    from backend.AI import llm
+
+    llm.unload()
     log("stopped")
 
 

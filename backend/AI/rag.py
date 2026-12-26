@@ -4,8 +4,11 @@ The best-matching passages become numbered sources; the model answers from them 
 cites them as [1], [2]. The answer comes back with the sources, so the interface can show
 and open them. Nothing leaves the computer.
 
-The desktop uses automatic_answer for open chat. Requests about private documents
-and files-only questions use the grounded answer path.
+Two modes: files only (the default) answers from the files or says nothing was found. With
+files_only=False, a question the files do not answer gets a second, general-knowledge answer
+from the same local model, marked with basis "general" so the interface can say it is not
+from the user's files. The files are always searched first: asked to choose, a small model
+answered questions about the files from its own knowledge.
 
 Follow-up questions ("how many goals does he have?") need the conversation: the last few
 question/answer pairs go to the model before the new question, and the previous question
@@ -20,6 +23,10 @@ from typing import Any
 # A passage is at most one chunk (about 500 tokens); five of them, the instructions and a
 # 2048-token answer normally fit the default 8192-token context.
 MAX_PASSAGE_CHARS: int = 1600
+# One more, shorter passage from a file linked to those of the search results. It is left out
+# when a longer conversation needs the room.
+MAX_LINKED_CHARS: int = 600
+MAX_PROMPT_CHARS: int = 5 * (MAX_PASSAGE_CHARS + 2) + MAX_LINKED_CHARS  # + 2: the " …" of a cut passage
 MAX_ANSWER_TOKENS: int = 2048
 
 # The files-only prompt asks for this exact reply when the sources lack the answer.
@@ -62,10 +69,10 @@ THINKING: re.Pattern[str] = re.compile(r"<think>.*?(?:</think>|$)", re.S)
 CITATION: re.Pattern[str] = re.compile(r"\[(\d+)\]")
 
 
-def source(number: int, hit: Any) -> dict[str, Any]:
+def source(number: int, hit: Any, limit: int = MAX_PASSAGE_CHARS) -> dict[str, Any]:
     text: str = " ".join(hit.text.split())
-    if len(text) > MAX_PASSAGE_CHARS:
-        text = text[:MAX_PASSAGE_CHARS].rsplit(" ", 1)[0] + " …"
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + " …"
     return {
         "number": number, "file_id": hit.file_id, "chunk_id": hit.chunk_id, "path": hit.path,
         "name": Path(hit.path).name, "page": hit.page, "heading": hit.heading,
@@ -121,14 +128,23 @@ def closeness(text: str, sources: Sequence[dict[str, Any]],
 def answer(question: str, search: Callable[[str, int], Sequence[Any]],
            generate: Callable[[list[dict[str, str]]], str], k: int = 5,
            files_only: bool = True, embed: Callable[[list[str]], Any] | None = None,
-           history: Sequence[Turn] = ()) -> dict[str, Any]:
+           history: Sequence[Turn] = (),
+           linked: Callable[[str, Sequence[Any]], Any | None] | None = None) -> dict[str, Any]:
     """`search(question, k)` returns passages (embedding/search.py, mode "chunks");
     `generate(messages)` runs the model (AI/llm.py); `embed(texts)` (optional) checks that
-    the answer comes from the passages; `history` holds the earlier turns of the conversation.
+    the answer comes from the passages; `history` holds the earlier turns of the conversation;
+    `linked(question, hits)` (optional) returns one passage from a file linked to the hits' files.
 
     `basis` says what the answer rests on: "files" (the sources), "general" (the model's own
     knowledge; only when files_only is False) or "none" (nothing found)."""
-    sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(search(search_text(question, history), k), 1)]
+    wanted: str = search_text(question, history)
+    hits: list[Any] = list(search(wanted, k))
+    sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(hits, 1)]
+    used: int = sum(len(item["text"]) for item in sources) + sum(len(m["content"]) for m in history_messages(history))
+    if linked is not None and sources and used + MAX_LINKED_CHARS <= MAX_PROMPT_CHARS:
+        neighbour: Any | None = linked(wanted, hits)
+        if neighbour is not None:
+            sources.append(source(len(sources) + 1, neighbour, MAX_LINKED_CHARS))
     attempts: list[Sequence[Turn]] = [history]
     # The best match, not the first source: the hybrid search ranks by fused order, not by score.
     if sources and history and max(source["score"] for source in sources) >= STRONG_MATCH:
@@ -149,39 +165,16 @@ def answer(question: str, search: Callable[[str, int], Sequence[Any]],
     return general_answer(question, generate, history)
 
 
-AUTO_PROMPT = """You are Core, a local assistant. Answer directly from your knowledge and
-the conversation when possible. Use the user's language. You cannot see local files yet.
-If the question requires consulting the user's documents, codebase, notes or indexed
-material, output exactly SEARCH_FILES instead of answering. For an inventory of indexed
-file names output exactly LIST_FILES. Never invent file contents. A general question
-about a topic, programming or file formats does not require a lookup."""
-
-# Route explicit requests without spending a generation on tool selection.
+# Requests recognised without the model: a list of the files, and a question that rules them out.
 INVENTORY = re.compile(
     r"^(?:please )?(?:list|show(?: me)?|what are|which)(?: all)?(?: of)?(?: my| the)?"
     r"(?: indexed)? files(?: do i have| are indexed| have i indexed)?[?.! ]*$", re.I)
-PERSONAL = re.compile(r"\b(?:in|from|according to|search|read|check|summarize|look through|what do)\s+(?:my|our|the indexed)\s+(?:indexed\s+)?(?:files?|documents?|notes?|codebase|pdfs?)\b", re.I)
 NO_SEARCH = re.compile(r"\b(?:do not|don't|never) (?:use|search|read|check|access) (?:my |the )?(?:files|notes|documents)\b|\bwithout (?:using |searching |reading )?my files\b", re.I)
-
-
-def automatic_answer(question, generate, history):
-    """Return a direct reply or a fixed, read-only local action."""
-    skip = NO_SEARCH.search(question)
-    if not skip and PERSONAL.search(question):
-        return "SEARCH_FILES"
-    messages = [dict(role="system", content=GENERAL_PROMPT if skip else AUTO_PROMPT),
-                *history_messages(history), dict(role="user", content=question.strip())]
-    text = clean_answer(generate(messages))
-    if not skip and text in ("SEARCH_FILES", "LIST_FILES"):
-        return text
-    if not text:
-        raise ValueError("The model returned an empty answer.")
-    return dict(answer=text, sources=[], cited=[], basis="general")
 
 
 def general_answer(question: str, generate: Callable[[list[dict[str, str]]], str],
                    history: Sequence[Turn] = ()) -> dict[str, Any]:
-    """General answer for callers of the standalone retrieval helper."""
+    """The model's own answer, without the files."""
     text: str = clean_answer(generate([{"role": "system", "content": GENERAL_PROMPT}]
                                       + history_messages(history)
                                       + [{"role": "user", "content": question.strip()}]))

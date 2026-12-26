@@ -5,8 +5,8 @@ from threading import Lock
 from typing import Any, Sequence
 
 
-DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "qwen3.5-9b"
-                            / "Qwen3.5-9B-Q4_K_M.gguf")
+DEFAULT_MODEL_PATH: Path = (Path(__file__).resolve().parents[1] / "models" / "gemma-4-e2b"
+                            / "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf")
 _model: Any = None
 _device: str = "unloaded"
 _load_lock = Lock()
@@ -23,16 +23,16 @@ def context_tokens() -> int:
 
 
 def gpu_layers() -> int:
-    """Layers to put on the GPU: SECOND_BRAIN_GPU_LAYERS (default 24, -1 for all layers; 0 forces the
+    """Layers to put on the GPU: SECOND_BRAIN_GPU_LAYERS (default -1, every layer; 0 forces the
     CPU), or 0 when this llama.cpp build cannot offload (a CPU-only wheel)."""
     import llama_cpp
 
     if not llama_cpp.llama_supports_gpu_offload():
         return 0
     try:
-        return int(os.environ.get("SECOND_BRAIN_GPU_LAYERS", "24"))
+        return int(os.environ.get("SECOND_BRAIN_GPU_LAYERS", "-1"))
     except ValueError:
-        return 24
+        return -1
 
 
 def inference_device() -> str:
@@ -56,7 +56,8 @@ def _get_model() -> Any:
                 n_threads_batch=int(os.environ.get("SECOND_BRAIN_N_THREADS", "4")),
                 verbose=False,
             )
-            # Leave room on the GPU for the desktop and inference buffers.
+            # Every layer on the GPU by default (Metal on a Mac). A model larger than the GPU memory
+            # needs SECOND_BRAIN_GPU_LAYERS, e.g. 24 for Qwen3.5-9B on 6 GB.
             # If the GPU cannot hold the model (memory, driver), the CPU takes it.
             layers = gpu_layers()
             try:
@@ -68,6 +69,22 @@ def _get_model() -> Any:
                 model, layers = Llama(n_gpu_layers=0, **settings), 0
             _model, _device = model, ("gpu-offload" if layers else "cpu")
         return _model
+
+
+def unload() -> None:
+    """Free the model before the process exits. Left to the interpreter's shutdown, llama.cpp's
+    Metal device finds memory still in use and aborts the process."""
+    global _model, _device
+    # An answer still being generated keeps the model; do not hold up the exit for it.
+    if not _inference_lock.acquire(timeout=5):
+        return
+    try:
+        with _load_lock:
+            if _model is not None:
+                _model.close()
+            _model, _device = None, "unloaded"
+    finally:
+        _inference_lock.release()
 
 
 def generate_response(messages: Sequence[dict[str, str]], *, max_tokens: int = 512,

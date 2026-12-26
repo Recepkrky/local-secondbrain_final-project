@@ -18,6 +18,7 @@ from backend.database.main import RuntimeState
 USER, REVIEW, LINK, ASSIST = range(4)
 PERIODS = {"review": 3600, "assist": 7200}
 MIB = 1024**2
+QWEN_9B = "Qwen3.5-9B-Q4_K_M.gguf"
 
 
 def _setting(name, default, minimum=0):
@@ -49,7 +50,8 @@ def budget():
         size = 0
     tokens = llm.context_tokens()
     # Qwen3.5-9B has 8 full attention layers, 4 KV heads, 256-wide K/V and fp16 cache.
-    kv_rate = 32 if path == llm.DEFAULT_MODEL_PATH else 128
+    # Gemma 4 E2B stays below that: llama.cpp reports 144 MiB for 8192 tokens.
+    kv_rate = 32 if path == llm.DEFAULT_MODEL_PATH or path.name == QWEN_9B else 128
     kv = tokens * _setting("CORE_KV_KIB_PER_TOKEN", kv_rate, 1) // 1024
     reserve = _setting("CORE_RESERVE_MIB", 768)
     rss = psutil.Process().memory_info().rss // MIB
@@ -61,10 +63,11 @@ def budget():
     layers = llm.gpu_layers() if cold else 0
     extra = 256 + (kv + size if cold else 0)
     gpu_total, gpu_free, gpu_use = (_nvidia_stats() if device == "gpu-offload" or layers else None) or (None, None, None)
-    # Estimate offloaded weights only for the known 32-block GGUF. Keep the
+    # Estimate offloaded weights only for the known 32-block GGUF (Gemma keeps over half of
+    # its weights, the per-layer embeddings, in RAM even with every layer offloaded). Keep the
     # whole cache in the RAM estimate and allow scratch space on both devices.
     ram_extra = extra
-    if cold and layers and gpu_free is not None and path == llm.DEFAULT_MODEL_PATH:
+    if cold and layers and gpu_free is not None and path.name == QWEN_9B:
         share = 32 if layers < 0 else min(32, layers)
         ram_extra -= min(size * share // 32, max(0, gpu_free - kv - 512))
     gpu_room = gpu_free is None or gpu_free >= _setting("CORE_GPU_RESERVE_MIB", 256)

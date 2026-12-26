@@ -4,7 +4,7 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 
-fn show(app: &AppHandle) {
+pub fn show(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

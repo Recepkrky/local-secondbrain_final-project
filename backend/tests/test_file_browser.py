@@ -16,7 +16,7 @@ class FileBrowserTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()  # macOS: /var is a link to /private/var
         self.root = self.base / "watched"
         self.root.mkdir()
         self.engine = create_engine(f"sqlite:///{self.base / 'test.db'}")

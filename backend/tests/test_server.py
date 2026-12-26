@@ -44,6 +44,9 @@ class FakeSearch:
         self.calls.append((query, k, mode))
         return [SearchResult(0.81234, 7, 70, 2, "/notes/offside.txt", "An attacker is offside...", None, "Rules")]
 
+    def linked(self, query: str, hits: list[SearchResult]) -> None:
+        return None
+
 
 class FakeTracking:
     """Stands in for the server's Tracking and Media parts."""
@@ -376,8 +379,8 @@ class ServerTests(unittest.TestCase):
         with patch("backend.AI.llm.generate_response", return_value="Canberra.") as generate:
             general = self.call({"id": 2, "method": "ask", "params": {"query": "Capital of Australia?", "files_only": False}})
         self.assertEqual((general["result"]["answer"], general["result"]["basis"]), ("Canberra.", "general"))
-        self.assertEqual(generate.call_count, 1)
-        self.assertEqual(len(self.search.calls), 1)
+        self.assertEqual(generate.call_count, 2)  # the files first, then general knowledge
+        self.assertEqual(len(self.search.calls), 2)
         history = [{"question": "Capital of Australia?", "answer": "Canberra."}]
         with patch("backend.AI.llm.generate_response", return_value="About 400,000.") as generate:
             follow = self.call({"id": 3, "method": "ask", "params": {
@@ -385,19 +388,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(follow["result"]["answer"], "About 400,000.")
         self.assertEqual(generate.call_args.args[0][1:3], [{"role": "user", "content": "Capital of Australia?"},
                                                             {"role": "assistant", "content": "Canberra."}])
-        self.assertEqual(len(self.search.calls), 1)
+        self.assertEqual(len(self.search.calls), 3)
 
     def test_automatic_file_selection(self):
         def ask(query, **params):
             return self.call(dict(id=5, method="ask", params=dict(query=query, files_only=False, **params)))["result"]
-        with patch("backend.AI.llm.generate_response", side_effect=["SEARCH_FILES", "Offside [1]"]):
+        with patch("backend.AI.llm.generate_response", return_value="Offside [1]") as generate:
             self.assertEqual(ask("What does rules.pdf say?")["basis"], "files")
-        with patch("backend.AI.llm.generate_response", return_value="NOT_FOUND") as generate:
-            self.assertEqual(ask("What are in my files?")["basis"], "none")
-            self.assertEqual(generate.call_count, 1)
+            self.assertEqual(generate.call_count, 1)  # searched without asking the model where to look
         with patch("backend.AI.llm.generate_response", return_value="Direct answer"):
             self.assertEqual(ask("Without using my files, explain offside")["basis"], "general")
-        self.assertEqual(len(self.search.calls), 2)
+        self.assertEqual(len(self.search.calls), 1)
         self.assertEqual(ask("List my files")["basis"], "inventory")
         with patch("backend.AI.llm.generate_response", return_value="NOT_FOUND"):
             strict = self.call(dict(id=6, method="ask", params=dict(query="Anything?", general=True, files_only=True)))
