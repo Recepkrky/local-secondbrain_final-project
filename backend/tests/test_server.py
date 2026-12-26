@@ -44,6 +44,9 @@ class FakeSearch:
         self.calls.append((query, k, mode))
         return [SearchResult(0.81234, 7, 70, 2, "/notes/offside.txt", "An attacker is offside...", None, "Rules")]
 
+    def linked(self, query: str, hits: list[SearchResult]) -> None:
+        return None
+
 
 class FakeTracking:
     """Stands in for the server's Tracking and Media parts."""

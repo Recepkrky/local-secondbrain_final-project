@@ -19,6 +19,11 @@ queries only. Results contain score (always the query/chunk cosine similarity, a
 for a chunk found by keywords only), file/chunk IDs, source path, page/heading and the
 passage read from the source file into RAM.
 
+`SearchEngine.linked(query, hits)` follows the file links one step: from the files linked to
+those of the results it returns the passage closest to the query. The chat adds it as one
+more, shorter source after the search results, whose order it does not change; links the user
+dismissed are not followed. Its effect on the answers has not been measured.
+
 The keyword tables are contentless SQLite FTS5 tables (`chunk_words`,
 `chunk_trigrams`, migration `fulltext_v7`): they hold the inverted index only, no copy
 of the text. The file pipeline writes and removes their rows with the chunks; files

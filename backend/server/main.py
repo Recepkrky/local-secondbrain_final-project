@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time as time_mod
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1060,8 +1060,12 @@ class Server:
             with self._search_lock:
                 return self.search_engine.search(question, count, "chunks")
 
+        def linked(question: str, hits: Sequence[Any]) -> Any | None:
+            with self._search_lock:
+                return self.search_engine.linked(question, hits)
+
         try:
-            return rag.answer(query, search, generate_from_files, k, files_only, self._embedder(), turns)
+            return rag.answer(query, search, generate_from_files, k, files_only, self._embedder(), turns, linked)
         except FileNotFoundError as error:  # the GGUF model is not downloaded
             raise RequestError("unavailable", str(error)) from error
 

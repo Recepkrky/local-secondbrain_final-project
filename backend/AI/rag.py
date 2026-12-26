@@ -24,6 +24,10 @@ from typing import Any
 # A passage is at most one chunk (about 500 tokens); five of them, the instructions and a
 # 512-token answer fit the model's 4096-token context.
 MAX_PASSAGE_CHARS: int = 1600
+# One more, shorter passage from a file linked to those of the search results. It is left out
+# when a longer conversation needs the room.
+MAX_LINKED_CHARS: int = 600
+MAX_PROMPT_CHARS: int = 5 * (MAX_PASSAGE_CHARS + 2) + MAX_LINKED_CHARS  # + 2: the " …" of a cut passage
 MAX_ANSWER_TOKENS: int = 512
 
 # The files-only prompt asks for this exact reply when the sources lack the answer.
@@ -66,10 +70,10 @@ THINKING: re.Pattern[str] = re.compile(r"<think>.*?(?:</think>|$)", re.S)
 CITATION: re.Pattern[str] = re.compile(r"\[(\d+)\]")
 
 
-def source(number: int, hit: Any) -> dict[str, Any]:
+def source(number: int, hit: Any, limit: int = MAX_PASSAGE_CHARS) -> dict[str, Any]:
     text: str = " ".join(hit.text.split())
-    if len(text) > MAX_PASSAGE_CHARS:
-        text = text[:MAX_PASSAGE_CHARS].rsplit(" ", 1)[0] + " …"
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + " …"
     return {
         "number": number, "file_id": hit.file_id, "chunk_id": hit.chunk_id, "path": hit.path,
         "name": Path(hit.path).name, "page": hit.page, "heading": hit.heading,
@@ -125,14 +129,23 @@ def closeness(text: str, sources: Sequence[dict[str, Any]],
 def answer(question: str, search: Callable[[str, int], Sequence[Any]],
            generate: Callable[[list[dict[str, str]]], str], k: int = 5,
            files_only: bool = True, embed: Callable[[list[str]], Any] | None = None,
-           history: Sequence[Turn] = ()) -> dict[str, Any]:
+           history: Sequence[Turn] = (),
+           linked: Callable[[str, Sequence[Any]], Any | None] | None = None) -> dict[str, Any]:
     """`search(question, k)` returns passages (embedding/search.py, mode "chunks");
     `generate(messages)` runs the model (AI/llm.py); `embed(texts)` (optional) checks that
-    the answer comes from the passages; `history` holds the earlier turns of the conversation.
+    the answer comes from the passages; `history` holds the earlier turns of the conversation;
+    `linked(question, hits)` (optional) returns one passage from a file linked to the hits' files.
 
     `basis` says what the answer rests on: "files" (the sources), "general" (the model's own
     knowledge; only when files_only is False) or "none" (nothing found)."""
-    sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(search(search_text(question, history), k), 1)]
+    wanted: str = search_text(question, history)
+    hits: list[Any] = list(search(wanted, k))
+    sources: list[dict[str, Any]] = [source(number, hit) for number, hit in enumerate(hits, 1)]
+    used: int = sum(len(item["text"]) for item in sources) + sum(len(m["content"]) for m in history_messages(history))
+    if linked is not None and sources and used + MAX_LINKED_CHARS <= MAX_PROMPT_CHARS:
+        neighbour: Any | None = linked(wanted, hits)
+        if neighbour is not None:
+            sources.append(source(len(sources) + 1, neighbour, MAX_LINKED_CHARS))
     attempts: list[Sequence[Turn]] = [history]
     # The best match, not the first source: the hybrid search ranks by fused order, not by score.
     if sources and history and max(source["score"] for source in sources) >= STRONG_MATCH:
